@@ -107,7 +107,8 @@ internal sealed class EfPaperTradingReportReader(TradingDbContext db, TimeProvid
         var marketRows = await (from position in db.MarketPaperPositions.AsNoTracking()
             join instrument in db.Instruments.AsNoTracking()
                 on position.ExecutionInstrumentId equals instrument.Id
-            where position.ClosedAtUtc != null && position.ClosedAtUtc >= cutoff
+            where position.ClosedAtUtc != null && position.ClosedAtUtc >= cutoff &&
+                  !position.Market.StartsWith("swing-")
             orderby position.ClosedAtUtc descending
             select new { Position = position, instrument.TradingSymbol, instrument.ExpiryDate })
             .Take(500).ToListAsync(cancellationToken);

@@ -15,10 +15,12 @@ internal sealed partial class AutomaticLiveExecutionService
         // actions. Existing confirmed broker stops remain in place.
         var snapshot = await broker.ReadAccountAsync(token);
         var references = all.SelectMany(i => new[] { i.ClientReference,
-            Reference("LP", i.Id), Reference("LR", i.Id), Reference("LX", i.SourceId),
-            Reference("LA", i.SourceId), Reference("LQ", i.SourceId) }).ToHashSet(StringComparer.Ordinal);
+            ProtectionReference(i), Reference("LR", i.Id), Reference("LX", i.SourceId),
+            Reference("LA", i.SourceId), Reference("LQ", i.SourceId), i.SwingExitReference ?? "" }).ToHashSet(StringComparer.Ordinal);
         foreach (var intent in candidates)
         {
+            if (intent.IsSwing && (!TradingSystem.Application.Execution.SwingAutomationPolicy.ExchangeOpen(timeProvider.GetUtcNow()) ||
+                SwingProtectionNeedsRenewal(intent, timeProvider.GetUtcNow()))) continue;
             var instrument = await db.Instruments.AsNoTracking().SingleAsync(i => i.Id == intent.InstrumentId, token);
             var owners = all.Count(i => i.InstrumentId == intent.InstrumentId && i.Status != "Closed");
             try

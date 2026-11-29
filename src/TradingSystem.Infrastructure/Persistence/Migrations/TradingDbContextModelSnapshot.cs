@@ -760,6 +760,9 @@ namespace TradingSystem.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("TradingSystem.Domain.Trading.LiveExecutionIntent", b =>
                 {
+                    b.Property<bool>("IsSwing").HasColumnType("boolean");
+                    b.Property<string>("RenewedProtectionReference").HasMaxLength(20).HasColumnType("character varying(20)");
+                    b.Property<string>("SwingExitReference").HasMaxLength(20).HasColumnType("character varying(20)");
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");

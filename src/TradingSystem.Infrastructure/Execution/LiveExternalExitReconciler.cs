@@ -25,7 +25,7 @@ internal static class LiveExternalExitReconciler
             x.Id != intent.ProtectionId && x.Filled == 0 &&
             x.State is not (OrderState.Cancelled or OrderState.RejectedByBroker or OrderState.Filled));
         if (waitingSell) return Block("External sell is pending; hold automated sells and scaling until its outcome is known.");
-        var total = external.Sum(x => x.Filled);
+        var total = external.Sum(x => x.Filled) + CarriedExternalFills(intent, snapshot.ObservedAt).Sum(x => x.Quantity);
         var ownedStop = snapshot.Orders.SingleOrDefault(x => x.Id == intent.ProtectionId);
         var expectedHeld = aggregateManagedQuantity ?? intent.FilledQuantity;
         if (total == intent.ExternalExitQuantity && !intent.ExternalReconciliationPending &&
@@ -104,7 +104,7 @@ internal static class LiveExternalExitReconciler
         }
         // Protect exposure before waiting for the trade-price endpoint. A lagging
         // fill ledger must not leave an oversized sell stop behind a flat account.
-        var fills = new List<ExternalExitFill>();
+        var fills = CarriedExternalFills(intent, confirmed.ObservedAt).ToList();
         foreach (var order in check.ExternalOrders)
             fills.Add(await broker.ReadExternalFillAsync(order.Id, order.Filled, token));
         intent.CompleteExternalReconciliation(plan.TotalExternal, plan.Remaining,
@@ -115,5 +115,19 @@ internal static class LiveExternalExitReconciler
                 confirmedStop.Reference, confirmedStop.Id, "OPEN", confirmedStop.Quantity,
                 confirmedStop.Trigger!.Value, confirmed.ObservedAt), token);
         return true;
+    }
+
+    // Broker order books are session-scoped. Keep actual, previously verified fills from
+    // earlier sessions when reconciling a carried swing; never invent historical orders.
+    internal static IReadOnlyList<ExternalExitFill> CarriedExternalFills(LiveExecutionIntent intent, DateTimeOffset now)
+    {
+        if (!intent.IsSwing || intent.ExternalExitQuantity == 0) return [];
+        var fills = JsonSerializer.Deserialize<ExternalExitFill[]>(intent.ExternalExitEvidenceJson ?? "[]") ?? [];
+        if (fills.Any(x => x.Quantity <= 0 || x.AveragePrice <= 0 || string.IsNullOrWhiteSpace(x.OrderId)) ||
+            fills.Select(x => x.OrderId).Distinct(StringComparer.Ordinal).Count() != fills.Length ||
+            fills.Sum(x => x.Quantity) != intent.ExternalExitQuantity)
+            throw new InvalidDataException("Saved external swing fills do not balance exposure.");
+        var day = now.ToOffset(TimeSpan.FromMinutes(330)).Date;
+        return fills.Where(x => x.ObservedAt.ToOffset(TimeSpan.FromMinutes(330)).Date < day).ToArray();
     }
 }

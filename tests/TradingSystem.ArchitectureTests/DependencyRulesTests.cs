@@ -7,6 +7,15 @@ namespace TradingSystem.ArchitectureTests;
 public sealed class DependencyRulesTests
 {
     [Fact]
+    public void SwingOpportunityResearchDoesNotDependOnBrokerGatewaysOrHosts()
+    {
+        var result = Types.InAssembly(typeof(ISystemStatusReader).Assembly).That()
+            .ResideInNamespace("TradingSystem.Application.Research.Swing").ShouldNot().HaveDependencyOnAny(
+                "TradingSystem.Application.Broker", "TradingSystem.Infrastructure", "TradingSystem.Api", "TradingSystem.Worker").GetResult();
+        Assert.True(result.IsSuccessful);
+    }
+
+    [Fact]
     public void DomainDoesNotDependOnOuterLayers()
     {
         var result = Types.InAssembly(typeof(TradingMode).Assembly)

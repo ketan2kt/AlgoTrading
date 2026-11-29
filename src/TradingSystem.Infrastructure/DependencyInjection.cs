@@ -189,6 +189,11 @@ public static class DependencyInjection
         services.AddSingleton<PaperDataSource>();
         services.AddSingleton<UpstoxPaperQuoteCache>();
         services.AddSingleton<UpstoxPaperDataClient>();
+        services.AddSingleton<TradingSystem.Application.Research.Swing.ISwingScanDataSource>(p => p.GetRequiredService<UpstoxPaperDataClient>());
+        services.AddSingleton<TradingSystem.Application.Research.Swing.SwingScannerBoardService>();
+        services.AddSingleton<SwingAutomationService>();
+        services.AddSingleton<ISwingAutomationReader>(p => p.GetRequiredService<SwingAutomationService>());
+        services.AddHostedService(p => p.GetRequiredService<SwingAutomationService>());
         services.AddSingleton<PaperMarketDataGateway>();
         services.AddHostedService<PaperDataContinuityService>();
         services.AddSingleton<ReplayBlobStorage>();

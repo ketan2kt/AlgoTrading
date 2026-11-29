@@ -22,6 +22,7 @@ import { GrowwLivePosition, GrowwPositionsService } from './groww-positions.serv
 import { DailyDiagnostics, PaperPnlSummary, PaperReportService, PaperTradingReport, PaperTradeHistoryItem } from './paper-report.service';
 import { HeroZeroMonitor, HeroZeroService } from './hero-zero.service';
 import { ReplayPanelComponent } from './replay-panel.component';
+import { SwingScannerComponent } from './swing-scanner.component';
 import { SessionTimelineComponent } from './session-timeline.component';
 import { DailyProfitReviewComponent } from './daily-profit-review.component';
 import { DailyCapitalSummaryComponent } from './daily-capital-summary.component';
@@ -39,7 +40,7 @@ import {
 
 @Component({
   selector: 'app-root',
-  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, ReplayPanelComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyCapitalSummaryComponent, LiveProtectionMonitorComponent, ResearchCaptureHealthComponent],
+  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, ReplayPanelComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyCapitalSummaryComponent, LiveProtectionMonitorComponent, ResearchCaptureHealthComponent],
   templateUrl: './app.html',
   styleUrls: ['./app.scss', './trading-desk.scss', './chart-terminal.scss'],
 })
@@ -137,6 +138,7 @@ export class App implements OnInit, OnDestroy {
   protected reportError = '';
   protected report: PaperTradingReport | null = null;
   protected replayOpen = false;
+  protected swingScannerOpen = false;
   protected dailyAnalysisOpen = false;
   protected dailyAnalysisLoading = false;
   protected dailyAnalysisError = '';

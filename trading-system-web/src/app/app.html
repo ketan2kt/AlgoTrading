@@ -105,6 +105,7 @@
           }
           <app-live-protection-monitor />
           <button type="button" class="workspace-nav-actions__primary" (click)="openDailyAnalysis()">Daily Analysis</button>
+          <button type="button" class="workspace-nav-actions__primary" (click)="terminalMenuOpen=false;swingScannerOpen=true">Swing Scanner</button>
           @if (selectedMarket === 'nifty' || selectedMarket === 'sensex') { <button class="workspace-nav-actions__primary" type="button" (click)="openHeroZero()">Hero Zero</button> }
           <div class="desk-reports"><button type="button" aria-controls="desk-report-links" [attr.aria-expanded]="reportsOpen" (click)="reportsOpen=!reportsOpen">Reports</button>
           @if(reportsOpen){<div id="desk-report-links" class="desk-report-links" (keydown.escape)="reportsOpen=false">
@@ -207,6 +208,7 @@
         }
 
         @if (replayOpen) { <app-replay-panel [initialDate]="replaySessionDate" (closed)="replayOpen=false" /> }
+        @if (swingScannerOpen) { <app-swing-scanner (closed)="swingScannerOpen=false" /> }
       @if (workspace; as view) {
         @if (narratorToasts.length) {
           <aside class="narrator-toast-stack" aria-live="assertive" aria-label="Live market alerts">

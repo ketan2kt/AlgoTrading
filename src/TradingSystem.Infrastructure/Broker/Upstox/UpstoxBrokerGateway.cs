@@ -263,7 +263,7 @@ internal sealed class UpstoxBrokerGateway(UpstoxExecutionHttp http, UpstoxPaperD
             .Where(x => x.ExecutionBroker == Broker && x.ExecutionAccount == Account && x.InstrumentId == instrument)
             .ToListAsync(token);
         static string Ref(string p, Guid id) => p + id.ToString("N")[..16];
-        var owners = intents.Where(x => x.ClientReference == reference || Ref("LP", x.Id) == reference || Ref("LR", x.Id) == reference ||
+        var owners = intents.Where(x => x.ClientReference == reference || Ref("LP", x.Id) == reference || x.IsSwing && (x.RenewedProtectionReference == reference || x.SwingExitReference == reference) || Ref("LR", x.Id) == reference ||
             Ref("LX", x.SourceId) == reference || Ref("LA", x.SourceId) == reference || Ref("LQ", x.SourceId) == reference).ToArray();
         if (owners.Length != 1) throw new InvalidOperationException("Upstox action is not owned by exactly one persisted execution intent.");
     }

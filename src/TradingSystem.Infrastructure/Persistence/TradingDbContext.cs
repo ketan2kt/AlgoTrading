@@ -462,6 +462,8 @@ public sealed class TradingDbContext(
             entity.Property(value => value.Status).HasMaxLength(40);
             entity.Property(value => value.BrokerOrderId).HasMaxLength(100);
             entity.Property(value => value.ProtectionId).HasMaxLength(100);
+            entity.Property(value => value.RenewedProtectionReference).HasMaxLength(20);
+            entity.Property(value => value.SwingExitReference).HasMaxLength(20);
             entity.Property(value => value.RequestedEntry).HasPrecision(18, 4);
             entity.Property(value => value.StopLoss).HasPrecision(18, 4);
             entity.Property(value => value.Target).HasPrecision(18, 4);

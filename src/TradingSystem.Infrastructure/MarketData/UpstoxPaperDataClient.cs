@@ -14,7 +14,7 @@ using TradingSystem.Infrastructure.Persistence;
 namespace TradingSystem.Infrastructure.MarketData;
 
 // Read-only API surface. No order, account, token-renewal or arming operations.
-internal sealed class UpstoxPaperDataClient(IHttpClientFactory clients, IConfiguration configuration,
+internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, IConfiguration configuration,
     IServiceScopeFactory scopes, UpstoxPaperQuoteCache quotes, TimeProvider clock,
     IHistoricalQuoteArchive? archive = null) : IDisposable
 {

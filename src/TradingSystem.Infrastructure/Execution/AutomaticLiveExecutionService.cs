@@ -65,6 +65,7 @@ internal sealed partial class AutomaticLiveExecutionService(
 
         // Disarming prevents new entries, not the management of positions already
         // opened while armed. Paper exits and protection changes still have to flow.
+        await RenewSwingProtectionAsync(db, cancellationToken);
         await RecoverSubmittedEntryAsync(db, cancellationToken);
         await RecoverSubmittedProtectionAsync(db, cancellationToken);
         // Reconcile external actions and our own stop fills before paper
@@ -89,6 +90,7 @@ internal sealed partial class AutomaticLiveExecutionService(
         }
 
         var blockers = await OwnIntents(db).Where(value =>
+                value.Status == "SwingExitReady" || value.Status == "SwingExitSubmitting" ||
                 value.Status == "FinalExitPending" || value.Status == "FinalSellSubmitting" ||
                 value.Status == "ResidualStopSubmitting" || value.Status == "ResidualProtected" ||
                 value.Status == "PartialProtectionResizing" || value.Status == "PartialSubmitting" || value.Status == "AddOnSubmitting" || value.Status == "ProtectedScaleMismatch" ||
@@ -99,7 +101,7 @@ internal sealed partial class AutomaticLiveExecutionService(
         foreach (var stale in blockers.Where(IsDefinitivePreSubmissionRejection))
             stale.Reject(stale.LastError!, timeProvider.GetUtcNow());
         if (db.ChangeTracker.HasChanges()) await db.SaveChangesAsync(cancellationToken);
-        if (blockers.Any(value => value.Status is "FinalExitPending" or "FinalSellSubmitting" or "ResidualStopSubmitting" or
+        if (blockers.Any(value => value.Status is "SwingExitReady" or "SwingExitSubmitting" or "FinalExitPending" or "FinalSellSubmitting" or "ResidualStopSubmitting" or
                                   "ResidualProtected" or "PartialProtectionResizing" or "PartialSubmitting" or "AddOnSubmitting" or "ProtectedScaleMismatch" or
                                   "ReconciliationRequired" or "EntrySubmitting" or "ProtectionSubmitting" ||
                                   value.Status == "Protected" && value.LastError is not null))
@@ -158,6 +160,9 @@ internal sealed partial class AutomaticLiveExecutionService(
                     marketArm.ChangedAtUtc!.Value, cancellationToken);
                 if (intent is null && marketArm.Market == "NIFTY")
                     intent = await DiscoverNiftyAsync(db, marketArm.ChangedAtUtc.Value, cancellationToken);
+                if (intent is null)
+                    intent = await DiscoverMarketPositionAsync(db, marketArm.Market.ToLowerInvariant(),
+                        marketArm.ChangedAtUtc.Value, cancellationToken, swing: true);
                 if (intent is not null) break;
             }
             if (intent is null)
@@ -304,6 +309,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             .OrderBy(value => value.CreatedAtUtc).ToListAsync(cancellationToken);
         foreach (var intent in managed)
         {
+            if (intent.IsSwing) continue; // separate swing lifecycle owns stop rollover and exact-remaining exits
             try
             {
                 if (intent.ExternalReconciliationPending) continue;
@@ -366,7 +372,7 @@ internal sealed partial class AutomaticLiveExecutionService(
         {
             try
             {
-                var reference = Reference("LP", intent.Id);
+                var reference = ProtectionReference(intent);
                 BrokerOrderSnapshot? stop = null;
                 for (var attempt = 0; attempt < 10 && stop is null; attempt++)
                 {
@@ -670,7 +676,7 @@ internal sealed partial class AutomaticLiveExecutionService(
         var reference = Reference("LQ", intent.SourceId);
         if (await broker.GetOrderAsync(reference, token) is not null)
             throw new BrokerOrderOutcomeUnknownException(reference);
-        var stop = await broker.GetOrderAsync(Reference("LP", intent.Id), token)
+        var stop = await broker.GetOrderAsync(ProtectionReference(intent), token)
             ?? throw new BrokerOrderOutcomeUnknownException(intent.ProtectionId!);
         if (stop.BrokerOrderId != intent.ProtectionId)
             throw new BrokerOrderOutcomeUnknownException(intent.ProtectionId!);
@@ -679,7 +685,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             if (stop.State == OrderState.PartiallyFilled)
             {
                 await broker.CancelProtectionAsync(intent.ProtectionId!, token);
-                stop = await broker.GetOrderAsync(Reference("LP", intent.Id), token)
+                stop = await broker.GetOrderAsync(ProtectionReference(intent), token)
                     ?? throw new BrokerOrderOutcomeUnknownException(intent.ProtectionId!);
             }
             if (stop.State is not (OrderState.Filled or OrderState.Cancelled or OrderState.RejectedByBroker) ||
@@ -748,7 +754,7 @@ internal sealed partial class AutomaticLiveExecutionService(
         }
         var finalReference = Reference("LX", intent.SourceId);
         var priorExit = await broker.GetOrderAsync(finalReference, cancellationToken);
-        var protectionReference = Reference("LP", intent.Id);
+        var protectionReference = ProtectionReference(intent);
         var stop = await broker.GetOrderAsync(protectionReference, cancellationToken)
                    ?? throw new BrokerOrderOutcomeUnknownException(protectionReference);
         if (HasConflictingExitFills(priorExit, stop))
@@ -974,7 +980,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             foreach (var intent in group)
             {
                 if (intent.ExternalReconciliationPending) continue;
-                var stop = await broker.GetOrderAsync(Reference("LP", intent.Id), cancellationToken);
+                var stop = await broker.GetOrderAsync(ProtectionReference(intent), cancellationToken);
                 if (!IsConfirmedFinalFill(stop, intent.FilledQuantity) || stop!.BrokerOrderId != intent.ProtectionId) continue;
                 var competing = await broker.GetOrderAsync(Reference("LX", intent.SourceId), cancellationToken);
                 if (competing is not null && (competing.FilledQuantity != 0 ||
@@ -1055,15 +1061,17 @@ internal sealed partial class AutomaticLiveExecutionService(
     }
 
     private async Task<LiveExecutionIntent?> DiscoverMarketPositionAsync(TradingDbContext db,
-        string market, DateTimeOffset armedAtUtc, CancellationToken cancellationToken)
+        string market, DateTimeOffset armedAtUtc, CancellationToken cancellationToken, bool swing = false)
     {
         // Retired market: continue managing existing live intents, but never submit new Bankex entries.
         if (market.Equals("bankex", StringComparison.OrdinalIgnoreCase)) return null;
         if (!options.Value.AllowedMarkets.Contains(market.ToUpperInvariant(),
                 StringComparer.OrdinalIgnoreCase)) return null;
         var cutoff = timeProvider.GetUtcNow().AddSeconds(-options.Value.SignalMaximumAgeSeconds);
+        if (swing && !SwingAutomationPolicy.ExchangeOpen(timeProvider.GetUtcNow())) return null;
+        var sourceMarket = swing ? "swing-" + market : market;
         var sources = await db.MarketPaperPositions.AsNoTracking()
-            .Where(value => value.Market == market && value.Status == "Active" &&
+            .Where(value => value.Market == sourceMarket && value.Status == "Active" &&
                             value.OpenedAtUtc >= armedAtUtc && value.OpenedAtUtc >= cutoff &&
                             !db.LiveExecutionIntents.Any(i => i.SourceType == "MARKET_POSITION" && i.SourceId == value.Id))
             .OrderBy(value => value.OpenedAtUtc).ToListAsync(cancellationToken);
@@ -1130,18 +1138,18 @@ internal sealed partial class AutomaticLiveExecutionService(
             }
             return NewIntent("MARKET_POSITION", market.ToUpperInvariant(), source.Id, instrument,
                 source.Quantity, source.EntryPrice,
-                source.StopLoss, source.Target);
+                source.StopLoss, source.Target, swing);
         }
         return null;
     }
 
     private LiveExecutionIntent NewIntent(string sourceType, string market, Guid sourceId,
         Instrument instrument,
-        int quantity, decimal entry, decimal stop, decimal target)
+        int quantity, decimal entry, decimal stop, decimal target, bool swing = false)
     {
         var id = Guid.NewGuid();
         return new LiveExecutionIntent(id, sourceType, sourceId, market, instrument.Id, Direction.Buy,
-            quantity, entry, stop, target, LiveClientReference(sourceId), timeProvider.GetUtcNow(), broker.Broker, broker.Account);
+            quantity, entry, stop, target, LiveClientReference(sourceId), timeProvider.GetUtcNow(), broker.Broker, broker.Account, swing);
     }
 
     internal static string LiveClientReference(Guid sourceId) => Reference("LE", sourceId);
@@ -1247,6 +1255,14 @@ internal sealed partial class AutomaticLiveExecutionService(
                     return;
                 }
                 // The quote request can take time: never revive an aged paper entry.
+                if (intent.IsSwing && (!SwingAutomationPolicy.ExchangeOpen(timeProvider.GetUtcNow()) ||
+                    check.Quote is not { } swingQuote || swingQuote.BidPrice <= intent.StopLoss ||
+                    swingQuote.OfferQuantity < intent.Quantity || swingQuote.BidQuantity < intent.Quantity ||
+                    swingQuote.OfferPrice > intent.RequestedEntry * 1.02m))
+                {
+                    intent.Reject("Swing execution price/depth or session changed after paper admission.", timeProvider.GetUtcNow());
+                    await db.SaveChangesAsync(cancellationToken); return;
+                }
                 var entryRef = $"{intent.SourceId:N}-ENTRY";
                 var exitRef = $"{intent.SourceId:N}-EXIT";
                 var sourceAt = intent.SourceType == "NIFTY"
@@ -1344,7 +1360,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             await db.SaveChangesAsync(cancellationToken); // crash here blocks duplicate stop creation
             var protectionCallStartedAt = timeProvider.GetUtcNow();
             var protection = await broker.CreateProtectionAsync(new BrokerProtectionRequest(
-                Reference("LP", intent.Id), instrument.Id, instrument.TradingSymbol,
+                ProtectionReference(intent), instrument.Id, instrument.TradingSymbol,
                 instrument.Exchange, order.FilledQuantity, intent.StopLoss),
                 cancellationToken);
             intent.Protected(protection.BrokerProtectionId, timeProvider.GetUtcNow());

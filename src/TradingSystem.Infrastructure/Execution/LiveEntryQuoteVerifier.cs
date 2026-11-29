@@ -4,7 +4,7 @@ namespace TradingSystem.Infrastructure.Execution;
 
 internal static class LiveEntryQuoteVerifier
 {
-    internal sealed record Result(bool Allowed, string Reason, string? Source = null, DateTimeOffset? ObservedAtUtc = null);
+    internal sealed record Result(bool Allowed, string Reason, string? Source = null, DateTimeOffset? ObservedAtUtc = null, GrowwQuote? Quote = null);
 
     internal static Result Evaluate(GrowwQuote quote, DateTimeOffset now)
     {
@@ -14,7 +14,7 @@ internal static class LiveEntryQuoteVerifier
             quote.BidPrice is not > 0 || quote.OfferPrice is null || quote.OfferPrice < quote.BidPrice ||
             quote.BidQuantity is not > 0 || quote.OfferQuantity is not > 0)
             return new(false, "No fresh executable option price/depth from Groww or Upstox.");
-        return new(true, "Fresh option price/depth verified.", quote.Source, at);
+        return new(true, "Fresh option price/depth verified.", quote.Source, at, quote);
     }
 
     internal static async Task<Result> CheckAsync(IGrowwReadOnlyGateway marketData, GrowwQuoteRequest request,

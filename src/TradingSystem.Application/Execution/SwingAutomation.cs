@@ -1,0 +1,75 @@
+using TradingSystem.Application.Research.Swing;
+
+namespace TradingSystem.Application.Execution;
+
+public sealed record SwingExecutableQuote(decimal Last, decimal Bid, decimal Ask, long BidSize, long AskSize, DateTimeOffset SourceAt);
+public sealed record SwingPendingSetup(DateOnly SignalDate, SwingScannerRow Contract, decimal Invalidation,
+    decimal? Reference, DateTimeOffset? ReferenceAt, DateOnly? LastSession, int Sessions,
+    decimal? DecisionFloor, string Setup)
+{
+    public DateTimeOffset? LastObservedAt { get; init; }
+}
+public sealed record SwingAutomationSnapshot(string Market, string Status, string Detail, DateTimeOffset CheckedAt,
+    SwingScannerBoard? Scan, SwingPendingSetup? Pending, DateOnly? LastConsumedSignal,
+    Guid? PositionId, DateOnly? LastHeldSession, int HeldSessions)
+{
+    public string? ExitReason { get; init; }
+    public DateTimeOffset? LastExitQuoteAt { get; init; }
+}
+public sealed record SwingAutomationPosition(Guid Id, string Contract, string Status, int Quantity,
+    decimal Entry, decimal Current, decimal Stop, decimal Target, decimal NetPnl, decimal Costs,
+    DateTimeOffset Entered, DateTimeOffset? Exited, string? LiveStatus, string? LiveBroker, string? LiveError)
+{
+    public int RemainingQuantity { get; init; }
+}
+public sealed record SwingAutomationView(SwingAutomationSnapshot State, IReadOnlyList<SwingAutomationPosition> Positions);
+public interface ISwingAutomationReader
+{
+    Task<SwingAutomationView> ReadAsync(string market, CancellationToken token);
+}
+
+public static class SwingAutomationPolicy
+{
+    public static readonly SwingReplayOptions Model = new();
+    public static string DeskMarket(string market) => market switch
+    { "NIFTY" => "nifty", "BANKNIFTY" => "bank-nifty", "SENSEX" => "sensex", _ => throw new ArgumentException("Unsupported swing market.") };
+    public static string LedgerMarket(string market) => "swing-" + DeskMarket(market);
+    public static DateTimeOffset India(DateTimeOffset at) => at.ToOffset(TimeSpan.FromMinutes(330));
+    public static bool Working(DateTimeOffset at)
+    {
+        var india = India(at);
+        return india.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
+            india.TimeOfDay >= new TimeSpan(9, 15, 0) && india.TimeOfDay <= new TimeSpan(15, 45, 0);
+    }
+    public static bool ExchangeOpen(DateTimeOffset at) => Working(at) && India(at).TimeOfDay < new TimeSpan(15, 30, 0);
+    public static bool Fresh(SwingExecutableQuote q, DateTimeOffset now) => q.SourceAt <= now &&
+        now - q.SourceAt <= TimeSpan.FromSeconds(30) && q.Last > 0 && q.Bid > 0 && q.Ask >= q.Bid && q.BidSize > 0 && q.AskSize > 0;
+    public static string? EntryBlock(SwingPendingSetup p, SwingExecutableQuote q, int quantity, DateTimeOffset now)
+    {
+        var india = India(now); var today = DateOnly.FromDateTime(india.DateTime);
+        if (!ExchangeOpen(now) || india.TimeOfDay > new TimeSpan(15, 0, 0)) return "Outside swing entry window";
+        if (today <= p.SignalDate || today >= p.Contract.Expiry) return "Waiting for next eligible session";
+        if (!Fresh(q, now)) return "Waiting for fresh executable depth";
+        if (quantity <= 0 || p.Contract.LotSize <= 0 || quantity % p.Contract.LotSize != 0 || q.AskSize < quantity || q.BidSize < quantity) return "Insufficient whole-lot depth";
+        if (p.Reference is null || p.ReferenceAt is null) return "Opening reference missing";
+        var plan = p.Contract.EntryPlan;
+        if (p.Sessions > (plan?.MaximumPendingSessions ?? 1)) return "Pending expired";
+        if (plan is not null && !SwingEntryAdmission.Allows(plan, p.Reference.Value, q.Ask)) return "Waiting below price ceiling";
+        if (p.DecisionFloor is { } floor && q.Bid <= floor) return "Decision stop breached before entry";
+        return null;
+    }
+    public static bool PendingInvalidated(SwingPendingSetup pending, IReadOnlyList<SwingDay> days) =>
+        days.Any(d => d.Date > pending.SignalDate &&
+            (pending.Contract.Right == "CE" ? d.Close <= pending.Invalidation : d.Close >= pending.Invalidation));
+    public static string? ExitReason(decimal stop, decimal target, decimal bid, int sessions, DateOnly expiry, DateTimeOffset now)
+    {
+        if (!ExchangeOpen(now)) return null;
+        if (bid <= stop) return "SwingStopLoss";
+        if (bid >= target) return "SwingTarget";
+        var india = India(now);
+        if (DateOnly.FromDateTime(india.DateTime) >= expiry && india.TimeOfDay >= new TimeSpan(15, 20, 0)) return "SwingExpiryExit";
+        if (sessions >= Model.MaximumSessions && india.TimeOfDay >= new TimeSpan(15, 20, 0)) return "SwingTimeExit";
+        return null;
+    }
+    public static decimal Stop(decimal entry, decimal? decisionFloor) => Math.Max(entry * (1 - Model.StopFraction), decisionFloor ?? 0);
+}

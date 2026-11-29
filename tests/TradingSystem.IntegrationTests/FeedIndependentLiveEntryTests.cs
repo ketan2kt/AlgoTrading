@@ -17,7 +17,12 @@ public sealed class FeedIndependentLiveEntryTests
 {
     private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANK-NIFTY"];
     [DockerFact]
-    public async Task UpstoxQuotesCanSubmitAndProtectAtGrowwForAllThreeWithoutBypassingSafety()
+    public Task UpstoxQuotesCanSubmitAndProtectAtGrowwForAllThreeWithoutBypassingSafety() => VerifyEntryAsync(false);
+
+    [DockerFact]
+    public Task SwingEntriesSubmitAndProtectAllThreeAndKeepFreshnessArmingAndDuplicateGuards() => VerifyEntryAsync(true);
+
+    private static async Task VerifyEntryAsync(bool swing)
     {
         var local = Environment.GetEnvironmentVariable("PAPER_BACKUP_TEST_CONNECTION");
         if (local is not null && !local.StartsWith("Host=127.0.0.1;", StringComparison.Ordinal))
@@ -25,7 +30,7 @@ public sealed class FeedIndependentLiveEntryTests
         await using var container = local is null ? new PostgreSqlBuilder("postgres:18.4-alpine").Build() : null;
         if (container is not null) await container.StartAsync(CancellationToken.None);
         var connection = new NpgsqlConnectionStringBuilder(local ?? container!.GetConnectionString());
-        if (local is not null) connection.Database += "_execution";
+        if (local is not null) connection.Database += swing ? "_swing_execution" : "_execution";
         var clock = new Clock();
         var arms = new Arms(clock);
         var data = new Data(clock);
@@ -105,10 +110,10 @@ public sealed class FeedIndependentLiveEntryTests
                 InstrumentSegment.FuturesAndOptions, InstrumentType.CallOption, now);
             var lot = market == "NIFTY" ? 65 : market == "SENSEX" ? 20 : 30;
             option.UpdateBrokerMetadata(Guid.NewGuid().ToString("N"), option.TradingSymbol, new(2026, 11, 30), 100, lot, .05m);
-            var paper = new MarketPaperPosition(Guid.NewGuid(), market.ToLowerInvariant(), option.Id, option.Id,
-                "normal", Direction.Buy, lot, 100, 90, 120, old ? now.AddMinutes(-3) : now);
+            var paper = new MarketPaperPosition(Guid.NewGuid(), (swing ? "swing-" : "") + market.ToLowerInvariant(), option.Id, option.Id,
+                swing ? "Swing|BaseRecovery" : "normal", Direction.Buy, lot, 100, 90, 120, old ? now.AddMinutes(-3) : now);
             var intent = new LiveExecutionIntent(Guid.NewGuid(), "MARKET_POSITION", paper.Id, market, option.Id,
-                Direction.Buy, lot, 100, 90, 120, "LE" + Guid.NewGuid().ToString("N")[..16], now);
+                Direction.Buy, lot, 100, 90, 120, "LE" + Guid.NewGuid().ToString("N")[..16], now, isSwing: swing);
             db.Instruments.Add(option); db.MarketPaperPositions.Add(paper); db.LiveExecutionIntents.Add(intent);
             await db.SaveChangesAsync();
             return (intent, paper);

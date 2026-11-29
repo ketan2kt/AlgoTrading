@@ -372,9 +372,15 @@ public sealed partial class GrowwBrokerGateway(
                 select new LocalOrderContext(signal.InstrumentId, signal.Direction, order.RequestedQuantity))
             .SingleOrDefaultAsync(cancellationToken);
         if (recorded is not null) return recorded;
-        return await db.LiveExecutionIntents.AsNoTracking()
+        var entry = await db.LiveExecutionIntents.AsNoTracking()
             .Where(value => value.ClientReference == clientReference)
             .Select(value => new LocalOrderContext(value.InstrumentId, value.Direction, value.Quantity))
+            .SingleOrDefaultAsync(cancellationToken);
+        if (entry is not null) return entry;
+        // Swing day-renewal and gap-recovery references are persisted before transmission.
+        return await db.LiveExecutionIntents.AsNoTracking().Where(value => value.IsSwing &&
+                (value.RenewedProtectionReference == clientReference || value.SwingExitReference == clientReference))
+            .Select(value => new LocalOrderContext(value.InstrumentId, Direction.Sell, value.FilledQuantity))
             .SingleOrDefaultAsync(cancellationToken);
     }
 

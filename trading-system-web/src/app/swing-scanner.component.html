@@ -1,0 +1,69 @@
+<section class="scanner" role="dialog" aria-modal="true" aria-labelledby="swing-title">
+  <header>
+    <button type="button" class="back" (click)="closed.emit()">← Trading desk</button>
+    <div class="title"><small>SEPARATE SWING ENGINE</small><h1 id="swing-title">Swing Scanner</h1></div>
+    <span class="advisory">Automatic · 09:15–15:45 IST</span>
+  </header>
+  <div class="body">
+    <div class="toolbar">
+      <nav aria-label="Scanner market">
+        @for(m of markets;track m.code){<button type="button" [class.selected]="market===m.code" [attr.aria-pressed]="market===m.code" (click)="select(m.code)">{{m.name}}</button>}
+      </nav>
+      <button class="refresh" type="button" [disabled]="loading" (click)="load()">{{loading?'Updating…':'Refresh status'}}</button>
+    </div>
+    <p class="intro">Automatic paper entries and exits using your index lot setting. Live entries follow the existing index switch and selected broker. Carried positions stay managed when that switch is OFF. Intraday strategies stay separate.</p>
+    @if(loading&&!automation){<div class="state" role="status"><strong>Loading saved swing status…</strong></div>}
+    @if(error){<div class="state error" role="alert"><strong>Unable to load scanner</strong><p>{{error}}</p></div>}
+    @if(automation;as a){
+      <section class="summary" aria-label="Automatic engine status"><div><small>ENGINE</small><strong>{{a.state.status}}</strong><span>{{a.state.detail}}</span></div>
+        <span class="status" [class.warning]="stale">{{stale?'Last saved status':'Current status'}} · {{a.state.checkedAt | date:'dd MMM, HH:mm:ss':'+0530'}}</span></section>
+      @if(a.state.pending;as p){<section class="state"><strong>Pending · {{p.contract.strike}}{{p.contract.right}}</strong><p>{{p.setup}} · session {{p.sessions}} · opening reference {{p.reference===null?'Awaiting observation':('₹'+(p.reference | number:'1.2-2'))}}. Admission and cancellation are automatic.</p></section>}
+      <h2>Positions · separate swing ledger</h2>
+      @if(a.positions.length){<div class="table-scroll" tabindex="0" aria-label="Swing positions"><table>
+        <thead><tr><th>Contract / status</th><th>Qty</th><th>Entry</th><th>Mark / exit</th><th>SL</th><th>Target</th><th>Paper net P&amp;L</th><th>Live execution</th></tr></thead>
+        <tbody>@for(p of a.positions;track p.id){<tr>
+          <td><strong>{{p.contract}}</strong><small>{{p.status}} · {{p.entered | date:'dd MMM HH:mm':'+0530'}}@if(p.exited){ → {{p.exited | date:'dd MMM HH:mm':'+0530'}}}</small></td>
+          <td>{{p.quantity}}<small>{{p.remainingQuantity??p.quantity}} remaining</small></td><td>{{p.entry | number:'1.2-2'}}</td><td>{{p.current | number:'1.2-2'}}</td><td>{{p.stop | number:'1.2-2'}}</td><td>{{p.target | number:'1.2-2'}}</td>
+          <td [class.stop]="p.netPnl<0" [class.target]="p.netPnl>=0">₹{{p.netPnl | number:'1.2-2'}}<small>{{p.status==='Active'?'Estimated exit costs':'Costs'}} ₹{{p.costs | number:'1.2-2'}}</small></td>
+          <td>{{p.liveBroker??'—'}} · {{p.liveStatus??'No live intent'}}@if(p.liveError){<small class="stop">{{p.liveError}}</small>}</td>
+        </tr>}</tbody></table></div>}@else{<p>No swing positions recorded yet.</p>}
+    }
+    @if(board;as b){
+      <details class="discovery"><summary>Discovery candidates and completed-session basis</summary>
+      <section class="summary" aria-label="Scan result">
+        <div><small>SETUP</small><strong>{{setup(b.setup)}}</strong></div>
+        <div><small>COMPLETED SESSION</small><strong>{{b.asOf ? (b.asOf + 'T00:00:00Z' | date:'dd MMM yyyy':'UTC') : '—'}}</strong></div>
+        <div><small>CANDIDATES</small><strong>{{b.rows.length}} <span>· {{b.evaluatedCount}} / {{b.universeCount}} contracts checked</span></strong></div>
+        <span class="status" [class.warning]="b.status==='Unavailable'||b.status==='Stale'">{{label(b.status)}}</span>
+      </section>
+      @if(b.rows.length){
+        <div class="table-scroll" tabindex="0" aria-label="Swing opportunities">
+          <table>
+            <thead><tr><th>Contract / expiry</th><th>Entry ref.</th><th>Stop ref.</th><th>Target ref.</th><th>Capital / lot</th><th>Status</th></tr></thead>
+            <tbody>
+              @for(row of b.rows;track row.contract){
+                <tr>
+                  <td><strong>{{row.strike}}{{row.right}}</strong><small>{{row.expiry + 'T00:00:00Z' | date:'dd MMM yyyy':'UTC'}} · {{row.lotSize}} units / lot</small></td>
+                  <td class="price">₹{{row.entryReference | number:'1.2-2'}}<small>Session close</small></td>
+                  <td class="price stop">₹{{row.indicativeStop | number:'1.2-2'}}<small>Indicative · −30%</small></td>
+                  <td class="price target">₹{{row.indicativeTarget | number:'1.2-2'}}<small>Research target · 2×</small></td>
+                  <td class="price">₹{{row.capitalPerLot | number:'1.0-0'}}<small>Before costs</small></td>
+                  <td><span class="status">Candidate</span><small>Not a separate order</small></td>
+                </tr>
+                <tr class="details-row"><td colspan="6"><details><summary>Entry plan &amp; contract details</summary>
+                  <p>Provider key: {{row.contract}}. Underlying invalidation: {{b.underlyingInvalidation | number:'1.2-2'}} on a completed daily close.</p>
+                  @if(row.entryPlan;as plan){<p>Await the first timely next-session reference; maximum quoted rise {{plan.maximumPremiumRise | percent:'1.0-0'}}. Pending for at most {{plan.maximumPendingSessions}} sessions, entry window through {{plan.lastEntryTime.slice(0,5)}} IST. {{plan.preserveDecisionStop?'Bank Nifty preserves the original decision-stop floor.':''}}</p>}
+                  @else{<p>Nifty retains its existing research entry model; no Bank Nifty or Sensex price-bounded entry rule is applied.</p>}
+                  <p>These reference levels are not an executed entry or active stop order. Any admitted fill requires fresh executable depth and its own recalculated levels.</p>
+                </details></td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }@else{<div class="state"><strong>{{label(b.status)}}</strong><p>No pending candidate is displayed for this scan. Missing data is not treated as a trading signal.</p></div>}
+      <aside class="notes" aria-label="Data and entry basis"><h2>Data &amp; entry basis</h2><ul>@for(note of b.notes;track $index){<li>{{note}}</li>}</ul></aside>
+      <footer>Discovery {{b.checkedAt | date:'dd MMM, HH:mm:ss':'+0530'}} IST · Cached 15 minutes · Status refreshes every 10 seconds; closing this screen does not stop the engine.</footer>
+      </details>
+    }
+  </div>
+</section>

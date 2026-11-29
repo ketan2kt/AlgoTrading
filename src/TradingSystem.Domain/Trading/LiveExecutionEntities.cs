@@ -7,7 +7,7 @@ public sealed class LiveExecutionIntent : MutableEntity
     public LiveExecutionIntent(Guid id, string sourceType, Guid sourceId, string market,
         Guid instrumentId, Direction direction, int quantity, decimal requestedEntry,
         decimal stopLoss, decimal target, string clientReference, DateTimeOffset createdAtUtc,
-        string executionBroker = "Groww", string executionAccount = "primary")
+        string executionBroker = "Groww", string executionAccount = "primary", bool isSwing = false)
         : base(id, createdAtUtc)
     {
         if (string.IsNullOrWhiteSpace(sourceType) || sourceId == Guid.Empty ||
@@ -28,9 +28,46 @@ public sealed class LiveExecutionIntent : MutableEntity
         ClientReference = clientReference;
         ExecutionBroker = executionBroker;
         ExecutionAccount = executionAccount;
+        IsSwing = isSwing;
     }
 
     public string SourceType { get; private init; }
+    public bool IsSwing { get; private init; }
+    public string? RenewedProtectionReference { get; private set; }
+    public string? SwingExitReference { get; private set; }
+
+    public void BeginSwingExit()
+    {
+        if (!IsSwing || FilledQuantity <= 0 || Status is not ("Protected" or "FinalExitPending"))
+            throw new InvalidOperationException("Only confirmed swing exposure can enter gap recovery.");
+        Status = "SwingExitReady";
+    }
+    public void ReserveSwingExit(string reference)
+    {
+        if (!IsSwing || Status != "SwingExitReady" || reference.Length != 18 ||
+            !reference.StartsWith("SX", StringComparison.Ordinal) || reference.Any(c => !char.IsAsciiLetterOrDigit(c)))
+            throw new InvalidOperationException("Invalid swing exit reservation.");
+        SwingExitReference = reference;
+        Status = "SwingExitSubmitting";
+    }
+    public void SettleSwingExit(int filled, DateTimeOffset at)
+    {
+        if (!IsSwing || Status != "SwingExitSubmitting" || filled < 0 || filled > FilledQuantity)
+            throw new InvalidOperationException("Invalid confirmed swing exit fill.");
+        FilledQuantity -= filled;
+        Status = FilledQuantity == 0 ? "Closed" : "SwingExitReady";
+        LastError = FilledQuantity == 0 ? null : "Swing exit partially filled or unfilled; confirmed remainder will be retried.";
+        MarkUpdated(at);
+    }
+
+    public void ReserveSwingProtection(string reference)
+    {
+        if (!IsSwing || Status != "Protected" || FilledQuantity <= 0 || reference.Length != 18 ||
+            !reference.StartsWith("LP", StringComparison.Ordinal) || reference.Any(c => !char.IsAsciiLetterOrDigit(c)))
+            throw new InvalidOperationException("Invalid swing protection renewal.");
+        RenewedProtectionReference = reference;
+        BeginProtection();
+    }
     public string ExecutionBroker { get; private init; } = "Groww";
     public string ExecutionAccount { get; private init; } = "primary";
     public Guid SourceId { get; private init; }

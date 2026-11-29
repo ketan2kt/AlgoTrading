@@ -1,0 +1,33 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-11-27T13:16:22.7046923+00:00",
+  "market": "nifty",
+  "from": "2026-11-26",
+  "to": "2026-11-27",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 4,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 4,
+  "sessions": [
+    {
+      "Date": "2026-11-26",
+      "RegularEntries": 2
+    },
+    {
+      "Date": "2026-11-27",
+      "RegularEntries": 2
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 4,
+      "removed": false
+    }
+  ],
+  "limitation": "Historical path use is not proof of future signals, executable fills, or profitability. These reused receipts establish existing intraday path usage only, not swing profitability or executable fill parity. Swing historical regression and runtime checks are recorded in docs/swing-automation-2026-11-29.md.",
+  "reusedEvidence": "docs/entry-path-reviews/entry-quality-nifty-20261127.json",
+  "reuseReason": "Separate automated swing release; existing intraday entry strategies are byte-unchanged from dd1869fa04a5855df959b29eca420c2541e4ee1d. Original diagnostics observation timestamp retained. No intraday paths removed."
+}
