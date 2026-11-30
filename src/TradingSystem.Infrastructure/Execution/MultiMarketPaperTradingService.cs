@@ -117,8 +117,8 @@ internal sealed partial class MultiMarketPaperTradingService(
         // Independent market loops; a slow Sensex request must not delay Bank Nifty protection.
         var markets = options.Value.NaturalGasEnabled
             ? new[] { TradingMarketCatalog.Sensex, TradingMarketCatalog.BankNifty,
-                TradingMarketCatalog.Bankex, TradingMarketCatalog.NaturalGas }
-            : [TradingMarketCatalog.Sensex, TradingMarketCatalog.BankNifty, TradingMarketCatalog.Bankex];
+                TradingMarketCatalog.NaturalGas }
+            : [TradingMarketCatalog.Sensex, TradingMarketCatalog.BankNifty];
         return Task.WhenAll(markets.Select(market => RunMarketPositionLoopAsync(market, stoppingToken)));
     }
 
@@ -285,7 +285,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         lastEvaluated[market.Code] = latest.OpenTimeUtc;
         entryPhases[market.Code] = "StrategyAndConfirmation";
 
-        if (market is { Code: "bank-nifty" or "bankex" })
+        if (market is { Code: "bank-nifty" })
         {
             await RunBankIndexEntryAsync(db, market, underlying, candles, lotConfiguration,
                 today, localTime, now, sessionStartUtc, cancellationToken);
@@ -1686,7 +1686,6 @@ internal sealed partial class MultiMarketPaperTradingService(
             return selected is null ? null : candidates.Single(value => value.Id == selected.InstrumentId);
         }
         var strikeStep = market == TradingMarketCatalog.Sensex ? 100m :
-            market == TradingMarketCatalog.Bankex ? 100m :
             market == TradingMarketCatalog.BankNifty ? 100m : 50m;
         var desiredStrike = direction == Direction.Buy
             ? price - preferredInTheMoneySteps * strikeStep
@@ -1703,7 +1702,7 @@ internal sealed partial class MultiMarketPaperTradingService(
     }
 
     internal static int OptionExpiryHorizonDays(TradingMarketDefinition market) =>
-        market is { Code: "bank-nifty" or "bankex" } ? 45 : 10;
+        market is { Code: "bank-nifty" } ? 45 : 10;
 
     internal static DateOnly RegularExecutionSearchDate(TradingMarketDefinition market,
         DateOnly sessionDate, DateOnly? selectedExpiry) =>

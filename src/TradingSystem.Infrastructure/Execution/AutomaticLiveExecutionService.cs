@@ -1063,8 +1063,7 @@ internal sealed partial class AutomaticLiveExecutionService(
     private async Task<LiveExecutionIntent?> DiscoverMarketPositionAsync(TradingDbContext db,
         string market, DateTimeOffset armedAtUtc, CancellationToken cancellationToken, bool swing = false)
     {
-        // Retired market: continue managing existing live intents, but never submit new Bankex entries.
-        if (market.Equals("bankex", StringComparison.OrdinalIgnoreCase)) return null;
+        if (market.ToUpperInvariant() is not ("NIFTY" or "SENSEX" or "BANK-NIFTY")) return null;
         if (!options.Value.AllowedMarkets.Contains(market.ToUpperInvariant(),
                 StringComparer.OrdinalIgnoreCase)) return null;
         var cutoff = timeProvider.GetUtcNow().AddSeconds(-options.Value.SignalMaximumAgeSeconds);

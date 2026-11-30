@@ -87,8 +87,6 @@ public sealed class TradingWorkspaceIsolationTests
     {
         Assert.Equal(45, MultiMarketPaperTradingService.OptionExpiryHorizonDays(
             TradingMarketCatalog.BankNifty));
-        Assert.Equal(45, MultiMarketPaperTradingService.OptionExpiryHorizonDays(
-            TradingMarketCatalog.Bankex));
         Assert.Equal(10, MultiMarketPaperTradingService.OptionExpiryHorizonDays(
             TradingMarketCatalog.Sensex));
         Assert.Equal(new DateOnly(2026, 10, 30),
@@ -123,11 +121,11 @@ public sealed class TradingWorkspaceIsolationTests
     }
 
     [Fact]
-    public void RetiredBankexIsNotAnActiveWorkspace()
+    public void OnlySupportedMarketsAreAvailable()
     {
-        Assert.DoesNotContain(TradingMarketCatalog.All, market => market.Code == "bankex");
-        Assert.False(EfOperationalAutomationReportReader.IsSupportedMarket("bankex"));
-        Assert.Throws<ArgumentOutOfRangeException>(() => TradingMarketCatalog.Get("bankex"));
+        Assert.Equal(["nifty", "sensex", "bank-nifty", "natural-gas"], TradingMarketCatalog.All.Select(market => market.Code));
+        Assert.False(EfOperationalAutomationReportReader.IsSupportedMarket("unsupported"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TradingMarketCatalog.Get("unsupported"));
     }
 
     [Fact]

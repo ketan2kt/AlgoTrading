@@ -5,12 +5,21 @@ namespace TradingSystem.ContractTests;
 public sealed class TradingLotConfigurationContractTests
 {
     [Fact]
-    public void DefaultsBothMarketsToTenLots()
+    public void UnsupportedMarketsCannotReuseAnotherIndexLots()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => TradingLotConfiguration.Default.ForMarket("unsupported"));
+        var properties = typeof(TradingLotConfiguration).GetProperties()
+            .Where(property => property.Name.EndsWith("Lots", StringComparison.Ordinal))
+            .Select(property => property.Name).OrderBy(name => name);
+        Assert.Equal(["BankNiftyLots", "NiftyLots", "SensexLots"], properties);
+    }
+
+    [Fact]
+    public void DefaultsAllThreeMarketsToTenLots()
     {
         Assert.Equal(10, TradingLotConfiguration.Default.NiftyLots);
         Assert.Equal(10, TradingLotConfiguration.Default.SensexLots);
         Assert.Equal(10, TradingLotConfiguration.Default.BankNiftyLots);
-        Assert.Equal(10, TradingLotConfiguration.Default.BankexLots);
     }
 
     [Theory]
@@ -18,10 +27,9 @@ public sealed class TradingLotConfigurationContractTests
     [InlineData("sensex", 17)]
     [InlineData("SENSEX", 17)]
     [InlineData("bank-nifty", 19)]
-    [InlineData("bankex", 23)]
     public void ResolvesMarketSpecificLots(string market, int expected)
     {
-        var configuration = new TradingLotConfiguration(12, 17, null, 19, 23);
+        var configuration = new TradingLotConfiguration(12, 17, null, 19);
 
         Assert.Equal(expected, configuration.ForMarket(market));
     }

@@ -6,7 +6,6 @@ export interface TradingLotConfiguration {
   niftyLots: number;
   sensexLots: number;
   bankNiftyLots: number;
-  bankexLots: number;
   updatedAtUtc: string | null;
 }
 

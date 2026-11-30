@@ -21,7 +21,7 @@ describe('three-market desk summary',()=>{
   it('uses only saved completed net, ignoring open profit and partial realised amounts',()=>{
     const desk=new CompletedDeskPortfolio();
     desk.update('nifty',view(1000,200));desk.update('sensex',view(-400,100));desk.update('bank-nifty',view(500,-50));
-    desk.update('bankex',view(999,999));
+    desk.update('unsupported',view(999,999));
     expect(desk.read(now)).toMatchObject({total:1100,complete:true,stale:false});
     const running=view(-400,90000);running.paperAutomation.realisedPnl=8000;
     desk.update('sensex',running);

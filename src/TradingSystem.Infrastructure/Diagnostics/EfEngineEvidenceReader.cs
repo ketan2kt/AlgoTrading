@@ -17,8 +17,7 @@ internal sealed class EfEngineEvidenceReader(TradingDbContext db) : IEngineEvide
             ((normalized == "ALL" && value.EventType.StartsWith("EngineEvidence.")) ||
              (normalized == "NIFTY" && value.EventType.StartsWith("EngineEvidence.nifty.")) ||
              (normalized == "SENSEX" && value.EventType.StartsWith("EngineEvidence.sensex.")) ||
-             (normalized == "BANKNIFTY" && value.EventType.StartsWith("EngineEvidence.bank-nifty.")) ||
-             (normalized == "BANKEX" && value.EventType.StartsWith("EngineEvidence.bankex."))));
+             (normalized == "BANKNIFTY" && value.EventType.StartsWith("EngineEvidence.bank-nifty."))));
     }
 
     public async Task<EngineEvidencePage> ReadAsync(DateOnly tradingDate, string market,

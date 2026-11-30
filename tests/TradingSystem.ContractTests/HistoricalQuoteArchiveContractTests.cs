@@ -313,12 +313,12 @@ public sealed class HistoricalQuoteArchiveContractTests : IDisposable
     }
 
     [Fact]
-    public async Task GracefulStopDrainsBufferAndDoesNotCaptureNaturalGasOrBankex()
+    public async Task GracefulStopDrainsBufferAndDoesNotCaptureUnsupportedMarkets()
     {
         using var archive = Archive();
         archive.TryRecord(Observation());
         archive.TryRecord(Observation() with { Request = new("MCX", "COMMODITY", "NATURALGAS") });
-        archive.TryRecord(Observation() with { Request = new("BSE", "FNO", "BANKEX") });
+        archive.TryRecord(Observation() with { Request = new("BSE", "FNO", "UNSUPPORTED") });
         await archive.StopAsync(CancellationToken.None);
         Assert.Single((await archive.ReadAsync(Date, CancellationToken.None)).Observations);
     }

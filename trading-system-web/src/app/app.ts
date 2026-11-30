@@ -421,7 +421,7 @@ export class App implements OnInit, OnDestroy {
     const path = window.location.pathname.toLowerCase().replace(/\/$/, '');
     return path === '/nifty' ? 'nifty' : path === '/sensex' ? 'sensex' :
       path === '/bank-nifty' ? 'bank-nifty' :
-      path === '/natural-gas' ? 'nifty' : path === '/bankex' ? 'bank-nifty' : null;
+      path === '/natural-gas' ? 'nifty' : null;
   }
 
   private adminPath(): boolean {
@@ -684,7 +684,7 @@ export class App implements OnInit, OnDestroy {
   }
   protected marketReportName(market:string):string {
     return market==='nifty' ? 'Nifty' : market==='sensex' ? 'Sensex' :
-      market==='bank-nifty' ? 'Bank Nifty' : market==='bankex' ? 'Bankex' : 'Natural Gas';
+      market==='bank-nifty' ? 'Bank Nifty' : 'Natural Gas';
   }
   private isoDateDaysAgo(days:number):string {
     const value=new Date(Date.now()-days*86400000);

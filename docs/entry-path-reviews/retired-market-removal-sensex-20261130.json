@@ -1,0 +1,38 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-11-30T14:53:00Z",
+  "market": "sensex",
+  "from": "2026-11-30",
+  "to": "2026-11-30",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 6,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 6,
+  "sessions": [
+    {
+      "Date": "2026-11-30",
+      "RegularEntries": 6
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex persistent directional thesis",
+      "count": 3,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex range-edge rejection",
+      "count": 1,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex directional pullback participation",
+      "count": 2,
+      "removed": false
+    }
+  ],
+  "provenance": "Reused saved production-backed diagnostics already recorded in morning-opening-context-sensex-20261130.json; not a new production query.",
+  "limitation": "Retirement of the unused fourth-index feature only. Reviewed diff preserves all Nifty, Sensex and Bank Nifty entry routes, option horizons and strike steps; lot fields keep their current values. This historical route inventory is not a strategy-profitability replay."
+}

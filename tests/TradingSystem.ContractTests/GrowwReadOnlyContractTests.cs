@@ -520,10 +520,10 @@ public sealed class GrowwReadOnlyContractTests
                 null, null, null, null, null, null, true, true),
             new GrowwInstrumentRecord("NSE", "6", "BANKNIFTY26NOV40200CE", "NSE-BANKNIFTY-23Nov26-40200-CE",
                 "CE", "FNO", null, "BANKNIFTY", "2026-11-23", 40200m, 30, .05m, true, true),
-            new GrowwInstrumentRecord("BSE", "7", "BANKEX", "BSE-BANKEX", "IDX", "CASH",
+            new GrowwInstrumentRecord("BSE", "7", "OTHERINDEX", "BSE-OTHERINDEX", "IDX", "CASH",
                 null, null, null, null, null, null, true, true),
-            new GrowwInstrumentRecord("BSE", "8", "BANKEX26NOV58700CE", "BSE-BANKEX-26Nov26-58700-CE",
-                "CE", "FNO", null, "BANKEX", "2026-11-26", 58700m, 30, .05m, true, true),
+            new GrowwInstrumentRecord("BSE", "8", "OTHERINDEX26NOV58700CE", "BSE-OTHERINDEX-26Nov26-58700-CE",
+                "CE", "FNO", null, "OTHERINDEX", "2026-11-26", 58700m, 30, .05m, true, true),
             new GrowwInstrumentRecord("MCX", "3", "NATGASMINI26AUG26FUT", "MCX-NATGASMINI-26Aug26-FUT",
                 "FUT", "COMMODITY", null, "NATGASMINI", "2026-08-26", null, 250, 10m, true, true),
             new GrowwInstrumentRecord("MCX", "4", "NATURALGAS26AUG26FUT", "MCX-NATURALGAS-26Aug26-FUT",
@@ -535,7 +535,7 @@ public sealed class GrowwReadOnlyContractTests
         Assert.Contains(selected, value => value.TradingSymbol == "SENSEX");
         Assert.Contains(selected, value => value.TradingSymbol == "SENSEX26AUG80000CE");
         Assert.Contains(selected, value => value.TradingSymbol == "BANKNIFTY26NOV40200CE");
-        Assert.DoesNotContain(selected, value => value.TradingSymbol.StartsWith("BANKEX", StringComparison.Ordinal));
+        Assert.DoesNotContain(selected, value => value.TradingSymbol.StartsWith("OTHERINDEX", StringComparison.Ordinal));
         Assert.Contains(selected, value => value.TradingSymbol == "NATGASMINI26AUG26FUT" && value.LotSize == 250);
         Assert.DoesNotContain(selected, value => value.TradingSymbol == "NATURALGAS26AUG26FUT");
     }

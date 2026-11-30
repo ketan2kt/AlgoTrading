@@ -148,7 +148,7 @@ public sealed class SwingAutomationPersistenceTests
         public TradingLotConfiguration Value=new(2,4,BankNiftyLots:3);
         public Task<TradingLotConfiguration> GetAsync(CancellationToken t)=>Task.FromResult(Value);
         public Task<TradingLotConfiguration> SetAsync(int n,int s,string a,CancellationToken t)=>throw new NotSupportedException();
-        public Task<TradingLotConfiguration> SetAsync(int n,int s,int b,int x,string a,CancellationToken t)=>throw new NotSupportedException();
+        public Task<TradingLotConfiguration> SetAsync(int n,int s,int b,string a,CancellationToken t)=>throw new NotSupportedException();
     }
     private sealed class Kill:IPaperKillSwitchService,IPaperDailyLossOverrideService
     {

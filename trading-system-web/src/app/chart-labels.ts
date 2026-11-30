@@ -15,7 +15,6 @@ export function chartPriceLineTitles(
     return { entry: `${side} ENTRY`, stop: 'STRUCTURAL SL', target: 'OBJECTIVE' };
   }
   const market = snapshot.marketCode === 'bank-nifty' ? 'BANK NIFTY' :
-    snapshot.marketCode === 'bankex' ? 'BANKEX' :
     snapshot.marketCode === 'sensex' ? 'SENSEX' :
     snapshot.marketCode === 'nifty' ? 'NIFTY' :
     snapshot.exchange === 'BSE' ? 'SENSEX' : 'NIFTY';

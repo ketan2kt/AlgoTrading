@@ -41,7 +41,7 @@ export interface MarketNarratorEvent {
   occurredAtUtc: string;
 }
 
-const marketCodes = { nifty: 'N', sensex: 'S', 'bank-nifty': 'BN', bankex: 'BX' } as const;
+const marketCodes = { nifty: 'N', sensex: 'S', 'bank-nifty': 'BN' } as const;
 
 interface MarketLevels {
   dayHigh: number;
@@ -60,7 +60,7 @@ export function buildMarketNarratorEvents(
   current: TradingWorkspaceSnapshot,
 ): MarketNarratorEvent[] {
   const name = market === 'nifty' ? 'Nifty' : market === 'sensex' ? 'Sensex' :
-    market === 'bank-nifty' ? 'Bank Nifty' : 'Bankex';
+    'Bank Nifty';
   const events: MarketNarratorEvent[] = [];
   const now = current.observedAtUtc;
   const add = (category: NarratorCategory, priority: NarratorPriority, code: string,

@@ -8,11 +8,9 @@ describe('market workspace routes', () => {
       'nifty',
       'sensex',
       'bank-nifty',
-      'bankex',
       'admin',
       'natural-gas',
       '**',
     ]);
-    expect(routes.find(route => route.path === 'bankex')?.redirectTo).toBe('bank-nifty');
   });
 });

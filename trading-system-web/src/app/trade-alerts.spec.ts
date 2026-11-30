@@ -14,6 +14,5 @@ describe('tradeAlertTransition', () => {
 describe('marketCodeForSnapshot', () => {
   it('keeps banking-index alerts separate from Nifty and Sensex', () => {
     expect(marketCodeForSnapshot({ exchange: 'NSE', marketCode: 'bank-nifty' })).toBe('bank-nifty');
-    expect(marketCodeForSnapshot({ exchange: 'BSE', marketCode: 'bankex' })).toBe('bankex');
   });
 });

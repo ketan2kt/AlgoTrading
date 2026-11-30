@@ -22,11 +22,9 @@ internal sealed class EfTradingLotConfigurationService(
             var stored = JsonSerializer.Deserialize<StoredLots>(setting.ValueJson);
             return stored is not null && TradingLotConfiguration.IsValid(stored.NiftyLots) &&
                    TradingLotConfiguration.IsValid(stored.SensexLots) &&
-                   TradingLotConfiguration.IsValid(stored.BankNiftyLots ?? TradingLotConfiguration.DefaultLots) &&
-                   TradingLotConfiguration.IsValid(stored.BankexLots ?? TradingLotConfiguration.DefaultLots)
+                   TradingLotConfiguration.IsValid(stored.BankNiftyLots ?? TradingLotConfiguration.DefaultLots)
                 ? new(stored.NiftyLots, stored.SensexLots, setting.UpdatedAtUtc,
-                    stored.BankNiftyLots ?? TradingLotConfiguration.DefaultLots,
-                    stored.BankexLots ?? TradingLotConfiguration.DefaultLots)
+                    stored.BankNiftyLots ?? TradingLotConfiguration.DefaultLots)
                 : TradingLotConfiguration.Default;
         }
         catch (JsonException)
@@ -39,22 +37,21 @@ internal sealed class EfTradingLotConfigurationService(
         string actor, CancellationToken cancellationToken)
     {
         var current = await GetAsync(cancellationToken);
-        return await SetAsync(niftyLots, sensexLots, current.BankNiftyLots, current.BankexLots,
+        return await SetAsync(niftyLots, sensexLots, current.BankNiftyLots,
             actor, cancellationToken);
     }
 
     public async Task<TradingLotConfiguration> SetAsync(int niftyLots, int sensexLots,
-        int bankNiftyLots, int bankexLots, string actor, CancellationToken cancellationToken)
+        int bankNiftyLots, string actor, CancellationToken cancellationToken)
     {
         if (!TradingLotConfiguration.IsValid(niftyLots) ||
             !TradingLotConfiguration.IsValid(sensexLots) ||
-            !TradingLotConfiguration.IsValid(bankNiftyLots) ||
-            !TradingLotConfiguration.IsValid(bankexLots))
+            !TradingLotConfiguration.IsValid(bankNiftyLots))
             throw new ArgumentOutOfRangeException(nameof(niftyLots),
                 $"Lots must be between {TradingLotConfiguration.MinimumLots} and {TradingLotConfiguration.MaximumLots}.");
         var now = timeProvider.GetUtcNow();
         var json = JsonSerializer.Serialize(new StoredLots(niftyLots, sensexLots,
-            bankNiftyLots, bankexLots));
+            bankNiftyLots));
         var setting = await db.ApplicationSettings.SingleOrDefaultAsync(value =>
             value.Mode == TradingMode.Paper && value.Key == Key, cancellationToken);
         var before = setting?.ValueJson ?? "null";
@@ -67,9 +64,9 @@ internal sealed class EfTradingLotConfigurationService(
             nameof(ApplicationSetting), Key, "Administrator changed index trade lots.",
             before, json, Guid.NewGuid().ToString("N"), now));
         await db.SaveChangesAsync(cancellationToken);
-        return new(niftyLots, sensexLots, now, bankNiftyLots, bankexLots);
+        return new(niftyLots, sensexLots, now, bankNiftyLots);
     }
 
     private sealed record StoredLots(int NiftyLots, int SensexLots,
-        int? BankNiftyLots = null, int? BankexLots = null);
+        int? BankNiftyLots = null);
 }

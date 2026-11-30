@@ -1,10 +1,10 @@
 import { TradingWorkspaceSnapshot } from './trading-workspace';
 
-export type TradingMarketCode = 'nifty' | 'sensex' | 'bank-nifty' | 'bankex' | 'natural-gas';
+export type TradingMarketCode = 'nifty' | 'sensex' | 'bank-nifty' | 'natural-gas';
 export type TradeAlertKind = 'entry' | 'exit';
 
 export function marketCodeForSnapshot(snapshot: Pick<TradingWorkspaceSnapshot, 'exchange' | 'marketCode'>): TradingMarketCode {
-  if (snapshot.marketCode === 'bank-nifty' || snapshot.marketCode === 'bankex')
+  if (snapshot.marketCode === 'bank-nifty')
     return snapshot.marketCode;
   return snapshot.exchange === 'BSE' ? 'sensex' : snapshot.exchange === 'MCX' ? 'natural-gas' : 'nifty';
 }

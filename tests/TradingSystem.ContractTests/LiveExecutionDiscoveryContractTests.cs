@@ -9,6 +9,17 @@ namespace TradingSystem.ContractTests;
 public sealed class LiveExecutionDiscoveryContractTests
 {
     [Fact]
+    public async Task UnsupportedConfiguredMarketCannotBeArmed()
+    {
+        var service = new EfLiveTradingArmService(null!, null!,
+            Microsoft.Extensions.Options.Options.Create(new LiveExecutionOptions
+            { AllowedMarkets = ["UNSUPPORTED"], BuildEnabled = true }),
+            new LiveExecutionWakeSignal(), TimeProvider.System);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.SetAsync("UNSUPPORTED", true, "test", CancellationToken.None));
+    }
+
+    [Fact]
     public void MarketArmStatusIsIndependentAndOffByDefault()
     {
         var switchedAt = DateTimeOffset.UtcNow;
@@ -22,7 +33,7 @@ public sealed class LiveExecutionDiscoveryContractTests
         Assert.True(status.ForMarket("NIFTY")!.Armed);
         Assert.False(status.ForMarket("SENSEX")!.Armed);
         Assert.False(status.ForMarket("BANK-NIFTY")!.Armed);
-        Assert.Null(status.ForMarket("BANKEX"));
+        Assert.Null(status.ForMarket("UNSUPPORTED"));
         Assert.Null(status.ForMarket("UNKNOWN"));
     }
 

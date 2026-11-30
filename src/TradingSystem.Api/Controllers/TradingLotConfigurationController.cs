@@ -20,9 +20,8 @@ public sealed class TradingLotConfigurationController(ITradingLotConfigurationSe
     public async Task<ActionResult<TradingLotConfiguration>> Put(UpdateTradingLotsRequest request,
         CancellationToken cancellationToken)
     {
-        var saved = await service.GetAsync(cancellationToken);
         return Ok(await service.SetAsync(request.NiftyLots, request.SensexLots, request.BankNiftyLots,
-            saved.BankexLots, User.Identity?.Name ?? "administrator", cancellationToken));
+            User.Identity?.Name ?? "administrator", cancellationToken));
     }
 }
 

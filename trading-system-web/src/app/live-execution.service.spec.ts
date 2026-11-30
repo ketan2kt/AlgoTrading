@@ -22,14 +22,14 @@ describe('LiveExecutionService', () => {
   it('requires antiforgery protection when switching on one live market', () => {
     const service = TestBed.inject(LiveExecutionService);
     const http = TestBed.inject(HttpTestingController);
-    service.setArmed('BANKEX', true).subscribe();
+    service.setArmed('BANK-NIFTY', true).subscribe();
 
     http.expectOne('/api/security/antiforgery-token').flush({ token: 'csrf' });
-    const request = http.expectOne('/api/live-execution/markets/BANKEX/arm');
+    const request = http.expectOne('/api/live-execution/markets/BANK-NIFTY/arm');
     expect(request.request.method).toBe('PUT');
     expect(request.request.headers.get('X-CSRF-TOKEN')).toBe('csrf');
     expect(request.request.body).toEqual({ armed: true });
-    request.flush({ buildEnabled: true, markets: [{ market: 'BANKEX', armed: true,
+    request.flush({ buildEnabled: true, markets: [{ market: 'BANK-NIFTY', armed: true,
       changedAtUtc: null, changedBy: null }],
       mirrorsPaperQuantity: true, controlledBrokerTestCompleted: false,
       allowedMarkets: ['NIFTY', 'SENSEX'], changedAtUtc: null, changedBy: null });

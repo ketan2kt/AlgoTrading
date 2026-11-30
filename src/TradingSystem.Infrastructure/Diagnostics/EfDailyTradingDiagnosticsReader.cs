@@ -49,7 +49,7 @@ internal sealed class EfDailyTradingDiagnosticsReader(
     {
         var normalizedMarket = NormalizeMarket(market);
         var selectedMarkets = normalizedMarket == "ALL"
-            ? new[] { "NIFTY", "SENSEX", "BANKNIFTY", "BANKEX" }
+            ? new[] { "NIFTY", "SENSEX", "BANKNIFTY" }
             : new[] { normalizedMarket };
         var selectedMarketCodes = selectedMarkets.Select(value => value == "BANKNIFTY"
             ? "bank-nifty" : value.ToLowerInvariant()).ToArray();
@@ -325,7 +325,6 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             .ToListAsync(cancellationToken);
         foreach (var marketCode in selectedMarketCodes)
         {
-            if (marketCode == "bankex") continue; // Legacy positions, no new entry engine.
             var symbol = marketCode.Replace("-", "", StringComparison.Ordinal).ToUpperInvariant();
             var latestRegular = evaluations.Where(value =>
                     instrumentMarkets.GetValueOrDefault(value.InstrumentId) == symbol)
@@ -653,7 +652,6 @@ internal sealed class EfDailyTradingDiagnosticsReader(
         "NIFTY" => "NIFTY",
         "SENSEX" => "SENSEX",
         "BANKNIFTY" or "BANK-NIFTY" => "BANKNIFTY",
-        "BANKEX" => "BANKEX",
         "ALL" => "ALL",
         _ => throw new ArgumentOutOfRangeException(nameof(market), "Unsupported market.")
     };

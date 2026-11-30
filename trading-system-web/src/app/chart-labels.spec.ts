@@ -13,9 +13,6 @@ describe('chartPriceLineTitles', () => {
     expect(chartPriceLineTitles(snapshot('NSE', 'bank-nifty'))).toEqual({
       entry: 'BANK NIFTY TRIGGER', stop: 'BANK NIFTY INVALIDATION', target: 'BANK NIFTY OBJECTIVE',
     });
-    expect(chartPriceLineTitles(snapshot('BSE', 'bankex'))).toEqual({
-      entry: 'BANKEX TRIGGER', stop: 'BANKEX INVALIDATION', target: 'BANKEX OBJECTIVE',
-    });
   });
 
   it('never labels Natural Gas levels as Nifty', () => {
