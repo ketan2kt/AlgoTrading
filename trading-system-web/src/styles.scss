@@ -1084,3 +1084,31 @@ app-root .workspace-layout.chart-terminal .workspace-nav-actions.terminal-menu-o
 app-root .workspace-layout.chart-terminal .terminal-position small,
 app-root .workspace-layout.chart-terminal .terminal-position-heading small { color: var(--ui-muted); }
 app-root :is(input, select, textarea) { accent-color: var(--ui-accent); }
+
+/* Date navigation and report content share the existing compact desktop dialog. */
+app-root .daily-analysis-header--compact{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;padding:.5rem .7rem;flex-shrink:0}
+app-root .daily-analysis-header--compact h2{margin:0;font-size:1rem;white-space:nowrap;color:var(--ui-ink)}
+app-root .daily-analysis-header--compact h2 small{font-size:.7rem;font-weight:400;color:var(--ui-muted)}
+app-root .daily-analysis-header--compact .daily-analysis-header-actions{display:flex;margin-left:auto;gap:.35rem}
+app-root .daily-session-nav{display:flex;align-items:center;flex-wrap:wrap;gap:.25rem}
+app-root .daily-session-nav :is(button,input){min-height:30px;box-sizing:border-box;padding:.25rem .5rem;border:1px solid var(--ui-edge);border-radius:5px;background:var(--ui-surface);color:var(--ui-ink);font:inherit;font-size:.75rem}
+app-root .daily-session-nav input{width:9rem}
+app-root .daily-session-nav button:disabled{opacity:.45;cursor:not-allowed}
+app-root .daily-session-nav button:not(:disabled):hover{background:var(--ui-raised);border-color:var(--ui-accent)}
+app-root .daily-session-nav :focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
+app-root .daily-analysis-body{padding:.6rem .7rem}
+app-root .daily-analysis-summary--compact{grid-template-columns:repeat(4,minmax(0,1fr));gap:.4rem;margin-bottom:.4rem}
+app-root .daily-analysis-summary--compact article{padding:.4rem .6rem;gap:.2rem;border-radius:7px;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+app-root .daily-analysis-summary--compact article>small{grid-column:1/-1}
+app-root .daily-analysis-summary--compact article:first-child{grid-column:auto}
+app-root .daily-analysis-summary--compact article>span{font-size:.7rem;letter-spacing:0;text-transform:none}
+app-root .daily-analysis-summary--compact article>strong{font-size:1.2rem}
+app-root .daily-market-totals{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;margin:.3rem 0 .5rem;font-size:.78rem;color:var(--ui-ink)}
+app-root .daily-market-totals>small{margin-left:auto;color:var(--ui-muted)}
+app-root .daily-analysis-body .daily-analysis-section{padding:.55rem .65rem;margin-bottom:.5rem;border-radius:7px}
+app-root .daily-analysis-body .daily-analysis-section-heading{margin-bottom:.4rem;gap:.5rem}
+app-root .daily-analysis-body details>summary{cursor:pointer;font-size:.8rem;font-weight:650;color:var(--ui-ink)}
+app-root .daily-analysis-body details[open]>summary{margin-bottom:.5rem}
+app-root .daily-analysis-table :is(th,td){padding:.4rem .5rem}
+app-root .daily-session-notice{margin:.4rem .7rem;color:var(--ui-ink);font-size:.75rem}
+@media(max-width:800px){app-root .daily-analysis-summary--compact{grid-template-columns:repeat(2,minmax(0,1fr))}app-root .daily-analysis-header--compact h2{flex:1}app-root .daily-session-nav{order:3;width:100%}}

@@ -12,6 +12,16 @@ import { NiftyChartComponent } from './nifty-chart.component';
 import { LiveProtectionMonitorComponent } from './live-protection-monitor.component';
 import { TradingWorkspaceSnapshot } from './trading-workspace';
 import { sessionKey } from './chart-overlays';
+import { DailyDiagnostics } from './paper-report.service';
+
+type DailyNavigation = {
+  openDailyAnalysis():void; closeDailyAnalysis():void; selectDailyAnalysisDate(date:string):void;
+  moveDailyAnalysis(direction:-1|1):void; latestDailyAnalysis():void;
+  adjacentDailyAnalysisDate(direction:-1|1):string|undefined;
+  dailyAnalysisDate:string; dailyAnalysis:DailyDiagnostics|null; dailyAnalysisError:string;
+  dailyAnalysisSessionsError:string; dailyAnalysisLoading:boolean;
+  dailyAnalysisTradesCopied:boolean; dailyMarketNet(report:DailyDiagnostics, market:string):number;
+};
 
 @Component({ selector: 'app-nifty-chart', standalone: true, template: '' })
 class MockNiftyChartComponent {
@@ -58,6 +68,96 @@ describe('App', () => {
     expect(tsv).toContain('₹1,234.50');
     expect(tsv).toContain('₹1,550.00 at 08:33:00 IST');
     expect(tsv).toContain('₹325.00 at 08:31:00 IST · Persisted quote observations · 91 observations');
+  });
+
+  function dailyNavigation() {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance as unknown as DailyNavigation;
+    const http = TestBed.inject(HttpTestingController);
+    app.openDailyAnalysis();
+    http.expectOne('/api/market-analysis/daily/sessions').flush({
+      dates:['2026-11-30','2026-11-26','2026-11-27','2026-11-27'], earliestDate:'2025-11-29',latestDate:'2026-11-30'
+    });
+    return {app,http,fixture};
+  }
+
+  it('opens the latest recorded session, skips absent days, and cancels obsolete report loads', () => {
+    const {app,http,fixture} = dailyNavigation();
+    const latest = http.expectOne('/api/market-analysis/daily?date=2026-11-30');
+    expect(app.dailyAnalysisDate).toBe('2026-11-30');
+    expect(app.adjacentDailyAnalysisDate(1)).toBeUndefined();
+    app.moveDailyAnalysis(-1);
+    expect(latest.cancelled).toBe(true);
+    expect(app.dailyAnalysisDate).toBe('2026-11-27');
+    http.expectOne('/api/market-analysis/daily?date=2026-11-27').flush({tradingDate:'2026-11-27',trades:[]});
+    expect(app.dailyAnalysis?.trades).toEqual([]); // Zero-trade sessions are still navigable.
+    app.dailyAnalysisTradesCopied = true;
+    app.moveDailyAnalysis(-1);
+    expect(app.dailyAnalysis).toBeNull();
+    expect(app.dailyAnalysisTradesCopied).toBe(false);
+    expect(app.adjacentDailyAnalysisDate(-1)).toBeUndefined();
+    const first = http.expectOne('/api/market-analysis/daily?date=2026-11-26');
+    app.latestDailyAnalysis();
+    expect(first.cancelled).toBe(true);
+    const next = http.expectOne('/api/market-analysis/daily?date=2026-11-30');
+    app.closeDailyAnalysis();
+    expect(next.cancelled).toBe(true);
+    fixture.destroy(); http.verify();
+  });
+
+  it('clears the report for missing, invalid or future dates instead of showing old totals', () => {
+    const {app,http,fixture} = dailyNavigation();
+    http.expectOne('/api/market-analysis/daily?date=2026-11-30').flush({tradingDate:'2026-11-30'});
+    app.selectDailyAnalysisDate('2026-11-28');
+    expect(app.dailyAnalysis).toBeNull();
+    expect(app.dailyAnalysisError).toContain('No available recorded session');
+    expect(app.adjacentDailyAnalysisDate(-1)).toBe('2026-11-27');
+    expect(app.adjacentDailyAnalysisDate(1)).toBe('2026-11-30');
+    for (const date of ['', '2026-12-01', '2020-01-01']) {
+      app.selectDailyAnalysisDate(date);
+      expect(app.dailyAnalysisError).toContain('valid date');
+    }
+    fixture.destroy(); http.verify();
+  });
+
+  it('keeps date selection usable when the catalog fails and reports availability errors', () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance as unknown as DailyNavigation;
+    const http = TestBed.inject(HttpTestingController);
+    app.openDailyAnalysis();
+    http.expectOne('/api/market-analysis/daily/sessions').flush({}, {status:503,statusText:'Unavailable'});
+    expect(app.dailyAnalysisSessionsError).toContain('Choose a date');
+    http.expectOne(r=>r.url==='/api/market-analysis/daily').flush({message:'Available from 15:15 IST'}, {status:409,statusText:'Conflict'});
+    expect(app.dailyAnalysisError).toBe('Available from 15:15 IST');
+    expect(app.dailyAnalysisLoading).toBe(false);
+    fixture.destroy(); http.verify();
+  });
+
+  it('rejects a response for a different session and cancels the catalog on close', () => {
+    const {app,http,fixture} = dailyNavigation();
+    http.expectOne('/api/market-analysis/daily?date=2026-11-30').flush({tradingDate:'2026-11-27'});
+    expect(app.dailyAnalysis).toBeNull();
+    expect(app.dailyAnalysisError).toContain('different date');
+    app.openDailyAnalysis();
+    const catalog = http.expectOne('/api/market-analysis/daily/sessions');
+    app.closeDailyAnalysis();
+    expect(catalog.cancelled).toBe(true);
+    fixture.destroy(); http.verify();
+  });
+
+  it('index totals include closed Hero Zero but not open-position running or partial P&L', () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance as unknown as DailyNavigation;
+    const report = {trades:[
+      {market:'BANKNIFTY',closedAtUtc:'2026-11-30T10:00:00Z',netRealisedPnl:100},
+      {market:'bank-nifty',closedAtUtc:'2026-11-30T10:00:00Z',netRealisedPnl:-20},
+      {market:'NIFTY',strategy:'HeroZero',closedAtUtc:'2026-11-30T10:00:00Z',netRealisedPnl:50},
+      {market:'NIFTY',closedAtUtc:null,netRealisedPnl:200},
+    ]} as DailyDiagnostics;
+    expect(app.dailyMarketNet(report,'bank-nifty')).toBe(80);
+    expect(app.dailyMarketNet(report,'nifty')).toBe(50);
+    expect(app.dailyMarketNet(report,'sensex')).toBe(0);
+    fixture.destroy();
   });
 
   it('renders paper mode and requires sign-in for the live workspace', async () => {

@@ -144,6 +144,13 @@ export class App implements OnInit, OnDestroy {
   protected dailyAnalysisError = '';
   protected dailyAnalysis: DailyDiagnostics | null = null;
   protected dailyAnalysisDate = this.isoDateDaysAgo(0);
+  protected dailyAnalysisDates: string[] = [];
+  protected dailyAnalysisFirstDate = this.isoDateDaysAgo(366);
+  protected dailyAnalysisLastDate = this.isoDateDaysAgo(0);
+  protected dailyAnalysisSessionsError = '';
+  private dailyAnalysisRequest?: Subscription;
+  private dailyAnalysisSessionsRequest?: Subscription;
+  private dailyAnalysisHasSelection = false;
   protected dailyAnalysisPromptCopied = false;
   protected dailyAnalysisTradesCopied = false;
   protected dailyAnalysisTradesCopyError = false;
@@ -276,6 +283,8 @@ export class App implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.dailyAnalysisRequest?.unsubscribe();
+    this.dailyAnalysisSessionsRequest?.unsubscribe();
     this.subscriptions.unsubscribe();
     document.removeEventListener('pointerdown', this.armTradeAlerts, { capture: true });
     document.removeEventListener('keydown', this.armTradeAlerts, { capture: true });
@@ -538,16 +547,75 @@ export class App implements OnInit, OnDestroy {
   protected replaySessionDate='';
   protected openHistoricalReplay(date=''):void {this.replaySessionDate=date;if(date)this.closeDailyAnalysis();this.replayOpen=true;}
   protected openDailyAnalysis(): void {
+    this.dailyAnalysisSessionsRequest?.unsubscribe();
+    this.dailyAnalysisRequest?.unsubscribe();
     this.dailyAnalysisOpen = true; this.dailyAnalysisLoading = true;
     this.dailyAnalysisError = ''; this.dailyAnalysis = null;
-    this.subscriptions.add(this.paperReportService.getDaily(this.dailyAnalysisDate).subscribe({
-      next: value => { this.dailyAnalysis = value; this.dailyAnalysisLoading = false; this.refreshView(); },
+    this.dailyAnalysisSessionsError = '';
+    this.dailyAnalysisDates = [];
+    this.dailyAnalysisSessionsRequest = this.paperReportService.getDailySessions().subscribe({
+      next: value => {
+        this.dailyAnalysisDates = [...new Set(value.dates)].sort();
+        this.dailyAnalysisFirstDate = value.earliestDate;
+        this.dailyAnalysisLastDate = value.latestDate;
+        const selected = this.dailyAnalysisHasSelection ? this.dailyAnalysisDate : this.dailyAnalysisDates.at(-1);
+        this.selectDailyAnalysisDate(selected ?? this.dailyAnalysisLastDate);
+      },
+      error: () => {
+        this.dailyAnalysisSessionsError = 'Session list unavailable. Choose a date, or refresh to retry.';
+        this.loadDailyAnalysis(this.dailyAnalysisDate);
+      },
+    });
+  }
+  protected adjacentDailyAnalysisDate(direction: -1 | 1): string | undefined {
+    return direction === -1 ? this.dailyAnalysisDates.filter(date => date < this.dailyAnalysisDate).at(-1)
+      : this.dailyAnalysisDates.find(date => date > this.dailyAnalysisDate);
+  }
+  protected moveDailyAnalysis(direction: -1 | 1): void {
+    const date = this.adjacentDailyAnalysisDate(direction);
+    if (date) this.selectDailyAnalysisDate(date);
+  }
+  protected latestDailyAnalysis(): void {
+    const date = this.dailyAnalysisDates.at(-1);
+    if (date) this.selectDailyAnalysisDate(date);
+  }
+  protected selectDailyAnalysisDate(date: string): void {
+    this.dailyAnalysisRequest?.unsubscribe();
+    this.dailyAnalysis = null; this.dailyAnalysisError = ''; this.dailyAnalysisLoading = false;
+    this.dailyAnalysisTradesCopied = false; this.dailyAnalysisTradesCopyError = false; this.dailyAnalysisPromptCopied = false;
+    this.dailyAnalysisDate = date;
+    this.dailyAnalysisHasSelection = true;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < this.dailyAnalysisFirstDate || date > this.dailyAnalysisLastDate) {
+      this.dailyAnalysisError = 'Choose a valid date within the available year.';
+    } else if (!this.dailyAnalysisSessionsError && !this.dailyAnalysisDates.includes(date)) {
+      this.dailyAnalysisError = 'No available recorded session for this date. Choose Previous, Next or Latest session. Today’s report opens at 15:15 IST.';
+    } else {
+      this.loadDailyAnalysis(date);
+    }
+    this.refreshView();
+  }
+  private loadDailyAnalysis(date: string): void {
+    this.dailyAnalysisLoading = true;
+    this.dailyAnalysisRequest = this.paperReportService.getDaily(date).subscribe({
+      next: value => {
+        if (value.tradingDate === date) this.dailyAnalysis = value;
+        else this.dailyAnalysisError = 'The report returned a different date. Refresh to retry.';
+        this.dailyAnalysisLoading = false; this.refreshView();
+      },
       error: error => { this.dailyAnalysisLoading = false;
         this.dailyAnalysisError = error.status === 409 ? error.error?.message ?? "Today's analysis is available after 3:15 PM IST." : 'Unable to load the session analysis. Try refreshing the report.';
         this.refreshView(); },
-    }));
+    });
   }
-  protected closeDailyAnalysis(): void { this.dailyAnalysisOpen = false; }
+  protected closeDailyAnalysis(): void {
+    this.dailyAnalysisOpen = false;
+    this.dailyAnalysisRequest?.unsubscribe();
+    this.dailyAnalysisSessionsRequest?.unsubscribe();
+  }
+  protected dailyMarketNet(report: DailyDiagnostics, market: string): number {
+    return report.trades.filter(t => t.closedAtUtc && t.market.replace(/[- ]/g, '').toLowerCase() === market.replace(/-/g, ''))
+      .reduce((sum, t) => sum + t.netRealisedPnl, 0);
+  }
   protected dailyAnalysisPrompt(): string {
     if (!this.dailyAnalysis) return '';
     const p = this.dailyAnalysis;

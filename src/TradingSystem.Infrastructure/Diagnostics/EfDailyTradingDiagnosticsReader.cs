@@ -14,6 +14,30 @@ internal sealed class EfDailyTradingDiagnosticsReader(
     private const int MaximumDecisions = 500;
     private const int MaximumEvents = 100;
 
+    public async Task<IReadOnlyList<DateOnly>> ReadSessionDatesAsync(DateOnly from, DateOnly through, CancellationToken token)
+    {
+        var start = new DateTimeOffset(from.ToDateTime(TimeOnly.MinValue), IndiaOffset).ToUniversalTime();
+        var end = new DateTimeOffset(through.AddDays(1).ToDateTime(TimeOnly.MinValue), IndiaOffset).ToUniversalTime();
+        return await SessionDatesQuery(db, start, end).OrderBy(date => date).ToListAsync(token);
+    }
+
+    // Project distinct dates on the server: no full diagnostics, archives or broker calls.
+    // Candles preserve zero-trade sessions; ledger dates preserve sessions after candle retention.
+    internal static IQueryable<DateOnly> SessionDatesQuery(TradingDbContext context, DateTimeOffset start, DateTimeOffset end)
+    {
+        var indexIds = context.Instruments.Where(i => i.TradingSymbol == "NIFTY" || i.TradingSymbol == "SENSEX"
+            || i.TradingSymbol == "BANKNIFTY").Select(i => i.Id);
+        var candles = context.Candles.Where(c => indexIds.Contains(c.InstrumentId) && c.OpenTimeUtc >= start && c.OpenTimeUtc < end)
+            .Select(c => DateOnly.FromDateTime(c.OpenTimeUtc.UtcDateTime.AddMinutes(330)));
+        var paper = context.PaperTradeResults.Where(t => t.ClosedAtUtc >= start && t.ClosedAtUtc < end)
+            .Select(t => DateOnly.FromDateTime(t.ClosedAtUtc.UtcDateTime.AddMinutes(330)));
+        var entries = context.MarketPaperPositions.Where(t => t.OpenedAtUtc >= start && t.OpenedAtUtc < end)
+            .Select(t => DateOnly.FromDateTime(t.OpenedAtUtc.UtcDateTime.AddMinutes(330)));
+        var exits = context.MarketPaperPositions.Where(t => t.ClosedAtUtc >= start && t.ClosedAtUtc < end)
+            .Select(t => DateOnly.FromDateTime(t.ClosedAtUtc!.Value.UtcDateTime.AddMinutes(330)));
+        return candles.Union(paper).Union(entries).Union(exits);
+    }
+
     public Task<DailyTradingDiagnosticsReport> ReadWithTimelineAsync(DateOnly tradingDate, CancellationToken token)
         => ReadCoreAsync(tradingDate, "all", true, token);
     public Task<DailyTradingDiagnosticsReport> ReadAsync(DateOnly tradingDate, string market, CancellationToken cancellationToken)

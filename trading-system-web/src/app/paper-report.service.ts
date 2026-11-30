@@ -33,6 +33,7 @@ export class PaperReportService {
   private readonly http=inject(HttpClient);
   get(){return this.http.get<PaperTradingReport>('/api/market-analysis?days=30');}
   getDaily(date:string){return this.http.get<DailyDiagnostics>('/api/market-analysis/daily',{params:{date}});}
+  getDailySessions(){return this.http.get<{dates:string[];earliestDate:string;latestDate:string}>('/api/market-analysis/daily/sessions');}
   getTimeline(date:string){return this.http.get<SessionTimeline>('/api/market-analysis/daily/timeline',{params:{date}});}
   getPnlSummary(from:string,to:string,market:string){
     return this.http.get<PaperPnlSummary>('/api/market-analysis/pnl-summary',{params:{from,to,market}});

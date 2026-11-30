@@ -14,6 +14,7 @@ public static class DailyAnalysisAvailabilityPolicy
 
 public interface IDailyTradingDiagnosticsReader
 {
+    Task<IReadOnlyList<DateOnly>> ReadSessionDatesAsync(DateOnly from, DateOnly through, CancellationToken token);
     Task<DailyTradingDiagnosticsReport> ReadWithTimelineAsync(DateOnly tradingDate, CancellationToken token)
         => ReadAsync(tradingDate, "all", token);
     Task<DailyTradingDiagnosticsReport> ReadAsync(

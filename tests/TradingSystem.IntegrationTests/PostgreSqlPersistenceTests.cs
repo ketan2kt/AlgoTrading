@@ -95,6 +95,8 @@ public sealed class PostgreSqlPersistenceTests
             var underlying = new Instrument(Guid.NewGuid(), "NSE", symbol, InstrumentSegment.Cash, InstrumentType.Index, at);
             var option = new Instrument(Guid.NewGuid(), "NSE", symbol + "26NOV100CE", InstrumentSegment.FuturesAndOptions, InstrumentType.CallOption, at);
             db.Instruments.AddRange(underlying, option);
+            // A session with candles but no trades must remain in the navigation catalog.
+            db.Candles.Add(new(Guid.NewGuid(), underlying.Id, at.AddDays(-1), 60, 100, 101, 99, 100, 0, "Test"));
             var position = new MarketPaperPosition(Guid.NewGuid(), market, underlying.Id, option.Id,
                 "Core", Direction.Buy, 100, 100, 90, 120, at);
             position.Mark(110, 90, at.AddMinutes(5));
@@ -125,6 +127,10 @@ public sealed class PostgreSqlPersistenceTests
         await db.SaveChangesAsync(CancellationToken.None);
         var before = await db.MarketStrategyAudits.CountAsync();
         var reader = scope.ServiceProvider.GetRequiredService<TradingSystem.Application.Diagnostics.IDailyTradingDiagnosticsReader>();
+        Assert.Equal(new DateOnly[] { new(2026, 11, 12), new(2026, 11, 13) },
+            await reader.ReadSessionDatesAsync(new(2026, 11, 12), new(2026, 11, 13), CancellationToken.None));
+        Assert.Equal(new DateOnly[] { new(2026, 11, 13) },
+            await reader.ReadSessionDatesAsync(new(2026, 11, 13), new(2026, 11, 13), CancellationToken.None));
         var report = await reader.ReadAsync(new(2026, 11, 13), "all", CancellationToken.None);
         Assert.NotNull(report.ProfitReview);
         Assert.NotNull(report.CapitalSummary);

@@ -11,6 +11,17 @@ namespace TradingSystem.Api.Controllers;
 [Route("api/market-analysis/daily")]
 public sealed class DailyAnalysisController(IDailyTradingDiagnosticsReader reader, TimeProvider clock) : ControllerBase
 {
+    [HttpGet("sessions")]
+    public async Task<ActionResult> Sessions(CancellationToken token)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var now = clock.GetUtcNow();
+        var today = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(5.5)).DateTime);
+        var first = today.AddDays(-366);
+        var last = DailyAnalysisAvailabilityPolicy.IsAvailable(today, today, now) ? today : today.AddDays(-1);
+        return Ok(new { dates = await reader.ReadSessionDatesAsync(first, last, token), earliestDate = first, latestDate = today });
+    }
+
     [HttpGet]
     public async Task<ActionResult<DailyTradingDiagnosticsReport>> Get([FromQuery] DateOnly? date,
         CancellationToken cancellationToken)

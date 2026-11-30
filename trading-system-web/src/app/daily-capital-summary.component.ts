@@ -12,6 +12,7 @@ export interface DailyCapitalSummary {
 
 @Component({
   selector:'app-daily-capital-summary',
+  host: {'[class.compact]':'compact'},
   imports:[DatePipe, DecimalPipe],
   template:`
     <section aria-label="Paper capital and return" class="capital-summary">
@@ -33,8 +34,14 @@ export interface DailyCapitalSummary {
     small,.capital-note{font-size:12px;color:#52685b}.capital-note{margin:8px 0 16px}
     .good{color:#177244}.bad{color:#b22c35}
     @media(max-width:560px){.capital-summary{grid-template-columns:1fr}strong{font-size:20px}}
+    :host(.compact),:host(.compact) .capital-summary{display:contents}
+    :host(.compact) article{padding:6px 10px;gap:3px;border-radius:7px;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+    :host(.compact) article small{grid-column:1/-1}
+    :host(.compact) strong{font-size:19px}
+    :host(.compact) .capital-note{grid-column:1/-1;margin:0;font-size:11px}
   `]
 })
 export class DailyCapitalSummaryComponent {
+  @Input() compact=false;
   @Input() summary:DailyCapitalSummary|null|undefined;
 }
