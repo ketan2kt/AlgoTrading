@@ -20,8 +20,12 @@ public static class NiftyPreQuoteEntryGatePolicy
         MultiTimeframeDecisionAssessment timeframes,
         int candleIntervalSeconds, decimal atrPoints,
         decimal openingRangeHigh, decimal openingRangeLow, bool relaxedNiftyEntries = false,
-        bool applyNiftyMorningQuality = false)
+        bool applyNiftyMorningQuality = false, string strategy = "")
     {
+        var opening = MorningOpeningContextPolicy.Evaluate(localTime,
+            completedSession, direction, candleIntervalSeconds, strategy);
+        if (!opening.Permitted)
+            return new(false, "MorningOpeningContextRejected", opening.Reasons, "", null);
         if (applyNiftyMorningQuality)
         {
             var morning = NiftyMorningEntryQualityPolicy.Evaluate(localTime,

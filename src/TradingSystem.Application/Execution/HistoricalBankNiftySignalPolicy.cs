@@ -17,7 +17,8 @@ public sealed class HistoricalBankNiftySignalPolicy(
     private static readonly TimeSpan IndiaOffset = TimeSpan.FromHours(5.5);
     public bool ProductionPolicyParityVerified => candleIntervalSeconds is 60 or 300;
     public string CodeVersion => "bank-nifty-deferred-admission-v9/" + BankNiftyEntryStructurePolicy.Version +
-        "/" + OptionRiskBudgetPolicy.Version + "/" + IndexMomentumBreakoutPolicy.BankVersion;
+        "/" + OptionRiskBudgetPolicy.Version + "/" + IndexMomentumBreakoutPolicy.BankVersion +
+        "/" + MorningOpeningContextPolicy.Version;
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
     {
         tradingDate, candleIntervalSeconds, entryStart, entryCutoff, lots,

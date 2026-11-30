@@ -574,7 +574,7 @@ internal sealed partial class AutomatedPaperTradingService(
             marketOptions.Value.CandleIntervalSeconds,
             strategyContext.CurrentPrice * strategyContext.AtrPercent / 100m,
             strategyContext.OpeningRangeHigh, strategyContext.OpeningRangeLow, relaxedNiftyEntries: true,
-            applyNiftyMorningQuality: true);
+            applyNiftyMorningQuality: true, strategy: signal.StrategyId);
         if (!preQuoteGate.Permitted)
         {
             await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,

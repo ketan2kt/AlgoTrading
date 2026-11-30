@@ -32,7 +32,7 @@ public sealed class HistoricalNiftySignalPolicy(
     // quote and risk policies. The discovery-only constructor is not certified.
     public bool ProductionPolicyParityVerified => admissionSettings is not null;
 
-    public string CodeVersion => $"nifty-signal-adapter-v20:{strategy.StrategyId}:{strategy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}";
+    public string CodeVersion => $"nifty-signal-adapter-v20:{strategy.StrategyId}:{strategy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
     {
         spotSymbol, futuresSymbol, tradingDate, previousClose,
@@ -42,6 +42,7 @@ public sealed class HistoricalNiftySignalPolicy(
         EntryChainVersion = EntryChainConsistencyPolicy.Version,
         SessionMoveVersion = SessionMoveQualityPolicy.Version,
         MorningEntryQualityVersion = NiftyMorningEntryQualityPolicy.Version,
+        MorningOpeningContextVersion = MorningOpeningContextPolicy.Version,
         EntryTiming = new
         {
             FirstEntryTimingPolicy.Version,
@@ -177,7 +178,7 @@ public sealed class HistoricalNiftySignalPolicy(
                 multiTimeframe, candleIntervalSeconds,
                 context.CurrentPrice * atr / 100m,
                 openingHigh, openingLow, relaxedNiftyEntries: true,
-                applyNiftyMorningQuality: true).Permitted) return [];
+                applyNiftyMorningQuality: true, strategy: signal.StrategyId).Permitted) return [];
         var underlyingRiskDistance = Math.Abs(signal.ProposedEntry -
             signal.ProposedStopLoss);
         if (underlyingRiskDistance <= 0m)

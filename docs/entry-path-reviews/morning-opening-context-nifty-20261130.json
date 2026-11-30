@@ -1,0 +1,28 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-11-30T12:27:18.490Z",
+  "market": "nifty",
+  "from": "2026-11-30",
+  "to": "2026-11-30",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 3,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 3,
+  "sessions": [
+    {
+      "Date": "2026-11-30",
+      "RegularEntries": 3
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 3,
+      "removed": false
+    }
+  ],
+  "provenance": "Saved production Daily Analysis trade extract from today's earlier read-only analysis; no fabricated observations",
+  "limitation": "Reused saved production diagnostics; no strategy route is removed. This path-use review is not a profitability replay. See docs/morning-opening-context-review-20261130.json for the separate opening-context qualification comparison: 37 paired market/date cases, 27 complete windows, 9 partial, one unsupported; Nifty modeled improvement11979.1275, other indexes unchanged, zero tested winners removed or replacements in complete comparisons. Recorded-entry screen across23dates retains44morning winners; no full-month portfolio certification."
+}

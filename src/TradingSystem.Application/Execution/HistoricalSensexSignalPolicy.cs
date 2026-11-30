@@ -29,7 +29,8 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     public bool ProductionPolicyParityVerified => settings.IntervalSeconds is 60 or 300;
     public string CodeVersion => "sensex-normal-entry-v9-confirmation-ready/" + SensexStalledTrendEntryPolicy.Version +
         "/" + SensexWeakRetryEntryPolicy.Version + "/" + SensexMaturePullbackConfirmationPolicy.Version +
-        "/" + OptionRiskBudgetPolicy.Version + "/" + SensexEntrySelectionPolicy.Version;
+        "/" + OptionRiskBudgetPolicy.Version + "/" + SensexEntrySelectionPolicy.Version +
+        "/" + MorningOpeningContextPolicy.Version;
     public string ConfigurationManifest => JsonSerializer.Serialize(new
     {
         underlyingInstrumentId, tradingDate, futuresSymbol, settings, priorSessionThesis,
@@ -92,7 +93,8 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
             .OrderBy(value => value.OpenTimeUtc).Select(ToBar).ToArray();
         if (!NiftyPreQuoteEntryGatePolicy.Evaluate(time, bars, previous, direction, structure,
                 MultiTimeframeDecisionPolicy.Analyze(bars, direction, high, low),
-                settings.IntervalSeconds, atr, high, low).Permitted) return new([], "PreQuoteGate");
+                settings.IntervalSeconds, atr, high, low,
+                strategy: selection.Candidate.Strategy).Permitted) return new([], "PreQuoteGate");
         if (!OptionOpenInterestEntryPolicy.Evaluate(direction, bars[^1].Close, atr,
                 frame.LatestOptionChain?.Strikes ?? [], frame.PreviousOptionChain?.Strikes ?? []).Permitted) return new([], "OptionOpenInterest");
         var priorSame = frame.ClosedTrades.Where(value => IsSide(value.Symbol, direction))

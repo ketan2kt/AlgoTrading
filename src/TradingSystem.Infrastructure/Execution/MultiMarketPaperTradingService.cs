@@ -475,7 +475,8 @@ internal sealed partial class MultiMarketPaperTradingService(
                 decision.Direction.Value, structure, MultiTimeframeDecisionPolicy.Analyze(
                     completedSessionBars, decision.Direction, openingBars.Max(value => value.High),
                     openingBars.Min(value => value.Low)), interval, structureAtr,
-                openingBars.Max(value => value.High), openingBars.Min(value => value.Low));
+                openingBars.Max(value => value.High), openingBars.Min(value => value.Low),
+                strategy: decision.Strategy);
             if (!preQuote.Permitted)
             {
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
