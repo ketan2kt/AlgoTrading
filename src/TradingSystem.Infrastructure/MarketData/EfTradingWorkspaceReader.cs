@@ -615,10 +615,12 @@ internal sealed class EfTradingWorkspaceReader(
                       !displayedIds.Contains(position.Id) &&
                       (contract.Type == InstrumentType.CallOption || contract.Type == InstrumentType.PutOption) &&
                       (!isNifty || position.Strategy.StartsWith("Hero Zero|") || position.Strategy.StartsWith("Expansion Pair|"))
-                select new { position.Id, position.OpenedAtUtc, contract.TradingSymbol, contract.Type, position.EntryPrice })
+                select new { position.Id, position.OpenedAtUtc, contract.TradingSymbol, contract.Type, position.EntryPrice,
+                    position.ClosedAtUtc, position.CurrentPrice })
                 .ToListAsync(cancellationToken);
             entries.AddRange(positions.Select(row => new WorkspaceChartEntry(row.Id, row.OpenedAtUtc,
-                row.TradingSymbol, row.Type == InstrumentType.CallOption ? "CE" : "PE", row.EntryPrice)));
+                row.TradingSymbol, row.Type == InstrumentType.CallOption ? "CE" : "PE", row.EntryPrice,
+                row.ClosedAtUtc, row.CurrentPrice)));
         }
 
         if (!isNifty) return entries;
@@ -629,7 +631,8 @@ internal sealed class EfTradingWorkspaceReader(
             where signal.InstrumentId == underlyingId && result.ClosedAtUtc >= fromUtc && result.ClosedAtUtc < endUtc &&
                   !displayedIds.Contains(result.SignalId) &&
                   (contract.Type == InstrumentType.CallOption || contract.Type == InstrumentType.PutOption)
-            select new { result.SignalId, result.TradingSymbol, contract.Type, result.EntryPrice })
+            select new { result.SignalId, result.TradingSymbol, contract.Type, result.EntryPrice,
+                result.ClosedAtUtc, result.ExitPrice })
             .ToListAsync(cancellationToken);
         if (results.Count == 0) return entries;
 
@@ -653,7 +656,8 @@ internal sealed class EfTradingWorkspaceReader(
         {
             if (fillTimes.TryGetValue($"{row.SignalId:N}-ENTRY", out var at) && at >= fromUtc && at < endUtc)
                 entries.Add(new(row.SignalId, at, row.TradingSymbol,
-                    row.Type == InstrumentType.CallOption ? "CE" : "PE", row.EntryPrice));
+                    row.Type == InstrumentType.CallOption ? "CE" : "PE", row.EntryPrice,
+                    row.ClosedAtUtc, row.ExitPrice));
         }
         return entries;
     }

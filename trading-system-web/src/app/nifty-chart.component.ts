@@ -40,7 +40,8 @@ import {
 import { formatChartTimeIst, formatCrosshairTimeIst } from './chart-time';
 import { chartPriceLineTitles } from './chart-labels';
 import { chartLevels, ema, sessionVwap } from './chart-overlays';
-import { chartEntryFills } from './chart-entry-fills';
+import { chartTradeFills } from './chart-entry-fills';
+import { ChartTradeMarkers } from './chart-trade-markers';
 import {chartTrendIndicators, closedIndicatorCandles, TrendPoint} from './chart-trend-indicators';
 import {chartIndicatorDefaults, readChartIndicators, terminalIndicatorKey, ChartOverlayVisibility} from './chart-indicator-preferences';
 
@@ -107,10 +108,10 @@ import {chartIndicatorDefaults, readChartIndicators, terminalIndicatorKey, Chart
       </div>
       @if (fills().length) {
         <details class="fill-key">
-          <summary>Trade entries ({{fills().length}}) · select a candle for details</summary>
-          @for (fill of fills(); track fill.tradeId) { <p>{{fillDetail(fill)}}</p> }
+          <summary>Trade markers ({{fills().length}}) · CE/PE entry · CE/PE EXIT final exit · select a candle for details</summary>
+          @for (fill of fills(); track fill.tradeId + fill.kind) { <p>{{fillDetail(fill)}}</p> }
         </details>
-        @for (fill of selectedFills; track fill.tradeId) { <p class="fill-readout">{{fillDetail(fill)}}</p> }
+        @if (selectedFills.length) { <div class="fill-readout">@for (fill of selectedFills; track fill.tradeId + fill.kind) { <p>{{fillDetail(fill)}}</p> }</div> }
       }
     </div>
   `,
@@ -208,6 +209,7 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   private trendSeries: Partial<Record<keyof TrendPoint, ISeriesApi<'Line'>>> = {};
   protected trendText = '';
   private markerApi: ISeriesMarkersPluginApi<Time> | null = null;
+  private readonly tradeMarkers = new ChartTradeMarkers();
   private priceLines: IPriceLine[] = [];
   protected readonly legendLevels = signal<{title:string;price:number;color:string}[]>([]);
   private axisLevels: {title:string;price:number;color:string}[] = [];
@@ -222,7 +224,7 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   private renderedInstrument = '';
   private renderedSessionDate: string | null = null;
   protected rangeText = '';
-  protected readonly fills = signal<ReturnType<typeof chartEntryFills>>([]);
+  protected readonly fills = signal<ReturnType<typeof chartTradeFills>>([]);
   private readonly hovered = signal<number|null>(null);
   private readonly pinned = signal<number|null>(null);
   private confirmationSeries: ISeriesApi<'Line'> | null = null;
@@ -230,9 +232,10 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   protected timeIst(iso:string) { return this.clock.format(Date.parse(iso)); }
   protected humanize(value:string) { return value.replace(/([a-z])([A-Z])/g,'$1 $2'); }
   protected get selectedFills() { return this.fills().filter(f=>f.time===(this.hovered() ?? this.pinned())); }
-  protected fillDetail(f:ReturnType<typeof chartEntryFills>[number]) {
-    return [f.contract, this.timeIst(f.entryTimeUtc)+' IST', 'Entry ₹'+f.entryPrice.toFixed(2),
-      ...(f.evidence ?? [])].join(' · ');
+  protected fillDetail(f:ReturnType<typeof chartTradeFills>[number]) {
+    return [f.contract, this.timeIst(f.eventTimeUtc)+' IST',
+      (f.kind==='exit'?'Final exit ₹':'Entry ₹')+f.eventPrice.toFixed(2),
+      ...(f.kind==='entry' ? f.evidence ?? [] : [])].join(' · ');
   }
   protected visibility = this.readVisibility();
 
@@ -265,6 +268,7 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
       wickDownColor: chartPalette.down,
       lastValueVisible:true,
     });
+    this.series.attachPrimitive(this.tradeMarkers);
     this.chart.subscribeCrosshairMove(e=>this.hovered.set(typeof e.time==='number'?e.time:null));
     this.chart.subscribeClick(e=>this.pinned.set(typeof e.time==='number' && this.fills().some(f=>f.time===e.time)?e.time:null));
     this.confirmationSeries = this.chart.addSeries(LineSeries,{color:'#895d19',lineStyle:LineStyle.Dashed,
@@ -301,12 +305,18 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   ngOnDestroy(): void {
+    this.series?.detachPrimitive(this.tradeMarkers);
     this.chart?.remove();
     this.chart=null;
   }
 
   private render(): void {
-    if (!this.series || !this.chart || !this.snapshot) return;
+    if (!this.series || !this.chart) return;
+    if (!this.snapshot) {
+      this.fills.set([]);
+      this.tradeMarkers.setData([], []);
+      return;
+    }
 
     const instrumentIdentity = `${this.snapshot.exchange}:${this.snapshot.instrument}`;
     if (instrumentIdentity !== this.renderedInstrument) {
@@ -441,12 +451,10 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
       .filter(c=>Date.parse(c.openTimeUtc)-Date.parse(displayCandles[index].openTimeUtc)<=displayCandles[index].intervalSeconds*1000)
       .map(c=>({time:(Date.parse(c.openTimeUtc)/1000) as Time,value:price})) : [];
     this.confirmationSeries?.setData(segment);
-    const fills = chartEntryFills(this.snapshot.overlays, displayCandles, this.snapshot.historicalChartEntries ?? []);
+    const fills = chartTradeFills(this.snapshot.overlays, displayCandles, this.snapshot.historicalChartEntries ?? []);
     this.fills.set(fills);
-    const markers:SeriesMarker<Time>[] = fills.map(f=>({time:f.time as Time,
-      position:f.side==='CE'?'belowBar' as const:'aboveBar' as const,
-      color:f.side==='CE'?'#167143':'#a9363e',shape:f.side==='CE'?'arrowUp' as const:'arrowDown' as const,
-      text:f.side}));
+    this.tradeMarkers.setData(fills, displayCandles);
+    const markers:SeriesMarker<Time>[] = [];
     if (this.visibility.structure && (!this.terminal || this.visibility.structureHistory)) markers.push(...trends.marks.map(m=>({time:Math.floor(Date.parse(m.openTimeUtc)/1000) as Time,
       position:m.above?'aboveBar' as const:'belowBar' as const, color:'#526b88',shape:'circle' as const,size:this.terminal ? 0.55 : 1,
       text:m.text})));

@@ -67,6 +67,8 @@ export interface WorkspaceChartEntry {
   contract: string;
   side: 'CE' | 'PE';
   entryPrice: number;
+  exitTimeUtc?: string | null;
+  exitPrice?: number | null;
 }
 
 export interface TradingWorkspaceSnapshot {

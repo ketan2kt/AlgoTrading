@@ -4,6 +4,7 @@ import {NiftyChartComponent} from './nifty-chart.component';
 import {TradingWorkspaceSnapshot} from './trading-workspace';
 import {terminalIndicatorKey} from './chart-indicator-preferences';
 import {chartPalette} from './chart-palette';
+import {ChartTradeMarkers} from './chart-trade-markers';
 
 const mocks=vi.hoisted(()=>({series:[] as any[],chartOptions:vi.fn(),markers:vi.fn(),removed:vi.fn(),destroy:vi.fn(),paneHeight:vi.fn()}));
 // Keep the factory synchronous: Angular's split test bundles can hoist an
@@ -14,6 +15,7 @@ vi.mock('lightweight-charts',()=>({
   createChart:(_element:unknown,options:unknown)=>(mocks.chartOptions(options),{
     addSeries:(_type:unknown,options:any,pane=0)=>{
       const series={options,pane,setData:vi.fn(),applyOptions:vi.fn(),
+        attachPrimitive:vi.fn(),detachPrimitive:vi.fn(),
         priceScale:()=>({applyOptions:vi.fn()}),priceToCoordinate:(p:number)=>p%200,createPriceLine:vi.fn(),removePriceLine:vi.fn()};
       mocks.series.push(series);return series;
     },
@@ -27,13 +29,14 @@ vi.mock('lightweight-charts',()=>({
 describe('shared index chart indicators',()=>{
   beforeEach(()=>{
     mocks.series.length=0;vi.clearAllMocks();localStorage.clear();
+    vi.spyOn(ChartTradeMarkers.prototype,'setData');
     TestBed.configureTestingModule({imports:[NiftyChartComponent]});
   });
-  afterEach(()=>{TestBed.resetTestingModule();localStorage.clear();vi.unstubAllGlobals();});
+  afterEach(()=>{TestBed.resetTestingModule();localStorage.clear();vi.restoreAllMocks();vi.unstubAllGlobals();});
   const snapshot=(market:string,offset=0)=>({
     marketCode:market,instrument:market.toUpperCase(),exchange:market==='sensex'?'BSE':'NSE',
     overlays:[],futuresVolume:[],historicalChartEntries:[
-      {tradeId:'closed-trade',entryTimeUtc:'2026-11-19T03:50:01Z',entryPrice:120,contract:'25000CE',side:'CE'}],
+      {tradeId:'closed-trade',entryTimeUtc:'2026-11-19T03:50:01Z',entryPrice:120,contract:'25000CE',side:'CE',exitTimeUtc:'2026-11-19T03:53:00Z',exitPrice:140}],
     candles:Array.from({length:60},(_,i)=>({openTimeUtc:new Date(Date.parse('2026-11-19T03:45:00Z')+i*60000).toISOString(),
       intervalSeconds:60,open:100+offset+i,close:100+offset+i,high:101+offset+i,low:99+offset+i,volume:0,isClosed:true}))
   } as unknown as TradingWorkspaceSnapshot);
@@ -45,12 +48,16 @@ describe('shared index chart indicators',()=>{
     expect(mocks.series.find(s=>s.options.title==='ADX 14').pane).toBe(1);
     expect(mocks.series.find(s=>s.options.title==='CH up (22,3)').setData).toHaveBeenCalled();
     expect(mocks.paneHeight).toHaveBeenCalledWith(90);
-    expect(mocks.markers.mock.lastCall![0]).toEqual(expect.arrayContaining([expect.objectContaining({text:'CE',shape:'arrowUp'})]));
+    expect(ChartTradeMarkers.prototype.setData).toHaveBeenLastCalledWith([
+      expect.objectContaining({kind:'entry',side:'CE',eventPrice:120}),
+      expect.objectContaining({kind:'exit',side:'CE',eventPrice:140}),
+    ],expect.any(Array));
     const button=[...fixture.nativeElement.querySelectorAll('button')].find((b:any)=>b.textContent==='ADX/DMI') as HTMLButtonElement;
     button.click();fixture.detectChanges();expect(mocks.removed).toHaveBeenCalledTimes(3);
     expect(button.getAttribute('aria-pressed')).toBe('false');
     button.click();fixture.detectChanges();expect(button.getAttribute('aria-pressed')).toBe('true');
     fixture.destroy();expect(mocks.destroy).toHaveBeenCalled();
+    expect(mocks.series[0].detachPrimitive).toHaveBeenCalledWith(mocks.series[0].attachPrimitive.mock.calls[0][0]);
   });
   it('clears prior-market values on switching and shows warmup on a larger timeframe',()=>{
     const fixture=TestBed.createComponent(NiftyChartComponent);
@@ -80,7 +87,9 @@ describe('shared index chart indicators',()=>{
     expect(mocks.series.find(s=>s.options.color==='#54a86d').options.lastValueVisible).toBe(false);
     expect(mocks.series.find(s=>s.options.color==='#54a86d').options.title).toBe('');
     expect(mocks.series.find(s=>s.options.title==='ADX 14').pane).toBe(1);
-    expect(mocks.markers.mock.lastCall![0]).toEqual(expect.arrayContaining([expect.objectContaining({text:'CE'})]));
+    expect(ChartTradeMarkers.prototype.setData).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({kind:'entry',side:'CE'}),expect.objectContaining({kind:'exit',side:'CE'}),
+    ]),expect.any(Array));
     fixture.componentRef.setInput('controlsOpen',true);fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.terminal-chart.tools-open')).not.toBeNull();
     expect(fixture.nativeElement.textContent).toContain('Chandelier');
@@ -98,7 +107,9 @@ describe('shared index chart indicators',()=>{
     button('Clean defaults').click();fixture.detectChanges();
     expect(button('Chandelier').getAttribute('aria-pressed')).toBe('false');
     expect(button('Structure history').getAttribute('aria-pressed')).toBe('false');
-    expect(mocks.markers.mock.lastCall![0]).toEqual(expect.arrayContaining([expect.objectContaining({text:'CE'})]));
+    expect(ChartTradeMarkers.prototype.setData).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({kind:'entry',side:'CE'}),expect.objectContaining({kind:'exit',side:'CE'}),
+    ]),expect.any(Array));
     fixture.destroy();expect(mocks.destroy).toHaveBeenCalled();
   });
 });

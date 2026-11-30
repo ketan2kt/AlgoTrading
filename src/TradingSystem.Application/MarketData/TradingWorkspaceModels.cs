@@ -23,7 +23,9 @@ public sealed record WorkspaceChartEntry(
     DateTimeOffset EntryTimeUtc,
     string Contract,
     string Side,
-    decimal EntryPrice);
+    decimal EntryPrice,
+    DateTimeOffset? ExitTimeUtc = null,
+    decimal? ExitPrice = null);
 
 public sealed record WorkspaceTradeOverlay(
     Guid SignalId,
