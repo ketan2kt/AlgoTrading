@@ -874,6 +874,51 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        // OI, option quotes and risk persistence can span another completed candle.
+        // Keep this check immediately beside submission; do not persist on its success path.
+        cyclePhase = "FinalEntryTiming";
+        var finalCheckStartedAt = timeProvider.GetUtcNow();
+        var finalBars = Array.Empty<StrategyPriceBar>();
+        if (NiftyFinalEntryTimingPolicy.RequiresRefresh(candleDecisionTime,
+                finalCheckStartedAt, latestCandle.IntervalSeconds))
+        {
+            var completedThrough = finalCheckStartedAt.AddSeconds(-latestCandle.IntervalSeconds);
+            finalBars = (await db.Candles.AsNoTracking().Where(value =>
+                    value.InstrumentId == instrument.Id && value.Source == latestCandle.Source &&
+                    value.IntervalSeconds == latestCandle.IntervalSeconds &&
+                    value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd &&
+                    value.OpenTimeUtc <= completedThrough)
+                .OrderByDescending(value => value.OpenTimeUtc).Take(30)
+                .Select(value => new StrategyPriceBar(value.OpenTimeUtc,
+                    value.Open, value.High, value.Low, value.Close, value.Volume))
+                .ToArrayAsync(cancellationToken)).OrderBy(value => value.OpenTimeUtc).ToArray();
+        }
+        var finalCheckedAt = timeProvider.GetUtcNow();
+        var finalTiming = NiftyFinalEntryTimingPolicy.Evaluate(candleDecisionTime,
+            finalCheckedAt, latestCandle.IntervalSeconds, finalBars, signal.Direction);
+        var finalSourceChanged = DataSource != latestCandle.Source;
+        cycleInputs["finalEntryTiming"] = new
+        {
+            NiftyFinalEntryTimingPolicy.Version, decisionAtUtc = candleDecisionTime,
+            checkedAtUtc = finalCheckedAt, latestCompletedAtUtc = finalBars.LastOrDefault()?.OpenTimeUtc,
+            source = latestCandle.Source, sourceChanged = finalSourceChanged, decision = finalTiming
+        };
+        if (finalSourceChanged || !finalTiming.Permitted)
+        {
+            if (finalSourceChanged) lastEvaluatedCandleUtc = null;
+            var reasons = finalSourceChanged
+                ? new[] { "Paper provider changed before submission; refresh the entry inputs." }
+                : finalTiming.Reasons;
+            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                relativeVolume, regime, "EntryRevalidationRejected", reasons,
+                signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
+            state.Record("EntryRevalidationRejected", false, string.Join(" ", reasons),
+                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol);
+            return;
+        }
+
         var entryReference = $"{signal.SignalId:N}-ENTRY";
         await broker.SubmitAsync(new BrokerOrderRequest(entryReference,
             selectedOption.InstrumentId, Direction.Buy, decision.ApprovedQuantity,

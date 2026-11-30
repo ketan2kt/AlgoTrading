@@ -209,7 +209,7 @@ describe('App', () => {
     expect(desk.querySelector('.desk-quote-header')?.classList.contains('panel-heading')).toBe(false);
     expect(desk.querySelector('.positions-heading')?.textContent).toContain('Positions & outcomes');
     expect(Array.from(desk.querySelectorAll('.market-tab-group .market-name')).map(item => item.textContent?.trim()))
-      .toEqual(['Nifty', 'Bank Nifty', 'Sensex']);
+      .toEqual(['Nifty', 'Bank Nifty', 'Sensex', 'Swing Scanner']);
     expect(desk.querySelector('.terminal-mode')?.textContent).toContain('Live unavailable');
     expect(desk.querySelector('.chart-panel--compact .chart-status-rail')).toBeNull();
     expect(desk.querySelector('.desk-chart-toolbar .legend')).toBeNull();
@@ -231,6 +231,15 @@ describe('App', () => {
       fixture.detectChanges();
     }
     expect(requests).toHaveLength(3); // No network round trip during any of the three switches.
+    const navigationButtons = Array.from(desk.querySelectorAll<HTMLButtonElement>('.market-tab-group > button'));
+    expect(navigationButtons.map(button => button.querySelector('.market-name')?.textContent?.trim()))
+      .toEqual(['Nifty', 'Bank Nifty', 'Sensex', 'Swing Scanner']);
+    expect(desk.querySelector('#workspace-menu')?.textContent).not.toContain('Swing Scanner');
+    navigationButtons[3].click();
+    expect(fixture.componentInstance['swingScannerOpen']).toBe(true);
+    expect(fixture.componentInstance['terminalMenuOpen']).toBe(false);
+    expect(fixture.componentInstance['selectedMarket']).toBe('nifty');
+    fixture.componentInstance['swingScannerOpen'] = false;
     (desk.querySelector('.desk-reports > button') as HTMLButtonElement).click();
     fixture.detectChanges();
     const logsButton = Array.from(desk.querySelectorAll('#desk-report-links button'))

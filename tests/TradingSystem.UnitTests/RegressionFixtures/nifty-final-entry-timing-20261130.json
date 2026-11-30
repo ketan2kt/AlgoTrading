@@ -1,0 +1,1725 @@
+[
+  {
+    "id": "6ecba242-8561-4bd6-b2ce-85331018d229",
+    "symbol": "NIFTY26OCT22600CE",
+    "net": "12143.23",
+    "signal_at": "2026-10-26T04:35:00Z",
+    "entry_at": "2026-10-26T04:35:11.627Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "d014c935-6278-4f39-b6c4-de728a905552",
+    "symbol": "NIFTY26OCT22650CE",
+    "net": "-12678.92",
+    "signal_at": "2026-10-26T04:45:00Z",
+    "entry_at": "2026-10-26T04:45:05.019Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "e21b1b18-4e9a-42d6-b3bd-4c596e004149",
+    "symbol": "NIFTY26OCT22700PE",
+    "net": "-7726.91",
+    "signal_at": "2026-10-26T04:59:00Z",
+    "entry_at": "2026-10-26T04:59:12.923Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "dc7ccbff-dd01-426e-9df8-874f7bddd895",
+    "symbol": "NIFTY26OCT22650CE",
+    "net": "-10730.74",
+    "signal_at": "2026-10-26T05:03:00Z",
+    "entry_at": "2026-10-26T05:03:04.051Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "784d5069-6699-4569-a766-fb294d440362",
+    "symbol": "NIFTY26OCT22650CE",
+    "net": "-214.41",
+    "signal_at": "2026-10-26T05:19:00Z",
+    "entry_at": "2026-10-26T05:19:02.225Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "e6b0247e-1e5e-47b2-8b37-23116459c5c6",
+    "symbol": "NIFTY26OCT22600CE",
+    "net": "-10457.52",
+    "signal_at": "2026-10-26T05:39:00Z",
+    "entry_at": "2026-10-26T05:39:06.933Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "ac4f5e66-ca08-4384-ab64-6984b795e630",
+    "symbol": "NIFTY26OCT22600CE",
+    "net": "2125.10",
+    "signal_at": "2026-10-26T05:48:00Z",
+    "entry_at": "2026-10-26T05:48:02.907Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "3d7bfc38-c11f-4743-a813-2a25b72a3b11",
+    "symbol": "NIFTY26OCT22600PE",
+    "net": "-7401.37",
+    "signal_at": "2026-10-26T06:19:00Z",
+    "entry_at": "2026-10-26T06:19:05.449Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "e8a95058-1345-4dee-b467-80860b04fd9b",
+    "symbol": "NIFTY26OCT22550CE",
+    "net": "-637.79",
+    "signal_at": "2026-10-26T06:37:00Z",
+    "entry_at": "2026-10-26T06:37:06.732Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "224b8151-6775-427e-8c9d-276cce493d7b",
+    "symbol": "NIFTY26OCT22550CE",
+    "net": "12745.91",
+    "signal_at": "2026-10-26T07:00:00Z",
+    "entry_at": "2026-10-26T07:00:01.452Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "dccc5e03-164a-4c21-9ef9-4adf2ecb8d08",
+    "symbol": "NIFTY26OCT22600CE",
+    "net": "-9897.92",
+    "signal_at": "2026-10-26T07:06:00Z",
+    "entry_at": "2026-10-26T07:06:04.74Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "3e6447f4-1412-4b98-98d6-66b1a5321ba3",
+    "symbol": "NIFTY26OCT22550CE",
+    "net": "10393.22",
+    "signal_at": "2026-10-26T07:39:00Z",
+    "entry_at": "2026-10-26T07:39:05.816Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "1cceb23e-40dd-4306-827d-50579a9b6378",
+    "symbol": "NIFTY26OCT22600CE",
+    "net": "15156.54",
+    "signal_at": "2026-10-26T07:49:00Z",
+    "entry_at": "2026-10-26T07:49:06.345Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "52405f4d-df9e-4242-a5b5-11bd8ab03cda",
+    "symbol": "NIFTY26OCT22600CE",
+    "net": "11922.02",
+    "signal_at": "2026-10-26T07:59:00Z",
+    "entry_at": "2026-10-26T07:59:06.141Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "f34a233a-6b63-4573-b068-178143b2ab2f",
+    "symbol": "NIFTY26OCT22600CE",
+    "net": "330.32",
+    "signal_at": "2026-10-26T08:16:00Z",
+    "entry_at": "2026-10-26T08:16:04.889Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "b2037b43-beb5-485d-badf-d02504e8ba43",
+    "symbol": "NIFTY26OCT22600CE",
+    "net": "-253.48",
+    "signal_at": "2026-10-26T08:22:00Z",
+    "entry_at": "2026-10-26T08:22:06.107Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "f5c7568a-b96e-43a7-9242-3df83a3b21a7",
+    "symbol": "NIFTY26OCT22650CE",
+    "net": "16703.45",
+    "signal_at": "2026-10-26T08:38:00Z",
+    "entry_at": "2026-10-26T08:38:07.006Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "eb9db4c9-1caa-4e6f-893b-831a68bfd38d",
+    "symbol": "NIFTY26OCT22650CE",
+    "net": "-10793.76",
+    "signal_at": "2026-10-26T08:45:00Z",
+    "entry_at": "2026-10-26T08:45:04.105Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "7d194ecd-00e8-42ba-bb14-975b6a36aed8",
+    "symbol": "NIFTY26OCT22650CE",
+    "net": "-11467.09",
+    "signal_at": "2026-10-26T09:06:00Z",
+    "entry_at": "2026-10-26T09:06:06.237Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "7bb65adc-43d7-4e88-bee3-638d56d77a23",
+    "symbol": "NIFTY26OCT22650CE",
+    "net": "3782.32",
+    "signal_at": "2026-10-27T04:05:00Z",
+    "entry_at": "2026-10-27T04:05:06.369Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "c6835f05-cb81-4cd0-a01f-832e07b5d14f",
+    "symbol": "NIFTY26OCT22700CE",
+    "net": "4213.56",
+    "signal_at": "2026-10-27T04:13:00Z",
+    "entry_at": "2026-10-27T04:13:03.572Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "a0d1ef2a-6029-4b63-9a34-432b08f543db",
+    "symbol": "NIFTY26OCT22700CE",
+    "net": "3922.78",
+    "signal_at": "2026-10-27T04:20:00Z",
+    "entry_at": "2026-10-27T04:20:05.319Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "3d278d78-c4b7-4f65-b9e9-283e0c941d64",
+    "symbol": "NIFTY26OCT22750CE",
+    "net": "-3305.18",
+    "signal_at": "2026-10-27T04:36:00Z",
+    "entry_at": "2026-10-27T04:36:03.323Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "4f7051a5-4793-4c70-821b-8a16b11b4f7f",
+    "symbol": "NIFTY26OCT22750PE",
+    "net": "471.64",
+    "signal_at": "2026-10-27T04:58:00Z",
+    "entry_at": "2026-10-27T04:58:05.394Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "190a6dab-a478-4861-8a62-321d285c3112",
+    "symbol": "NIFTY26OCT22800PE",
+    "net": "-3025.07",
+    "signal_at": "2026-10-27T05:58:00Z",
+    "entry_at": "2026-10-27T05:58:05.949Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "6d94ae0c-a120-4a7d-99a1-1cf45b6180b0",
+    "symbol": "NIFTY26OCT22700CE",
+    "net": "-2764.29",
+    "signal_at": "2026-10-27T06:12:00Z",
+    "entry_at": "2026-10-27T06:12:04.556Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "1a6de201-6352-412b-9d25-9a2c970dd8a0",
+    "symbol": "NIFTY26OCT22700CE",
+    "net": "721.90",
+    "signal_at": "2026-10-27T06:26:00Z",
+    "entry_at": "2026-10-27T06:26:04.797Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "7a62bf71-7a92-46bd-bc02-3d2df129c0b4",
+    "symbol": "NIFTY26OCT22700CE",
+    "net": "11.24",
+    "signal_at": "2026-10-27T07:04:00Z",
+    "entry_at": "2026-10-27T07:04:04.703Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "4aa875b8-80aa-46c7-8daa-108a2785b770",
+    "symbol": "NIFTY26OCT22750CE",
+    "net": "-225.38",
+    "signal_at": "2026-10-27T07:19:00Z",
+    "entry_at": "2026-10-27T07:19:03.428Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "fd3a8534-1769-449a-9666-f83f11f32bea",
+    "symbol": "NIFTY26OCT22750PE",
+    "net": "3430.63",
+    "signal_at": "2026-10-27T07:49:00Z",
+    "entry_at": "2026-10-27T07:49:03.235Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "d18bb20e-3b54-4f56-9174-4ccf31acd7ab",
+    "symbol": "NIFTY26OCT22750PE",
+    "net": "554.01",
+    "signal_at": "2026-10-27T07:58:00Z",
+    "entry_at": "2026-10-27T07:58:03.712Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "ceeb88ba-a998-4e4f-81cd-99d3a4896978",
+    "symbol": "NIFTY26OCT22750PE",
+    "net": "4571.03",
+    "signal_at": "2026-10-27T08:32:00Z",
+    "entry_at": "2026-10-27T08:32:03.393Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "f845aa48-6a8f-4e61-9a21-23b71b5283af",
+    "symbol": "NIFTY26OCT22700PE",
+    "net": "377.68",
+    "signal_at": "2026-10-27T08:54:00Z",
+    "entry_at": "2026-10-27T08:54:04.39Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "6dfab537-abed-4691-b5a7-7ec709b80cca",
+    "symbol": "NIFTY26OCT22700CE",
+    "net": "2141.76",
+    "signal_at": "2026-10-27T09:29:00Z",
+    "entry_at": "2026-10-27T09:29:03.089Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "22038459-b3be-4793-b68e-12311cb479bd",
+    "symbol": "NIFTY26N0322550PE",
+    "net": "-7701.02",
+    "signal_at": "2026-10-28T04:54:00Z",
+    "entry_at": "2026-10-28T04:54:09.005Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "eefd1b68-42ac-4218-9fbb-e11c7adeca1c",
+    "symbol": "NIFTY26N0322550CE",
+    "net": "6462.81",
+    "signal_at": "2026-10-28T05:24:00Z",
+    "entry_at": "2026-10-28T05:24:05.449Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "32ee39ec-195c-44bb-bbdd-0f722c021b85",
+    "symbol": "NIFTY26N0322550CE",
+    "net": "2118.79",
+    "signal_at": "2026-10-28T05:50:00Z",
+    "entry_at": "2026-10-28T05:50:04.709Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "7c343b08-22cc-41fe-b1c5-2d42dcca0b74",
+    "symbol": "NIFTY26N0322600CE",
+    "net": "2588.33",
+    "signal_at": "2026-10-28T06:33:00Z",
+    "entry_at": "2026-10-28T06:33:03.876Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "ffce2544-02cb-4a12-99df-a2d60b7b302e",
+    "symbol": "NIFTY26N0322650CE",
+    "net": "2049.99",
+    "signal_at": "2026-10-28T07:13:00Z",
+    "entry_at": "2026-10-28T07:13:06.049Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "20cddaf8-e175-4a63-8e83-ceffd0e0f50e",
+    "symbol": "NIFTY26N0322650CE",
+    "net": "7719.32",
+    "signal_at": "2026-10-28T07:22:00Z",
+    "entry_at": "2026-10-28T07:22:08.753Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "85e25d84-fbf7-48d7-abd0-a98abc03dff8",
+    "symbol": "NIFTY26N0322700PE",
+    "net": "1364.91",
+    "signal_at": "2026-10-28T08:23:00Z",
+    "entry_at": "2026-10-28T08:23:06.207Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "424415c4-3739-4cba-a510-200cce07f4e3",
+    "symbol": "NIFTY26N0322650CE",
+    "net": "-239.87",
+    "signal_at": "2026-10-28T09:26:00Z",
+    "entry_at": "2026-10-28T09:26:07.614Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "ce1289d0-cddd-4f4b-a35d-6a1e36daff83",
+    "symbol": "NIFTY26N0322700CE",
+    "net": "1632.61",
+    "signal_at": "2026-10-29T04:02:00Z",
+    "entry_at": "2026-10-29T04:02:24.344Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "756f8d41-4224-4cd7-91cf-391f9b18b8c8",
+    "symbol": "NIFTY26N0322700CE",
+    "net": "2242.34",
+    "signal_at": "2026-10-29T04:30:00Z",
+    "entry_at": "2026-10-29T04:30:04.764Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "73ad6761-6f00-40ac-a7b8-a02d0b9fda98",
+    "symbol": "NIFTY26N0322750CE",
+    "net": "2644.92",
+    "signal_at": "2026-10-29T04:42:00Z",
+    "entry_at": "2026-10-29T04:42:05.155Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "778be7bd-0946-4ace-99d1-fcc272e8e89f",
+    "symbol": "NIFTY26N0322750CE",
+    "net": "1999.33",
+    "signal_at": "2026-10-29T04:55:00Z",
+    "entry_at": "2026-10-29T04:55:04.938Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "b6738bc0-db46-47ef-a920-77bc6c3c2227",
+    "symbol": "NIFTY26N0322800CE",
+    "net": "-7100.15",
+    "signal_at": "2026-10-29T05:04:00Z",
+    "entry_at": "2026-10-29T05:04:05.697Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "c3b93b8a-843a-4371-bebe-65ba100e92ed",
+    "symbol": "NIFTY26N0322800CE",
+    "net": "1515.54",
+    "signal_at": "2026-10-29T06:06:00Z",
+    "entry_at": "2026-10-29T06:06:09.204Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "9491ebaa-8108-4ca7-a2ac-90c1fc6e7986",
+    "symbol": "NIFTY26N0322800CE",
+    "net": "-2325.39",
+    "signal_at": "2026-10-29T07:46:00Z",
+    "entry_at": "2026-10-29T07:46:06.311Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "08efb7ec-9d64-447a-ac16-bb5911fd2bc0",
+    "symbol": "NIFTY26N0322800CE",
+    "net": "-2245.72",
+    "signal_at": "2026-10-29T07:58:00Z",
+    "entry_at": "2026-10-29T07:58:04.53Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "99b59f09-9329-471c-9693-b1397bbe8fd0",
+    "symbol": "NIFTY26N0322800CE",
+    "net": "6602.81",
+    "signal_at": "2026-10-29T08:10:00Z",
+    "entry_at": "2026-10-29T08:10:05.739Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "6abd9120-4ff3-4bf0-92e0-17665b20e1a5",
+    "symbol": "NIFTY26N0322850CE",
+    "net": "7052.31",
+    "signal_at": "2026-10-29T08:44:00Z",
+    "entry_at": "2026-10-29T08:44:04.901Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "38ab5fee-996d-45fa-a8b1-8888252918ab",
+    "symbol": "NIFTY26N0322900CE",
+    "net": "3188.54",
+    "signal_at": "2026-10-29T09:05:00Z",
+    "entry_at": "2026-10-29T09:05:05.777Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "fddefe69-d4bb-4acf-ba7e-90af002c64c5",
+    "symbol": "NIFTY26N0322900CE",
+    "net": "2233.79",
+    "signal_at": "2026-10-29T09:19:00Z",
+    "entry_at": "2026-10-29T09:19:05.824Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "cab8af90-359b-48d9-a42a-25f7808c4cc0",
+    "symbol": "NIFTY26N0322900CE",
+    "net": "9.27",
+    "signal_at": "2026-10-29T09:29:00Z",
+    "entry_at": "2026-10-29T09:29:03.727Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "bfab9a59-8799-4e65-9275-c779cae723a8",
+    "symbol": "NIFTY26N0322900CE",
+    "net": "-2386.41",
+    "signal_at": "2026-10-30T04:16:00Z",
+    "entry_at": "2026-10-30T04:16:09.021Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "ce8aca22-063a-4ffe-b6de-c891771f2b84",
+    "symbol": "NIFTY26N0322950PE",
+    "net": "-5929.85",
+    "signal_at": "2026-10-30T04:55:00Z",
+    "entry_at": "2026-10-30T04:55:05.83Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "026f047b-7c00-4976-ba1d-382e7067a8cd",
+    "symbol": "NIFTY26N0322950CE",
+    "net": "9370.47",
+    "signal_at": "2026-10-30T05:37:00Z",
+    "entry_at": "2026-10-30T05:37:05.867Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "c8fa326d-869c-4d7f-b8f5-5d7bf5bd852f",
+    "symbol": "NIFTY26N0323050CE",
+    "net": "-2899.48",
+    "signal_at": "2026-10-30T07:28:00Z",
+    "entry_at": "2026-10-30T07:28:09.223Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "631d42c9-4d5c-4079-b985-50dbd1d86710",
+    "symbol": "NIFTY26N0323050PE",
+    "net": "-1620.54",
+    "signal_at": "2026-10-30T09:20:00Z",
+    "entry_at": "2026-10-30T09:20:11.06Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "af9234dc-f712-41b0-9314-04277d90280f",
+    "symbol": "NIFTY26N0323250CE",
+    "net": "3585.69",
+    "signal_at": "2026-11-02T06:40:00Z",
+    "entry_at": "2026-11-02T06:40:10.722Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "1fd6bda4-964b-48df-b4e8-72407367ace3",
+    "symbol": "NIFTY26N0323300PE",
+    "net": "5563.65",
+    "signal_at": "2026-11-02T07:37:00Z",
+    "entry_at": "2026-11-02T07:37:04.533Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "d2fac156-d5c6-4d22-8a29-a7d2abfeafbd",
+    "symbol": "NIFTY26N0924400CE",
+    "net": "4310.87",
+    "signal_at": "2026-11-05T04:11:00Z",
+    "entry_at": "2026-11-05T04:12:26.966Z",
+    "permitted": true,
+    "bars": [
+      {
+        "open": 24309.2,
+        "high": 24345.75,
+        "isClosed": true,
+        "close": 24339.7,
+        "openTimeUtc": "2026-11-05T03:45:00+00:00",
+        "low": 24309.2
+      },
+      {
+        "open": 24342.6,
+        "high": 24354.3,
+        "isClosed": true,
+        "close": 24343.9,
+        "openTimeUtc": "2026-11-05T03:46:00+00:00",
+        "low": 24335.45
+      },
+      {
+        "open": 24346.7,
+        "high": 24367.3,
+        "isClosed": true,
+        "close": 24360.85,
+        "openTimeUtc": "2026-11-05T03:47:00+00:00",
+        "low": 24346.7
+      },
+      {
+        "open": 24358.15,
+        "high": 24359.2,
+        "isClosed": true,
+        "close": 24359.2,
+        "openTimeUtc": "2026-11-05T03:48:00+00:00",
+        "low": 24349.65
+      },
+      {
+        "open": 24360.4,
+        "high": 24364.45,
+        "isClosed": true,
+        "close": 24356.25,
+        "openTimeUtc": "2026-11-05T03:49:00+00:00",
+        "low": 24356.25
+      },
+      {
+        "open": 24350.7,
+        "high": 24362.8,
+        "isClosed": true,
+        "close": 24346.15,
+        "openTimeUtc": "2026-11-05T03:50:00+00:00",
+        "low": 24346.15
+      },
+      {
+        "open": 24346.75,
+        "high": 24346.75,
+        "isClosed": true,
+        "close": 24339.55,
+        "openTimeUtc": "2026-11-05T03:51:00+00:00",
+        "low": 24339.1
+      },
+      {
+        "open": 24343.2,
+        "high": 24352.5,
+        "isClosed": true,
+        "close": 24350.3,
+        "openTimeUtc": "2026-11-05T03:52:00+00:00",
+        "low": 24340.2
+      },
+      {
+        "open": 24350.75,
+        "high": 24352.55,
+        "isClosed": true,
+        "close": 24345,
+        "openTimeUtc": "2026-11-05T03:53:00+00:00",
+        "low": 24345
+      },
+      {
+        "open": 24349.6,
+        "high": 24349.6,
+        "isClosed": true,
+        "close": 24340.55,
+        "openTimeUtc": "2026-11-05T03:54:00+00:00",
+        "low": 24336.6
+      },
+      {
+        "open": 24342.65,
+        "high": 24343.95,
+        "isClosed": true,
+        "close": 24339.95,
+        "openTimeUtc": "2026-11-05T03:55:00+00:00",
+        "low": 24332.75
+      },
+      {
+        "open": 24342.85,
+        "high": 24348,
+        "isClosed": true,
+        "close": 24344,
+        "openTimeUtc": "2026-11-05T03:56:00+00:00",
+        "low": 24338.9
+      },
+      {
+        "open": 24343.5,
+        "high": 24346.25,
+        "isClosed": true,
+        "close": 24345.45,
+        "openTimeUtc": "2026-11-05T03:57:00+00:00",
+        "low": 24340.5
+      },
+      {
+        "open": 24344.2,
+        "high": 24350.95,
+        "isClosed": true,
+        "close": 24347.45,
+        "openTimeUtc": "2026-11-05T03:58:00+00:00",
+        "low": 24343.2
+      },
+      {
+        "open": 24347.8,
+        "high": 24353.7,
+        "isClosed": true,
+        "close": 24346.8,
+        "openTimeUtc": "2026-11-05T03:59:00+00:00",
+        "low": 24343.65
+      },
+      {
+        "open": 24347.7,
+        "high": 24347.7,
+        "isClosed": true,
+        "close": 24341.9,
+        "openTimeUtc": "2026-11-05T04:00:00+00:00",
+        "low": 24329.55
+      },
+      {
+        "open": 24343.6,
+        "high": 24343.6,
+        "isClosed": true,
+        "close": 24317.15,
+        "openTimeUtc": "2026-11-05T04:01:00+00:00",
+        "low": 24317.15
+      },
+      {
+        "open": 24315.35,
+        "high": 24315.35,
+        "isClosed": true,
+        "close": 24313.95,
+        "openTimeUtc": "2026-11-05T04:02:00+00:00",
+        "low": 24309.1
+      },
+      {
+        "open": 24312.95,
+        "high": 24317.85,
+        "isClosed": true,
+        "close": 24314.25,
+        "openTimeUtc": "2026-11-05T04:03:00+00:00",
+        "low": 24308.8
+      },
+      {
+        "open": 24310.05,
+        "high": 24326.15,
+        "isClosed": true,
+        "close": 24324.6,
+        "openTimeUtc": "2026-11-05T04:04:00+00:00",
+        "low": 24310.05
+      },
+      {
+        "open": 24330.35,
+        "high": 24334.6,
+        "isClosed": true,
+        "close": 24330.65,
+        "openTimeUtc": "2026-11-05T04:05:00+00:00",
+        "low": 24327
+      },
+      {
+        "open": 24338,
+        "high": 24344.35,
+        "isClosed": true,
+        "close": 24342.05,
+        "openTimeUtc": "2026-11-05T04:06:00+00:00",
+        "low": 24333.85
+      },
+      {
+        "open": 24345.8,
+        "high": 24356.45,
+        "isClosed": true,
+        "close": 24356.45,
+        "openTimeUtc": "2026-11-05T04:07:00+00:00",
+        "low": 24345.8
+      },
+      {
+        "open": 24360.5,
+        "high": 24361.45,
+        "isClosed": true,
+        "close": 24361.45,
+        "openTimeUtc": "2026-11-05T04:08:00+00:00",
+        "low": 24360.5
+      },
+      {
+        "open": 24365.55,
+        "high": 24366.9,
+        "isClosed": true,
+        "close": 24366.9,
+        "openTimeUtc": "2026-11-05T04:09:00+00:00",
+        "low": 24365.55
+      },
+      {
+        "open": 24358.8,
+        "high": 24372.4,
+        "isClosed": true,
+        "close": 24370.6,
+        "openTimeUtc": "2026-11-05T04:10:00+00:00",
+        "low": 24358.8
+      },
+      {
+        "open": 24375.75,
+        "high": 24375.75,
+        "isClosed": true,
+        "close": 24371.85,
+        "openTimeUtc": "2026-11-05T04:11:00+00:00",
+        "low": 24371.85
+      }
+    ]
+  },
+  {
+    "id": "ff389aa9-05ba-44ad-adfb-f4fd435142df",
+    "symbol": "NIFTY26N1724850PE",
+    "net": "-6408.79",
+    "signal_at": "2026-11-09T05:42:00Z",
+    "entry_at": "2026-11-09T05:42:15.514Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "29fcb6fb-26b2-4163-9142-ebc87134a1a2",
+    "symbol": "NIFTY26N1725300PE",
+    "net": "-9244.62",
+    "signal_at": "2026-11-11T07:42:00Z",
+    "entry_at": "2026-11-11T07:42:20.049Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "17172aea-f80d-446e-bd8d-99d70e95c666",
+    "symbol": "NIFTY26N1725250PE",
+    "net": "14255.06",
+    "signal_at": "2026-11-11T09:25:00Z",
+    "entry_at": "2026-11-11T09:25:04.538Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "24bf3062-5b4c-483d-b0eb-7d7f16675877",
+    "symbol": "NIFTY26N1725300PE",
+    "net": "3379.76",
+    "signal_at": "2026-11-12T06:37:00Z",
+    "entry_at": "2026-11-12T06:37:10.479Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "6ffd36af-c269-4e81-be53-99b0db19a180",
+    "symbol": "NIFTY26N1725200CE",
+    "net": "-4781.64",
+    "signal_at": "2026-11-13T05:16:00Z",
+    "entry_at": "2026-11-13T05:16:11.051Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "b7d1a672-8ef9-4961-846e-c692470eef48",
+    "symbol": "NIFTY26N1725150PE",
+    "net": "3580.33",
+    "signal_at": "2026-11-13T06:29:00Z",
+    "entry_at": "2026-11-13T06:29:05.9Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "129cc94b-8ea8-4c19-9c68-23db414984aa",
+    "symbol": "NIFTY26NOV25350PE",
+    "net": "-7063.06",
+    "signal_at": "2026-11-17T04:07:00Z",
+    "entry_at": "2026-11-17T04:07:37.716Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "a30fa4c8-eaa5-4969-b18b-d99989da4c10",
+    "symbol": "NIFTY26NOV25300CE",
+    "net": "17895.06",
+    "signal_at": "2026-11-17T04:19:00Z",
+    "entry_at": "2026-11-17T04:19:03.833Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "5a6efdcc-96fb-440a-8bc4-440e70243cfb",
+    "symbol": "NIFTY26NOV25350CE",
+    "net": "11855.75",
+    "signal_at": "2026-11-17T05:34:00Z",
+    "entry_at": "2026-11-17T05:34:06.63Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "502a20a9-439e-4162-8de6-459d907cb576",
+    "symbol": "NIFTY26NOV25450CE",
+    "net": "4142.85",
+    "signal_at": "2026-11-17T06:26:00Z",
+    "entry_at": "2026-11-17T06:26:15.942Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "34a27c29-f96b-49ce-8c87-59048d8a33af",
+    "symbol": "NIFTY26NOV25300CE",
+    "net": "-9566.84",
+    "signal_at": "2026-11-18T04:34:00Z",
+    "entry_at": "2026-11-18T04:34:17.571Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "9110d438-38f5-45f1-bb7e-ba5a674c9e44",
+    "symbol": "NIFTY26NOV25300PE",
+    "net": "-5844.30",
+    "signal_at": "2026-11-18T04:53:00Z",
+    "entry_at": "2026-11-18T04:53:02.786Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "0457a671-4e46-4e81-89dd-7273364d6cbb",
+    "symbol": "NIFTY26NOV25300PE",
+    "net": "-7179.87",
+    "signal_at": "2026-11-18T05:07:00Z",
+    "entry_at": "2026-11-18T05:07:04.742Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "6ffa97e5-5810-4ca1-adca-067a37af04a8",
+    "symbol": "NIFTY26NOV25200PE",
+    "net": "-5860.25",
+    "signal_at": "2026-11-18T08:08:00Z",
+    "entry_at": "2026-11-18T08:08:10.388Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "37885e6b-5f5e-4b89-a38b-0d6af5f5b21e",
+    "symbol": "NIFTY26NOV25200PE",
+    "net": "-4719.38",
+    "signal_at": "2026-11-18T09:09:00Z",
+    "entry_at": "2026-11-18T09:09:05.867Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "52a1acce-445b-461f-836f-835e3e1facfa",
+    "symbol": "NIFTY26NOV25300CE",
+    "net": "7614.62",
+    "signal_at": "2026-11-19T06:26:00Z",
+    "entry_at": "2026-11-19T06:26:27.282Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "5cb0191e-7cf4-4e58-b96c-0f08bea75c5f",
+    "symbol": "NIFTY26NOV25350CE",
+    "net": "6489.67",
+    "signal_at": "2026-11-19T08:03:00Z",
+    "entry_at": "2026-11-19T08:03:05.764Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "25557108-b265-47aa-afd2-6f61eb5207a3",
+    "symbol": "NIFTY26NOV25400CE",
+    "net": "4263.90",
+    "signal_at": "2026-11-19T08:40:00Z",
+    "entry_at": "2026-11-19T08:40:07.2Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "cea6abd1-4381-4bb8-8079-93c05987f7e6",
+    "symbol": "NIFTY26NOV25400CE",
+    "net": "7554.25",
+    "signal_at": "2026-11-19T08:55:00Z",
+    "entry_at": "2026-11-19T08:55:11.215Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "edfed6e6-1720-48d7-8843-8531095f1a78",
+    "symbol": "NIFTY26NOV25500CE",
+    "net": "-10925.82",
+    "signal_at": "2026-11-20T04:23:00Z",
+    "entry_at": "2026-11-20T04:23:15.439Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "920de810-1e98-4fe1-8592-742cfd725927",
+    "symbol": "NIFTY26NOV25500CE",
+    "net": "-10763.56",
+    "signal_at": "2026-11-20T05:21:00Z",
+    "entry_at": "2026-11-20T05:21:03.909Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "0586fb95-e65c-4854-91a6-9efa32894dfb",
+    "symbol": "NIFTY26NOV25550CE",
+    "net": "10003.20",
+    "signal_at": "2026-11-20T06:25:00Z",
+    "entry_at": "2026-11-20T06:25:11.309Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "f780cead-249d-477d-a271-c6572d579c65",
+    "symbol": "NIFTY26NOV25600CE",
+    "net": "-3740.24",
+    "signal_at": "2026-11-20T06:47:00Z",
+    "entry_at": "2026-11-20T06:47:05.433Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "74a07526-1db5-49ad-8066-ef3d5613441a",
+    "symbol": "NIFTY26NOV25700CE",
+    "net": "-1495.73",
+    "signal_at": "2026-11-20T08:45:00Z",
+    "entry_at": "2026-11-20T08:45:09.24Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "8b50f796-60ad-439e-b17b-1cc88b4b9225",
+    "symbol": "NIFTY26NOV25750CE",
+    "net": "6364.90",
+    "signal_at": "2026-11-20T09:24:00Z",
+    "entry_at": "2026-11-20T09:24:12.307Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "bc84aa29-fb20-4f8b-a3af-0aec55a991ac",
+    "symbol": "NIFTY26D0125500PE",
+    "net": "6386.67",
+    "signal_at": "2026-11-23T07:26:00Z",
+    "entry_at": "2026-11-23T07:26:34.831Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "445ef8f5-bfac-4acd-ad5b-51bbd3d1d57b",
+    "symbol": "NIFTY26D0125750PE",
+    "net": "-4764.26",
+    "signal_at": "2026-11-25T04:41:00Z",
+    "entry_at": "2026-11-25T04:41:11.282Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "e7b59551-ec78-4755-af64-af9fe84439dc",
+    "symbol": "NIFTY26D0125850CE",
+    "net": "6179.48",
+    "signal_at": "2026-11-26T05:13:00Z",
+    "entry_at": "2026-11-26T05:13:23.834Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "58732abc-a23e-479d-bfff-39a9f9764336",
+    "symbol": "NIFTY26D0125850PE",
+    "net": "-14650.45",
+    "signal_at": "2026-11-26T08:28:00Z",
+    "entry_at": "2026-11-26T08:28:17.862Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "bd016270-487f-4aa9-a9d4-dce5623419a0",
+    "symbol": "NIFTY26D0125800PE",
+    "net": "6128.17",
+    "signal_at": "2026-11-27T05:29:00Z",
+    "entry_at": "2026-11-27T05:29:06.292Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "6bacdfee-35de-49c5-8054-a4e97a97e8e5",
+    "symbol": "NIFTY26D0125700PE",
+    "net": "-12618.44",
+    "signal_at": "2026-11-27T08:41:00Z",
+    "entry_at": "2026-11-27T08:41:05.874Z",
+    "permitted": true,
+    "bars": []
+  },
+  {
+    "id": "1cc9c7af-0e16-457e-82c1-b1ecb87f2b0f",
+    "symbol": "NIFTY26D0125800PE",
+    "net": "-9810.08",
+    "signal_at": "2026-11-30T04:35:00Z",
+    "entry_at": "2026-11-30T04:36:46.033Z",
+    "permitted": false,
+    "bars": [
+      {
+        "openTimeUtc": "2026-11-30T09:36:00+05:30",
+        "open": 25859.15,
+        "high": 25860.4,
+        "low": 25852.95,
+        "close": 25852.95
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:37:00+05:30",
+        "open": 25853.35,
+        "high": 25855.55,
+        "low": 25842.95,
+        "close": 25850.25
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:38:00+05:30",
+        "open": 25849.2,
+        "high": 25860.55,
+        "low": 25849.2,
+        "close": 25860.35
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:39:00+05:30",
+        "open": 25861.9,
+        "high": 25861.9,
+        "low": 25853.4,
+        "close": 25857.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:40:00+05:30",
+        "open": 25858.6,
+        "high": 25860.2,
+        "low": 25854.45,
+        "close": 25854.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:41:00+05:30",
+        "open": 25853.9,
+        "high": 25863.35,
+        "low": 25852.15,
+        "close": 25861.4
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:42:00+05:30",
+        "open": 25860.4,
+        "high": 25863.3,
+        "low": 25857.35,
+        "close": 25857.35
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:43:00+05:30",
+        "open": 25858.2,
+        "high": 25858.9,
+        "low": 25851.3,
+        "close": 25852.7
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:44:00+05:30",
+        "open": 25854.15,
+        "high": 25856.5,
+        "low": 25842.05,
+        "close": 25843.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:45:00+05:30",
+        "open": 25842.3,
+        "high": 25843.35,
+        "low": 25836.9,
+        "close": 25836.9
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:46:00+05:30",
+        "open": 25836.65,
+        "high": 25843.4,
+        "low": 25833.45,
+        "close": 25833.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:47:00+05:30",
+        "open": 25835.5,
+        "high": 25843.25,
+        "low": 25835.5,
+        "close": 25838.25
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:48:00+05:30",
+        "open": 25839.5,
+        "high": 25841.55,
+        "low": 25834.9,
+        "close": 25840.4
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:49:00+05:30",
+        "open": 25839.7,
+        "high": 25839.7,
+        "low": 25829.75,
+        "close": 25830.1
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:50:00+05:30",
+        "open": 25831.8,
+        "high": 25831.8,
+        "low": 25824.2,
+        "close": 25826.4
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:51:00+05:30",
+        "open": 25827.5,
+        "high": 25832.2,
+        "low": 25822.5,
+        "close": 25823.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:52:00+05:30",
+        "open": 25822.8,
+        "high": 25822.85,
+        "low": 25812.75,
+        "close": 25814.25
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:53:00+05:30",
+        "open": 25815.85,
+        "high": 25820.05,
+        "low": 25808.6,
+        "close": 25814.9
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:54:00+05:30",
+        "open": 25813.15,
+        "high": 25814.65,
+        "low": 25810.15,
+        "close": 25810.5
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:55:00+05:30",
+        "open": 25810,
+        "high": 25810.5,
+        "low": 25801.55,
+        "close": 25809.1
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:56:00+05:30",
+        "open": 25809,
+        "high": 25823.5,
+        "low": 25808.7,
+        "close": 25823.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:57:00+05:30",
+        "open": 25824.6,
+        "high": 25824.6,
+        "low": 25810.4,
+        "close": 25810.4
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:58:00+05:30",
+        "open": 25811.35,
+        "high": 25814,
+        "low": 25808.85,
+        "close": 25809.25
+      },
+      {
+        "openTimeUtc": "2026-11-30T09:59:00+05:30",
+        "open": 25805.05,
+        "high": 25810.1,
+        "low": 25803.15,
+        "close": 25805.8
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:00:00+05:30",
+        "open": 25805.25,
+        "high": 25809.8,
+        "low": 25799.65,
+        "close": 25806.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:01:00+05:30",
+        "open": 25808.65,
+        "high": 25818.55,
+        "low": 25808,
+        "close": 25814.4
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:02:00+05:30",
+        "open": 25814.2,
+        "high": 25814.55,
+        "low": 25805.35,
+        "close": 25805.35
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:03:00+05:30",
+        "open": 25805.7,
+        "high": 25805.7,
+        "low": 25787.8,
+        "close": 25788.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:04:00+05:30",
+        "open": 25790.75,
+        "high": 25791.05,
+        "low": 25783.75,
+        "close": 25783.75
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:05:00+05:30",
+        "open": 25782.9,
+        "high": 25782.9,
+        "low": 25776.5,
+        "close": 25776.5
+      }
+    ]
+  },
+  {
+    "id": "4c014e09-d128-481f-a79d-9afa6b2361e3",
+    "symbol": "NIFTY26D0125800CE",
+    "net": "1713.89",
+    "signal_at": "2026-11-30T05:37:00Z",
+    "entry_at": "2026-11-30T05:37:30.754Z",
+    "permitted": true,
+    "bars": [
+      {
+        "openTimeUtc": "2026-11-30T10:37:00+05:30",
+        "open": 25843.85,
+        "high": 25847.7,
+        "low": 25835.65,
+        "close": 25836.65
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:38:00+05:30",
+        "open": 25836.8,
+        "high": 25836.8,
+        "low": 25830.05,
+        "close": 25830.7
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:39:00+05:30",
+        "open": 25830.85,
+        "high": 25830.9,
+        "low": 25824.35,
+        "close": 25825.95
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:40:00+05:30",
+        "open": 25826.25,
+        "high": 25839.75,
+        "low": 25826.25,
+        "close": 25836.9
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:41:00+05:30",
+        "open": 25836,
+        "high": 25836.2,
+        "low": 25830.7,
+        "close": 25832.7
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:42:00+05:30",
+        "open": 25833.15,
+        "high": 25833.15,
+        "low": 25827.35,
+        "close": 25830.3
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:43:00+05:30",
+        "open": 25830.25,
+        "high": 25832.3,
+        "low": 25829.05,
+        "close": 25829.9
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:44:00+05:30",
+        "open": 25830.05,
+        "high": 25830.1,
+        "low": 25824.35,
+        "close": 25824.95
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:45:00+05:30",
+        "open": 25824.8,
+        "high": 25826.75,
+        "low": 25822.65,
+        "close": 25825.1
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:46:00+05:30",
+        "open": 25826.35,
+        "high": 25835,
+        "low": 25825.45,
+        "close": 25835
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:47:00+05:30",
+        "open": 25835.4,
+        "high": 25835.4,
+        "low": 25831.45,
+        "close": 25831.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:48:00+05:30",
+        "open": 25832.65,
+        "high": 25833.35,
+        "low": 25828.2,
+        "close": 25828.2
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:49:00+05:30",
+        "open": 25828.05,
+        "high": 25828.05,
+        "low": 25822.45,
+        "close": 25822.8
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:50:00+05:30",
+        "open": 25824.45,
+        "high": 25831.1,
+        "low": 25822.9,
+        "close": 25830.55
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:51:00+05:30",
+        "open": 25832.05,
+        "high": 25832.4,
+        "low": 25828.05,
+        "close": 25830.4
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:52:00+05:30",
+        "open": 25830.9,
+        "high": 25836.65,
+        "low": 25829.85,
+        "close": 25835.85
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:53:00+05:30",
+        "open": 25835.9,
+        "high": 25839.75,
+        "low": 25833.7,
+        "close": 25834.9
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:54:00+05:30",
+        "open": 25835.65,
+        "high": 25835.65,
+        "low": 25831.75,
+        "close": 25835.25
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:55:00+05:30",
+        "open": 25836.35,
+        "high": 25837.65,
+        "low": 25833.3,
+        "close": 25834.85
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:56:00+05:30",
+        "open": 25835.1,
+        "high": 25835.25,
+        "low": 25827.75,
+        "close": 25832.7
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:57:00+05:30",
+        "open": 25834.1,
+        "high": 25838.9,
+        "low": 25834.1,
+        "close": 25838.9
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:58:00+05:30",
+        "open": 25839.35,
+        "high": 25843.3,
+        "low": 25839.35,
+        "close": 25842.85
+      },
+      {
+        "openTimeUtc": "2026-11-30T10:59:00+05:30",
+        "open": 25844.05,
+        "high": 25845.45,
+        "low": 25841.95,
+        "close": 25841.95
+      },
+      {
+        "openTimeUtc": "2026-11-30T11:00:00+05:30",
+        "open": 25841.9,
+        "high": 25844.05,
+        "low": 25835.7,
+        "close": 25842.75
+      },
+      {
+        "openTimeUtc": "2026-11-30T11:01:00+05:30",
+        "open": 25843.1,
+        "high": 25843.1,
+        "low": 25830.55,
+        "close": 25830.55
+      },
+      {
+        "openTimeUtc": "2026-11-30T11:02:00+05:30",
+        "open": 25832.4,
+        "high": 25834.25,
+        "low": 25829.9,
+        "close": 25831.95
+      },
+      {
+        "openTimeUtc": "2026-11-30T11:03:00+05:30",
+        "open": 25832.1,
+        "high": 25837.9,
+        "low": 25828.95,
+        "close": 25837.9
+      },
+      {
+        "openTimeUtc": "2026-11-30T11:04:00+05:30",
+        "open": 25838,
+        "high": 25846.7,
+        "low": 25838,
+        "close": 25846.7
+      },
+      {
+        "openTimeUtc": "2026-11-30T11:05:00+05:30",
+        "open": 25848.15,
+        "high": 25851.55,
+        "low": 25847,
+        "close": 25851.1
+      },
+      {
+        "openTimeUtc": "2026-11-30T11:06:00+05:30",
+        "open": 25850.85,
+        "high": 25856.15,
+        "low": 25850.85,
+        "close": 25854.25
+      }
+    ]
+  },
+  {
+    "id": "487e2a85-e6a4-4d9a-8c58-d93d51fbd216",
+    "symbol": "NIFTY26D0125950CE",
+    "net": "3401.65",
+    "signal_at": "2026-11-30T09:20:00Z",
+    "entry_at": "2026-11-30T09:20:12.889Z",
+    "permitted": true,
+    "bars": [
+      {
+        "openTimeUtc": "2026-11-30T14:20:00+05:30",
+        "open": 25961.15,
+        "high": 25961.9,
+        "low": 25948,
+        "close": 25948
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:21:00+05:30",
+        "open": 25948.2,
+        "high": 25948.7,
+        "low": 25939.55,
+        "close": 25939.55
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:22:00+05:30",
+        "open": 25936.45,
+        "high": 25936.45,
+        "low": 25925.3,
+        "close": 25927.6
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:23:00+05:30",
+        "open": 25927.25,
+        "high": 25929.3,
+        "low": 25920.5,
+        "close": 25925.3
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:24:00+05:30",
+        "open": 25925.8,
+        "high": 25936.4,
+        "low": 25925.8,
+        "close": 25936.4
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:25:00+05:30",
+        "open": 25935.8,
+        "high": 25941.6,
+        "low": 25935.8,
+        "close": 25937.95
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:26:00+05:30",
+        "open": 25935.8,
+        "high": 25937.35,
+        "low": 25928.35,
+        "close": 25931.05
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:27:00+05:30",
+        "open": 25931.85,
+        "high": 25934.3,
+        "low": 25930.6,
+        "close": 25934.2
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:28:00+05:30",
+        "open": 25934.25,
+        "high": 25938.95,
+        "low": 25931.55,
+        "close": 25931.55
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:29:00+05:30",
+        "open": 25930.7,
+        "high": 25933.6,
+        "low": 25929.4,
+        "close": 25929.4
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:30:00+05:30",
+        "open": 25929.6,
+        "high": 25929.6,
+        "low": 25927.45,
+        "close": 25928.5
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:31:00+05:30",
+        "open": 25929.05,
+        "high": 25930.1,
+        "low": 25926.05,
+        "close": 25928.65
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:32:00+05:30",
+        "open": 25928.6,
+        "high": 25930.1,
+        "low": 25926.95,
+        "close": 25928.2
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:33:00+05:30",
+        "open": 25928.65,
+        "high": 25930.1,
+        "low": 25926.5,
+        "close": 25926.5
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:34:00+05:30",
+        "open": 25926.65,
+        "high": 25927.85,
+        "low": 25924.95,
+        "close": 25926.65
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:35:00+05:30",
+        "open": 25926.05,
+        "high": 25926.8,
+        "low": 25924.4,
+        "close": 25925.9
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:36:00+05:30",
+        "open": 25927.2,
+        "high": 25927.2,
+        "low": 25914.9,
+        "close": 25917.2
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:37:00+05:30",
+        "open": 25918.5,
+        "high": 25922.25,
+        "low": 25915.2,
+        "close": 25919.65
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:38:00+05:30",
+        "open": 25921,
+        "high": 25925.5,
+        "low": 25918.4,
+        "close": 25924.95
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:39:00+05:30",
+        "open": 25925.3,
+        "high": 25925.3,
+        "low": 25917.7,
+        "close": 25917.7
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:40:00+05:30",
+        "open": 25917.45,
+        "high": 25919.1,
+        "low": 25914.75,
+        "close": 25918.3
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:41:00+05:30",
+        "open": 25918.3,
+        "high": 25921.55,
+        "low": 25916.9,
+        "close": 25920.25
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:42:00+05:30",
+        "open": 25921.45,
+        "high": 25925.6,
+        "low": 25921.45,
+        "close": 25922.45
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:43:00+05:30",
+        "open": 25921.95,
+        "high": 25923.2,
+        "low": 25918.85,
+        "close": 25920.5
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:44:00+05:30",
+        "open": 25921.6,
+        "high": 25923.85,
+        "low": 25919.6,
+        "close": 25922.75
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:45:00+05:30",
+        "open": 25923,
+        "high": 25929.95,
+        "low": 25920.65,
+        "close": 25929.6
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:46:00+05:30",
+        "open": 25930.9,
+        "high": 25939,
+        "low": 25929.8,
+        "close": 25938.3
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:47:00+05:30",
+        "open": 25939.1,
+        "high": 25939.4,
+        "low": 25936.35,
+        "close": 25937.85
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:48:00+05:30",
+        "open": 25937.35,
+        "high": 25945.6,
+        "low": 25937.35,
+        "close": 25941.2
+      },
+      {
+        "openTimeUtc": "2026-11-30T14:49:00+05:30",
+        "open": 25940.15,
+        "high": 25947.3,
+        "low": 25940.15,
+        "close": 25946.6
+      }
+    ]
+  }
+]

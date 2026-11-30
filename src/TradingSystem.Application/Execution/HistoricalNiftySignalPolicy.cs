@@ -32,7 +32,7 @@ public sealed class HistoricalNiftySignalPolicy(
     // quote and risk policies. The discovery-only constructor is not certified.
     public bool ProductionPolicyParityVerified => admissionSettings is not null;
 
-    public string CodeVersion => $"nifty-signal-adapter-v19:{strategy.StrategyId}:{strategy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}";
+    public string CodeVersion => $"nifty-signal-adapter-v20:{strategy.StrategyId}:{strategy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}";
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
     {
         spotSymbol, futuresSymbol, tradingDate, previousClose,
@@ -45,6 +45,7 @@ public sealed class HistoricalNiftySignalPolicy(
         EntryTiming = new
         {
             FirstEntryTimingPolicy.Version,
+            FinalRevalidationVersion = NiftyFinalEntryTimingPolicy.Version,
             FirstEntryTimingPolicy.MaximumTriggerExtensionAtr,
             FirstEntryTimingPolicy.MaximumImpulseBodyAtr
         },
@@ -322,6 +323,14 @@ public sealed class HistoricalNiftySignalPolicy(
             optionQuote.AvailableAtUtc - pending.DecidedAtUtc >
                 TimeSpan.FromSeconds(admissionSettings.MaximumOptionQuoteAgeSeconds))
             return null;
+        var originalDecisionAt = pending.StrategyDecisionAtUtc ?? pending.DecidedAtUtc;
+        if (NiftyFinalEntryTimingPolicy.RequiresRefresh(originalDecisionAt,
+                frame.Market.AvailableAtUtc, candleIntervalSeconds) &&
+            (pending.UnderlyingDirection is not { } direction ||
+             !NiftyFinalEntryTimingPolicy.Evaluate(originalDecisionAt,
+                 frame.Market.AvailableAtUtc, candleIntervalSeconds,
+                 CurrentSession(frame.Market.CompletedBars, spotSymbol)
+                     .Select(ToStrategyBar).ToArray(), direction).Permitted)) return null;
         var quote = new GrowwQuote(optionQuote.LastPrice,
             optionQuote.AvailableAtUtc.ToUnixTimeMilliseconds(),
             optionQuote.BidPrice, null, optionQuote.OfferPrice, null,

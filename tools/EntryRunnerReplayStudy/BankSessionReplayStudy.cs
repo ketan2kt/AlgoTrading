@@ -47,7 +47,7 @@ internal static class BankSessionReplayStudy
         File.WriteAllText(output,JsonSerializer.Serialize(rows,JsonOptions));
     }
 
-    public static void Run(string directory, string label, string output)
+    public static void Run(string directory, string label, string output, string? onlyDate = null, string? windowStart = null, string? windowEnd = null)
     {
         var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(Path.Combine(directory,"bank-study-settings.json")))!;
         using var charts = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"chart-inputs.json")));
@@ -57,16 +57,20 @@ internal static class BankSessionReplayStudy
                 c.GetProperty("high").GetDecimal(),c.GetProperty("low").GetDecimal(),c.GetProperty("close").GetDecimal())
                 {Symbol="BANKNIFTY"}).OrderBy(b=>b.OpenTimeUtc).ToArray();
         var reports = new List<object>();
-        foreach(var day in settings.Dates)
+        foreach(var day in settings.Dates.Where(d=>onlyDate is null||d==onlyDate))
         {
             var date = DateOnly.ParseExact(day,"yyyy-MM-dd",CultureInfo.InvariantCulture);
             var start = new DateTimeOffset(date.ToDateTime(new TimeOnly(9,15)),TimeSpan.FromHours(5.5));
-            var session = allBars.Where(b=>b.OpenTimeUtc>=start&&b.OpenTimeUtc<start.AddHours(6.25)).ToArray();
+            var replayStart=windowStart is null?start:new DateTimeOffset(date.ToDateTime(TimeOnly.Parse(windowStart,CultureInfo.InvariantCulture)),start.Offset);
+            var requestedEnd=windowEnd is null?start.AddHours(6.25):new DateTimeOffset(date.ToDateTime(TimeOnly.Parse(windowEnd,CultureInfo.InvariantCulture)),start.Offset);
+            var session = allBars.Where(b=>b.OpenTimeUtc>=start&&b.OpenTimeUtc<requestedEnd).ToArray();
             if(session.Length<12)continue;
+            var loadWatch=System.Diagnostics.Stopwatch.StartNew();
             var quotes=ReadQuotes(directory,day,settings.ContractPrefix);
+            var loadSeconds=loadWatch.Elapsed.TotalSeconds;
             // Do not use an instrument first observed later in the day to define
             // the opening universe. Missing opening instruments remain missing.
-            var contracts=quotes.Where(q=>q.Symbol.StartsWith(settings.ContractPrefix,StringComparison.Ordinal)&&q.AvailableAtUtc<=start.AddMinutes(12))
+            var contracts=quotes.Where(q=>q.Symbol.StartsWith(settings.ContractPrefix,StringComparison.Ordinal)&&q.AvailableAtUtc<=replayStart)
                 .Select(q=>q.Symbol).Distinct().Select(symbol=>new NiftyOptionContractCandidate(Guid.Empty,symbol,
                     symbol.EndsWith("CE",StringComparison.Ordinal)?InstrumentType.CallOption:InstrumentType.PutOption,
                     settings.ContractExpiry,decimal.Parse(symbol[settings.ContractPrefix.Length..^2],CultureInfo.InvariantCulture),
@@ -81,14 +85,15 @@ internal static class BankSessionReplayStudy
             typeof(HistoricalReplayParameters).GetProperty("AllowObservedBackupBooks",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(parameters,true);
             var evidence=new List<HistoricalReplayEntryEvidence>();
             var began=System.Diagnostics.Stopwatch.StartNew();
-            var result=HistoricalPortfolioReplay.Run(bars,quotes,policy,parameters,start,session[^1].AvailableAtUtc,
+            var result=HistoricalPortfolioReplay.Run(bars,quotes,policy,parameters,replayStart,session[^1].AvailableAtUtc,
                 exchangeCode:"NSE",entryEvidence:evidence.Add,stopOnExecutionUncertainty:true);
             var complete = contracts.Length > 0 && result.MissingEntryQuoteCount == 0 &&
                 result.MissingExitQuoteCount == 0 && result.UnsupportedPartialCount == 0;
             reports.Add(new{date,label,settings,contracts=contracts.Length,quotes=quotes.Length,
-                windowStart=start,windowEnd=session[^1].AvailableAtUtc,
+                windowStart=replayStart,windowEnd=session[^1].AvailableAtUtc,
                 status=contracts.Length==0?"UnsupportedOpeningUniverse":complete?"ModeledWindowCompleted":"IncompleteExecution",
                 comparableModeledNet=complete?(decimal?)result.NetPnl:null,elapsedSeconds=began.Elapsed.TotalSeconds,
+                loadSeconds,inputCache=ReplayStudyQuoteCache.LastReceipt,
                 result,evidence,policy.CodeVersion});
             Console.WriteLine($"{label} {date}: {result.CompletedPositions.Count} closed, net {result.NetPnl:F2}, missing entry {result.MissingEntryQuoteCount}, exit {result.MissingExitQuoteCount}, {began.Elapsed.TotalSeconds:F1}s");
             File.WriteAllText(output,JsonSerializer.Serialize(new{label,
@@ -99,6 +104,11 @@ internal static class BankSessionReplayStudy
 
     internal static HistoricalReplayQuote[] ReadQuotes(string directory,string date,string prefix, string underlying = "BANKNIFTY",
         IReadOnlySet<string>? selectedSymbols = null)
+        => ReplayStudyQuoteCache.Read(directory, date, prefix, underlying, selectedSymbols,
+            () => ReadRawQuotes(directory, date, prefix, underlying, selectedSymbols));
+
+    private static HistoricalReplayQuote[] ReadRawQuotes(string directory,string date,string prefix, string underlying,
+        IReadOnlySet<string>? selectedSymbols)
     {
         var quotes=new List<HistoricalReplayQuote>();
         foreach(var file in Directory.GetFiles(directory,date+"-*.ndjson.gz").Order())
@@ -129,7 +139,8 @@ internal static class BankSessionReplayStudy
                     Number("BidPrice") is {} bid&&Number("OfferPrice") is {} ask&&bid>ask)continue;
                 quotes.Add(new(symbol,at,Number("LastPrice")!.Value){Source=source,SourceAtUtc=sourceAt,DepthSourceAtUtc=Stamp("DepthSourceAtUtc"),
                     BackupLiquidityAtUtc=Stamp("BackupLiquidityAtUtc"),BidPrice=Number("BidPrice"),OfferPrice=Number("OfferPrice"),
-                    BidQuantity=(long?)Number("BidQuantity"),OfferQuantity=(long?)Number("OfferQuantity")});
+                    BidQuantity=(long?)Number("BidQuantity"),OfferQuantity=(long?)Number("OfferQuantity"),
+                    Volume=(long?)Number("Volume"),OpenInterest=Number("OpenInterest")});
             }
         }
         return quotes.DistinctBy(q=>(q.Symbol,q.AvailableAtUtc,q.Source)).OrderBy(q=>q,HistoricalQuoteOrderComparer.Instance).ToArray();

@@ -5,6 +5,30 @@ using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
 
+if (args.Length is 6 or 7 && args[0] == "--normal-session")
+{
+    NormalSessionReplayStudy.Run(args[1], args[2], args[3], args[4], args[5], args.Length==7?args[6]:null);
+    return;
+}
+
+if (args.Length == 6 && args[0] == "--bank-window")
+{
+    BankSessionReplayStudy.Run(args[1], "bounded-window", args[5], args[2], args[3], args[4]);
+    return;
+}
+
+if (args.Length == 4 && args[0] == "--market-context")
+{
+    MarketContextStudy.Run(args[1], args[2], args[3]);
+    return;
+}
+
+if (args.Length == 4 && args[0] == "--entry-selection")
+{
+    EntrySelectionStudy.Run(args[1], args[2], args[3]);
+    return;
+}
+
 if (args.Length is 5 or 6 && args[0] is "--recorded-entries" or "--entry-gates")
 {
     RecordedEntryReplayStudy.Run(args[1], args[2], args[3], args[4], args.Length == 6 ? args[5] : null, args[0] == "--entry-gates");

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
@@ -53,7 +54,9 @@ internal static class RecordedEntryReplayStudy
                     !t.GetProperty("strategy").GetString()!.StartsWith("Expansion Pair|",StringComparison.Ordinal))
                 .DistinctBy(t=>t.GetProperty("tradeId").GetString()).OrderBy(t=>t.GetProperty("openedAtUtc").GetDateTimeOffset()).ToArray();
             var symbols=selected.Select(t=>t.GetProperty("symbol").GetString()!).Append(underlying).ToHashSet(StringComparer.Ordinal);
-            var prefix=market=="sensex"?"SENSEX26N19":underlying+"26NOV";
+            // The selected ledger symbols, not a date-specific expiry prefix,
+            // define this exit-only study's quote universe.
+            var prefix=underlying;
             var allQuotes=entryOnly?[]:BankSessionReplayStudy.ReadQuotes(directory,date,prefix,underlying,symbols);
             foreach(var t in selected)
             {
@@ -68,11 +71,15 @@ internal static class RecordedEntryReplayStudy
                     MultiTimeframeDecisionPolicy.Analyze(prior,direction,prior.Take(15).Max(b=>b.High),prior.Take(15).Min(b=>b.Low)),60);
                 if(entryOnly)
                 {
+                    var recent=prior.TakeLast(15).ToArray();
+                    var atr=recent.Length<2?0m:recent.Skip(1).Select((b,i)=>Math.Max(b.High-b.Low,
+                        Math.Max(Math.Abs(b.High-recent[i].Close),Math.Abs(b.Low-recent[i].Close)))).Average();
+                    var moveGate=market=="nifty"?SessionMoveQualityPolicy.Evaluate(prior,direction,atr,relaxedNiftyEntries:true):null;
                     var sensexGate=market=="sensex"?SensexStalledTrendEntryPolicy.Evaluate(
                         t.GetProperty("strategy").GetString()=="Sensex persistent directional thesis",
                         prior,direction,start,at,60):null;
                     rows.Add(new{market,tradeId=t.GetProperty("tradeId").GetString(),symbol,at,
-                        actualNet=t.GetProperty("netRealisedPnl").GetDecimal(),entryGate=gate,sensexGate});
+                        actualNet=t.GetProperty("netRealisedPnl").GetDecimal(),entryGate=gate,sensexGate,moveGate});
                     continue;
                 }
                 var lot=market=="nifty"?65:market=="sensex"?20:30;
@@ -91,8 +98,13 @@ internal static class RecordedEntryReplayStudy
                     SignalRegime=market=="nifty"?MarketRegime.LowVolatilityCompression:
                         direction==Direction.Buy?MarketRegime.WeakBullishTrend:MarketRegime.WeakBearishTrend
                 };
+                var encoded=Regex.Match(symbol,"^"+Regex.Escape(underlying)+@"\d{2}(?:[A-Z]{3}|[1-9OND]\d{2})(\d+)(?:CE|PE)$",
+                    RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));
+                if(!encoded.Success) throw new InvalidDataException($"Unsupported recorded option symbol: {symbol}");
+                // Expiry admission is deliberately not evaluated: this adapter
+                // uses only the contract's symbol, lot and tick for existing exits.
                 var contract=new NiftyOptionContractCandidate(Guid.Empty,symbol,direction==Direction.Buy?InstrumentType.CallOption:InstrumentType.PutOption,
-                    new DateOnly(2026,11,market=="sensex"?19:23),decimal.Parse(symbol[prefix.Length..^2],CultureInfo.InvariantCulture),lot,.05m);
+                    day,decimal.Parse(encoded.Groups[1].Value,CultureInfo.InvariantCulture),lot,.05m);
                 IHistoricalReplayPortfolioPolicy entry=new RecordedEntry(candidate);
                 IHistoricalReplayPortfolioPolicy policy=market=="nifty"
                     ?new HistoricalNiftyPositionPolicy(entry,new(new TimeOnly(15,15),true,true,true,true,.60m,true,.55m,3,true,.80m,30,5,60,true),ticks:new Dictionary<string,decimal>{{symbol,.05m}})
@@ -118,7 +130,7 @@ internal static class RecordedEntryReplayStudy
         }
         File.WriteAllText(output,JsonSerializer.Serialize(new{label,date,
             applicationSha256=Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(HistoricalPortfolioReplay).Assembly.Location))),
-            scope="Original ledger entry price/time/units; production-shared modeled exits. Reconstructed 10% initial stop/target and regime, native chart inputs, observed backup books, 0.05% exit slippage and modeled exchange costs. Not actual-ledger parity or a replacement-entry portfolio. Net excludes unresolved executions. Entry gate is a separate classification, not included in exit-only net.",rows},JsonOptions));
+            scope="Original ledger entry price/time/units; production-shared modeled exits. Reconstructed 10% initial stop/target and regime, native chart inputs, observed backup books, 0.05% exit slippage and modeled exchange costs. Contract expiry is an unused session-date placeholder: this is not expiry-admission validation. Not actual-ledger parity or a replacement-entry portfolio. Net excludes unresolved executions. Entry gate is a separate classification, not included in exit-only net.",rows},JsonOptions));
     }
     private sealed class RecordedEntry(HistoricalReplayCandidate candidate):IHistoricalReplayPortfolioPolicy
     {

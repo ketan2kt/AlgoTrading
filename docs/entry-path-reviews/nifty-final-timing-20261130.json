@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-11-30T11:18:11.6241143+00:00",
+  "market": "nifty",
+  "from": "2026-11-30",
+  "to": "2026-11-30",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 3,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 3,
+  "sessions": [
+    {
+      "Date": "2026-11-30",
+      "RegularEntries": 3
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 3,
+      "removed": false
+    }
+  ],
+  "limitation": "No strategy route is removed; this path-use review is not the final timing comparison. Compiled final timing was separately checked against 97 recorded Nifty entries over Oct26-Nov30: 96 retained, one Nov30 losing entry rejected, no recorded winner rejected. Retained-entry net changes by +9810.08 after reported costs, not a replacement-entry/portfolio counterfactual. Historical path use is not proof of future signals, executable fills, or profitability."
+}

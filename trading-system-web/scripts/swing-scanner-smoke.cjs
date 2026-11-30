@@ -45,8 +45,12 @@ const server = http.createServer(async(req,res)=>{
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.goto(origin+'/nifty');
-    await page.getByRole('button',{name:'Workspace menu',exact:true}).click();
-    await page.getByRole('button',{name:'Swing Scanner',exact:true}).click();
+    const mainTabs=page.locator('.market-tab-group > button');
+    assert.equal(await mainTabs.count(),4);
+    assert.equal((await mainTabs.nth(2).locator('.market-name').textContent()).trim(),'Sensex');
+    assert.equal((await mainTabs.nth(3).textContent()).trim(),'Swing Scanner');
+    await page.screenshot({path:path.join(output,'navigation.png'),fullPage:true});
+    await mainTabs.nth(3).click();
     const screen=page.getByRole('dialog',{name:'Swing Scanner'});
     await screen.getByText('Paper net P&L',{exact:true}).waitFor();
     await screen.getByText('Discovery candidates and completed-session basis',{exact:true}).click();
@@ -66,8 +70,14 @@ const server = http.createServer(async(req,res)=>{
     await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(output,'mobile.png')});
     assert.ok(await screen.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await page.keyboard.press('Escape');await screen.waitFor({state:'detached'});assert.equal(await screen.count(),0);
+    const mobileTab=page.locator('.swing-scanner-tab');
+    const tabBounds=await mobileTab.boundingBox();
+    assert.ok(tabBounds && tabBounds.x>=0 && tabBounds.x+tabBounds.width<=390);
+    await page.screenshot({path:path.join(output,'navigation-mobile.png')});
+    await mobileTab.click();await screen.waitFor();
+    await page.keyboard.press('Escape');await screen.waitFor({state:'detached'});
     assert.ok(['BANKNIFTY','NIFTY','SENSEX'].every(m=>scannerCalls.includes(m)));
     assert.deepEqual(errors,[]);
-    console.log(JSON.stringify({passed:true,checks:['menu opens scanner','desktop rows and dates','entry details','three market switches','error/retry','mobile overflow','Escape close','no page errors'],scannerCalls,output}));
+    console.log(JSON.stringify({passed:true,checks:['fourth main tab opens scanner after Sensex','desktop rows and dates','entry details','three market switches','error/retry','mobile overflow','Escape close','no page errors'],scannerCalls,output}));
   } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(e=>{console.error(e);process.exitCode=1;});

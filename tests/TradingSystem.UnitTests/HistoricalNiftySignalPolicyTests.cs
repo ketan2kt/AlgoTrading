@@ -1,4 +1,5 @@
 using TradingSystem.Application.Execution;
+using TradingSystem.Domain.Trading;
 using TradingSystem.Application.Regime;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Application.Broker;
@@ -108,13 +109,22 @@ public sealed class HistoricalNiftySignalPolicyTests
         }
     }
 
-    [Fact]
-    public void LaterObservedOptionQuoteRunsTheSharedAdmissionPolicy()
+    [Theory]
+    [InlineData(3, false, false, true)]
+    [InlineData(65, false, false, true)]
+    [InlineData(65, true, false, false)]
+    [InlineData(65, false, true, false)]
+    public void LaterObservedOptionQuoteRunsTheSharedAdmissionPolicy(
+        int delaySeconds, bool extended, bool missingLatest, bool expectedAdmission)
     {
-        var policy = NewPolicy(new CapturingStrategy(), AdmissionSettings());
+        var policy = NewPolicy(new CapturingStrategy(), AdmissionSettings() with
+        {
+            MaximumOptionQuoteAgeSeconds = 180
+        });
         var pending = new HistoricalReplayCandidate("NIFTY22000CE", Start,
             "test", .8m, 150)
         {
+            UnderlyingDirection = Direction.Buy,
             DeferredNiftyAdmission = new NiftyOptionAdmissionInput(
                 new GrowwQuote(0m, null, null, null, null, null,
                     null, null, null),
@@ -130,18 +140,29 @@ public sealed class HistoricalNiftySignalPolicyTests
                     100_000m, 0, 8, false, true, true))
         };
         var observed = new HistoricalReplayQuote("NIFTY22000CE",
-            Start.AddSeconds(3), 100m)
+            Start.AddSeconds(delaySeconds), 100m)
         {
             BidPrice = 100m, OfferPrice = 101m,
             Volume = 10_000, OpenInterest = 50_000m
         };
+        var bars = Enumerable.Range(0, 16).Select(i => new HistoricalReplayBar(
+            Start.AddMinutes(i - 15), 60, 22000m, 22002m, 21998m, 22001m)
+            { Symbol = "NIFTY" }).ToArray();
+        if (extended) bars[^1] = new HistoricalReplayBar(Start, 60,
+            22001m, 22020m, 22000m, 22019m) { Symbol = "NIFTY" };
+        if (missingLatest) bars = bars[..^1];
         var frame = new HistoricalReplayPortfolioFrame(
-            new HistoricalReplayFrame(observed.AvailableAtUtc, [],
+            new HistoricalReplayFrame(observed.AvailableAtUtc, bars,
                 new Dictionary<string, HistoricalReplayQuote>
                 { [observed.Symbol] = observed }), null, []);
 
         var admitted = policy.AssessDeferredEntry(frame, pending, observed);
 
+        if (!expectedAdmission)
+        {
+            Assert.Null(admitted);
+            return;
+        }
         Assert.NotNull(admitted);
         Assert.Equal(observed.AvailableAtUtc, admitted.DecidedAtUtc);
         Assert.Equal(150, admitted.Quantity);
