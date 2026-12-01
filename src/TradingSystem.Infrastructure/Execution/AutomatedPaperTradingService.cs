@@ -467,6 +467,16 @@ internal sealed partial class AutomatedPaperTradingService(
         var signal = strategyEvaluation.Signal;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);
+        var earlyContinuation = EarlyContinuationEntryPolicy.Evaluate(
+            strategyContext.RecentCandles, vwap);
+        if (earlyContinuation.Direction is { } earlyDirection &&
+            (signal is null || signal.Direction == earlyDirection &&
+                !FirstEntryTimingPolicy.Evaluate(strategyContext.RecentCandles,
+                    signal.Direction).Permitted))
+        {
+            signal = EarlyContinuationEntryPolicy.ToSignal(strategyContext, earlyContinuation);
+            shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext);
+        }
         // Observation-only challenger. It records a persistent multi-candle thesis but
         // cannot create or modify a StrategySignal, paper position, risk decision or order.
         await DirectionalThesisShadowAudit.RecordAsync(db, "nifty", instrument.Id,

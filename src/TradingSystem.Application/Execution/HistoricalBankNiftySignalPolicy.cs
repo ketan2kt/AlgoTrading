@@ -16,7 +16,8 @@ public sealed class HistoricalBankNiftySignalPolicy(
 {
     private static readonly TimeSpan IndiaOffset = TimeSpan.FromHours(5.5);
     public bool ProductionPolicyParityVerified => candleIntervalSeconds is 60 or 300;
-    public string CodeVersion => "bank-nifty-deferred-admission-v9/" + BankNiftyEntryStructurePolicy.Version +
+    public string CodeVersion => "bank-nifty-deferred-admission-v10/" + EarlyContinuationEntryPolicy.Version +
+        "/" + BankNiftyEntryStructurePolicy.Version +
         "/" + OptionRiskBudgetPolicy.Version + "/" + IndexMomentumBreakoutPolicy.BankVersion +
         "/" + MorningOpeningContextPolicy.Version;
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
@@ -56,9 +57,24 @@ public sealed class HistoricalBankNiftySignalPolicy(
             value.Open, value.High, value.Low, value.Close, value.Volume,
             "HistoricalReplay", value.OpenInterest)).ToArray();
         var decision = IndexMomentumBreakoutPolicy.EvaluateBankNifty(candles);
+        var current = session.Select(ToPriceBar).ToArray();
+        if (decision.Direction is null)
+        {
+            var early = EarlyContinuationEntryPolicy.Evaluate(current);
+            if (early.Direction is { } earlyDirection &&
+                BankNiftyFailedAuctionPolicy.Rejection(current, earlyDirection,
+                    candleIntervalSeconds) is null)
+            {
+                var context = SharedMarketContextPolicy.Analyze(current, candleIntervalSeconds);
+                var admission = SharedMarketContextPolicy.Select(context, current,
+                    earlyDirection, EntryStrategyFamily.Continuation, candleIntervalSeconds);
+                if (admission.Permitted)
+                    decision = new(earlyDirection, early.Confidence,
+                        [.. early.Reasons, .. admission.Reasons]);
+            }
+        }
         if (decision.Direction is null) return [];
         var direction = decision.Direction.Value;
-        var current = session.Select(ToPriceBar).ToArray();
         var previous = frame.Market.CompletedBars.Where(value =>
                 value.Symbol == "BANKNIFTY" &&
                 value.IntervalSeconds == candleIntervalSeconds &&

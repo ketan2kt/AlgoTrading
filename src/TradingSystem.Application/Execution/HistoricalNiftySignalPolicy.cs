@@ -32,7 +32,7 @@ public sealed class HistoricalNiftySignalPolicy(
     // quote and risk policies. The discovery-only constructor is not certified.
     public bool ProductionPolicyParityVerified => admissionSettings is not null;
 
-    public string CodeVersion => $"nifty-signal-adapter-v20:{strategy.StrategyId}:{strategy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
+    public string CodeVersion => $"nifty-signal-adapter-v21:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
     {
         spotSymbol, futuresSymbol, tradingDate, previousClose,
@@ -140,6 +140,12 @@ public sealed class HistoricalNiftySignalPolicy(
             MarketStructure = MarketStructureAnalyzer.Analyze(recent)
         };
         var signal = strategy.EvaluateDetailed(context).Signal;
+        var timingPermitted = signal is not null && FirstEntryTimingPolicy.Evaluate(recent,
+            signal.Direction).Permitted;
+        var earlyContinuation = EarlyContinuationEntryPolicy.Evaluate(recent, vwap);
+        if (earlyContinuation.Direction is { } earlyDirection &&
+            (signal is null || signal.Direction == earlyDirection && !timingPermitted))
+            signal = EarlyContinuationEntryPolicy.ToSignal(context, earlyContinuation);
         if (signal is null || !FirstEntryTimingPolicy.Evaluate(recent,
                 signal.Direction).Permitted) return [];
         frame.Market.LatestQuotes.TryGetValue(spotSymbol, out var spotQuote);

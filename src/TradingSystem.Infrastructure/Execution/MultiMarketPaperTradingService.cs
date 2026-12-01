@@ -907,6 +907,25 @@ internal sealed partial class MultiMarketPaperTradingService(
             return;
         }
         var decision = Evaluate(candles, bankNifty: true);
+        var completed = candles.Where(value => value.OpenTimeUtc.AddSeconds(interval) <= now)
+            .Select(value => new StrategyPriceBar(value.OpenTimeUtc, value.Open,
+                value.High, value.Low, value.Close)).ToArray();
+        if (decision.Direction is null)
+        {
+            var early = EarlyContinuationEntryPolicy.Evaluate(completed);
+            if (early.Direction is { } earlyDirection)
+            {
+                var failedAuction = BankNiftyFailedAuctionPolicy.Rejection(completed,
+                    earlyDirection, interval);
+                var sharedContext = SharedMarketContextPolicy.Analyze(completed, interval);
+                var continuationAdmission = SharedMarketContextPolicy.Select(sharedContext,
+                    completed, earlyDirection, EntryStrategyFamily.Continuation, interval);
+                if (failedAuction is null && continuationAdmission.Permitted)
+                    decision = new(earlyDirection, early.Confidence,
+                        EarlyContinuationEntryPolicy.Strategy,
+                        [.. early.Reasons, .. continuationAdmission.Reasons]);
+            }
+        }
         if (decision.Direction is null)
         {
             await AuditIfDueAsync(db, market, underlying.Id, latest.OpenTimeUtc,
@@ -922,9 +941,6 @@ internal sealed partial class MultiMarketPaperTradingService(
             return;
         }
 
-        var completed = candles.Where(value => value.OpenTimeUtc.AddSeconds(interval) <= now)
-            .Select(value => new StrategyPriceBar(value.OpenTimeUtc, value.Open,
-                value.High, value.Low, value.Close)).ToArray();
         var atr = AverageTrueRange(candles.TakeLast(15).ToArray());
         var previousCandles = await db.Candles.AsNoTracking().Where(value =>
                 value.InstrumentId == underlying.Id && value.IntervalSeconds == interval &&
