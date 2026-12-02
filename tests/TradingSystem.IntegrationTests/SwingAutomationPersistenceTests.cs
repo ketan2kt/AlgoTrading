@@ -78,6 +78,38 @@ public sealed class SwingAutomationPersistenceTests
     }
 
     [DockerFact]
+    public async Task ThinTopBookSizesDownToAvailableWholeLotsForEveryMarket()
+    {
+        await using var f=await Fixture.CreateAsync();
+        foreach(var market in SwingOpportunityScanner.Markets)
+        {
+            await f.SeedAsync(market);
+            var lot=market=="NIFTY"?65:market=="SENSEX"?20:30;
+            f.Data.BidDepthOverride=lot;
+            f.Data.AskDepthOverride=lot*2L;
+            await f.Worker.CycleAsync(market,default);
+            var position=Assert.Single((await f.Worker.ReadAsync(market,default)).Positions);
+            Assert.Equal(lot,position.Quantity);
+            Assert.Equal("Active",position.Status);
+            var configuredLots=market=="BANKNIFTY"?3:market=="SENSEX"?4:2;
+            Assert.Contains($"Sized to 1 of {configuredLots} configured lots",(await f.Worker.ReadAsync(market,default)).State.Detail);
+            f.Data.BidDepthOverride=null;f.Data.AskDepthOverride=null;
+        }
+    }
+
+    [DockerFact]
+    public async Task LessThanOneWholeLotOnEitherBookSideKeepsSignalPending()
+    {
+        await using var f=await Fixture.CreateAsync();await f.SeedAsync("BANKNIFTY");
+        f.Data.BidDepthOverride=29;f.Data.AskDepthOverride=300;
+        await f.Worker.CycleAsync("BANKNIFTY",default);
+        var result=await f.Worker.ReadAsync("BANKNIFTY",default);
+        Assert.Empty(result.Positions);
+        Assert.Equal("Pending",result.State.Status);
+        Assert.Contains("need 30 units; bid 29, ask 300",result.State.Detail);
+    }
+
+    [DockerFact]
     public async Task ExitTriggerStaysLatchedThroughThinDepthAndPriceRecoveryAfterRestart()
     {
         await using var f=await Fixture.CreateAsync();await f.SeedAsync("BANKNIFTY");await f.Worker.CycleAsync("BANKNIFTY",default);
@@ -160,8 +192,8 @@ public sealed class SwingAutomationPersistenceTests
     }
     private sealed class Data(Clock clock):IGrowwReadOnlyGateway,ISwingScanDataSource
     {
-        public decimal Bid=99,Ask=101;public long Depth=10000;public bool Stale;public bool Enabled=>false;
-        public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest r,CancellationToken t)=>Task.FromResult(new GrowwQuote(100,clock.Now.AddSeconds(Stale?-31:0).ToUnixTimeMilliseconds(),Bid,Depth,Ask,Depth,10000,10000,0));
+        public decimal Bid=99,Ask=101;public long Depth=10000;public long? BidDepthOverride,AskDepthOverride;public bool Stale;public bool Enabled=>false;
+        public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest r,CancellationToken t)=>Task.FromResult(new GrowwQuote(100,clock.Now.AddSeconds(Stale?-31:0).ToUnixTimeMilliseconds(),Bid,BidDepthOverride??Depth,Ask,AskDepthOverride??Depth,10000,10000,0));
         public Task<GrowwUserProfile> GetUserProfileAsync(CancellationToken t)=>throw new NotSupportedException();
         public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest r,CancellationToken t)=>throw new NotSupportedException();
         public Task<IReadOnlyList<DateOnly>> GetHistoricalExpiriesAsync(string e,string s,int y,int? m,CancellationToken t)=>throw new NotSupportedException();

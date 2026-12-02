@@ -52,6 +52,10 @@ export class App implements OnInit, OnDestroy {
   private readonly completedPortfolio = new CompletedDeskPortfolio();
   protected portfolioSummary() { return this.completedPortfolio.read(); }
   protected marketClosedPnl(market:TradingMarketCode) { return this.completedPortfolio.readMarket(market); }
+  protected marketTabQuote(market:TradingMarketCode) {
+    const view=this.marketViews.get(market);
+    return view ? indexChange(view) : null;
+  }
   protected terminalMenuOpen = false;
   protected chartToolsOpen = false;
   protected tradeHistoryOpen = false;

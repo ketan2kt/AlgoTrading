@@ -16,6 +16,13 @@ public sealed class SwingAutomationPolicyTests
     public void SessionAndExchangeWindowsAreDifferent(int h,int m,bool working,bool open)
     {Assert.Equal(working,SwingAutomationPolicy.Working(At(h,m)));Assert.Equal(open,SwingAutomationPolicy.ExchangeOpen(At(h,m)));}
     [Fact] public void WeekendDoesNotSubmit()=>Assert.False(SwingAutomationPolicy.Working(At(10,0,29)));
+    [Theory]
+    [InlineData(4,30,120,95,3)]
+    [InlineData(4,30,59,120,1)]
+    [InlineData(2,65,500,500,2)]
+    [InlineData(2,65,64,500,0)]
+    public void EntrySizeIsCappedToAvailableTwoSidedWholeLots(int configuredLots,int lotSize,long bidSize,long askSize,int expectedLots)
+    {Assert.Equal(expectedLots,SwingAutomationPolicy.DepthLimitedLots(configuredLots,lotSize,bidSize,askSize));}
     [Theory][InlineData("NIFTY","nifty")][InlineData("BANKNIFTY","bank-nifty")][InlineData("SENSEX","sensex")]
     public void LedgerCannotBeManagedAsIntraday(string market,string desk)
     {Assert.Equal(desk,SwingAutomationPolicy.DeskMarket(market));Assert.Equal("swing-"+desk,SwingAutomationPolicy.LedgerMarket(market));}

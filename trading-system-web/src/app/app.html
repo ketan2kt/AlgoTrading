@@ -76,6 +76,11 @@
             [class.market-tab--alert]="marketTabAlert(market.code)" [title]="marketPositionHint(market.code)"
             (click)="openMarket(market.code)"><span class="market-name">{{market.label}}</span>
             @if (selectedMarket !== 'natural-gas') {
+              @let quote = marketTabQuote(market.code);
+              <span class="terminal-market-price" [class.stale]="!quote?.fresh"
+                [title]="quote?.fresh ? 'Live index price' : 'Last available index price · not live'">
+                ({{quote?.price != null ? (quote.price | number:'1.2-2') : '—'}})
+              </span>
               @let net = marketClosedPnl(market.code);
               <span class="terminal-market-pnl" [class.good]="net !== null && net > 0" [class.bad]="net !== null && net < 0" title="Closed net paper P&L, including Hero Zero">{{net !== null ? '₹' + (net | number:'1.0-0') : '—'}}</span>
             }
@@ -86,6 +91,14 @@
           <button type="button" class="swing-scanner-tab" aria-haspopup="dialog"
             [attr.aria-expanded]="swingScannerOpen" [class.market-tab--active]="swingScannerOpen"
             (click)="terminalMenuOpen=false;swingScannerOpen=true"><span class="market-name">Swing Scanner</span></button>
+          <button type="button" class="terminal-utility-tab" aria-haspopup="dialog"
+            [attr.aria-expanded]="growwPositionsOpen" [class.market-tab--active]="growwPositionsOpen"
+            title="Read-only Groww account positions" (click)="terminalMenuOpen=false;openGrowwPositions()">
+            <span class="market-name">Groww positions</span>
+          </button>
+          <button type="button" class="terminal-utility-tab" aria-haspopup="dialog"
+            [attr.aria-expanded]="dailyAnalysisOpen" [class.market-tab--active]="dailyAnalysisOpen"
+            (click)="terminalMenuOpen=false;openDailyAnalysis()"><span class="market-name">Daily Analysis</span></button>
         </div>
         @if (selectedMarket !== 'natural-gas') {
           @if (portfolioSummary(); as portfolio) {

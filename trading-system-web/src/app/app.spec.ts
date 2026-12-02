@@ -309,7 +309,7 @@ describe('App', () => {
     expect(desk.querySelector('.desk-quote-header')?.classList.contains('panel-heading')).toBe(false);
     expect(desk.querySelector('.positions-heading')?.textContent).toContain('Positions & outcomes');
     expect(Array.from(desk.querySelectorAll('.market-tab-group .market-name')).map(item => item.textContent?.trim()))
-      .toEqual(['Nifty', 'Bank Nifty', 'Sensex', 'Swing Scanner']);
+      .toEqual(['Nifty', 'Bank Nifty', 'Sensex', 'Swing Scanner', 'Groww positions', 'Daily Analysis']);
     expect(desk.querySelector('.terminal-mode')?.textContent).toContain('Live unavailable');
     expect(desk.querySelector('.chart-panel--compact .chart-status-rail')).toBeNull();
     expect(desk.querySelector('.desk-chart-toolbar .legend')).toBeNull();
@@ -331,15 +331,45 @@ describe('App', () => {
       fixture.detectChanges();
     }
     expect(requests).toHaveLength(3); // No network round trip during any of the three switches.
+    const prices = [25570.85, 82126.4, 61234.5] as const;
+    (['nifty', 'bank-nifty', 'sensex'] as const).forEach((market, index) => {
+      const current = fixture.componentInstance['marketViews'].get(market)!;
+      const observedAt = new Date().toISOString();
+      fixture.componentInstance['acceptView'](market, {...current, observedAtUtc:observedAt,
+        chartDisplay:{source:'Upstox',isFresh:true,quoteIsFresh:true,candlesAreFresh:true,
+          timestampUtc:observedAt,evaluatedAtUtc:observedAt,lastPrice:prices[index]}}, false);
+    });
+    fixture.detectChanges();
+    expect(Array.from(desk.querySelectorAll('.terminal-market-price')).map(item => item.textContent?.trim()))
+      .toEqual(['(25,570.85)', '(82,126.40)', '(61,234.50)']);
+    expect(Array.from(desk.querySelectorAll<HTMLElement>('.terminal-market-price')).every(item => item.title === 'Live index price')).toBe(true);
     const navigationButtons = Array.from(desk.querySelectorAll<HTMLButtonElement>('.market-tab-group > button'));
     expect(navigationButtons.map(button => button.querySelector('.market-name')?.textContent?.trim()))
-      .toEqual(['Nifty', 'Bank Nifty', 'Sensex', 'Swing Scanner']);
+      .toEqual(['Nifty', 'Bank Nifty', 'Sensex', 'Swing Scanner', 'Groww positions', 'Daily Analysis']);
     expect(desk.querySelector('#workspace-menu')?.textContent).not.toContain('Swing Scanner');
     navigationButtons[3].click();
     expect(fixture.componentInstance['swingScannerOpen']).toBe(true);
     expect(fixture.componentInstance['terminalMenuOpen']).toBe(false);
     expect(fixture.componentInstance['selectedMarket']).toBe('nifty');
     fixture.componentInstance['swingScannerOpen'] = false;
+    navigationButtons[4].click();
+    fixture.detectChanges();
+    TestBed.inject(HttpTestingController).expectOne('/api/broker/groww/positions').flush({
+      positions:[],observedAtUtc:new Date().toISOString(),capability:'ReadOnly'});
+    fixture.detectChanges();
+    expect(desk.querySelector('[aria-label="Groww live positions"]')?.textContent).toContain('Groww positions');
+    fixture.componentInstance['closeGrowwPositions']();
+    navigationButtons[5].click();
+    fixture.detectChanges();
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne('/api/market-analysis/daily/sessions').flush({
+      dates:['2026-11-30'],earliestDate:'2026-11-30',latestDate:'2026-11-30'});
+    const dailyRequest = http.expectOne(request => request.url === '/api/market-analysis/daily' &&
+      request.params.get('date') === '2026-11-30');
+    fixture.detectChanges();
+    expect(desk.querySelector('[aria-label="Daily trading analysis"]')?.textContent).toContain('Daily Analysis');
+    fixture.componentInstance['closeDailyAnalysis']();
+    expect(dailyRequest.cancelled).toBe(true);
     (desk.querySelector('.desk-reports > button') as HTMLButtonElement).click();
     fixture.detectChanges();
     const logsButton = Array.from(desk.querySelectorAll('#desk-report-links button'))

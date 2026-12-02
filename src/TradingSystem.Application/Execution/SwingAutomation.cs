@@ -44,6 +44,12 @@ public static class SwingAutomationPolicy
     public static bool ExchangeOpen(DateTimeOffset at) => Working(at) && India(at).TimeOfDay < new TimeSpan(15, 30, 0);
     public static bool Fresh(SwingExecutableQuote q, DateTimeOffset now) => q.SourceAt <= now &&
         now - q.SourceAt <= TimeSpan.FromSeconds(30) && q.Last > 0 && q.Bid > 0 && q.Ask >= q.Bid && q.BidSize > 0 && q.AskSize > 0;
+    public static int DepthLimitedLots(int configuredLots, int lotSize, long bidSize, long askSize)
+    {
+        if (configuredLots <= 0 || lotSize <= 0 || bidSize <= 0 || askSize <= 0) return 0;
+        var twoSidedLots = Math.Min(bidSize, askSize) / lotSize;
+        return (int)Math.Min(configuredLots, twoSidedLots);
+    }
     public static string? EntryBlock(SwingPendingSetup p, SwingExecutableQuote q, int quantity, DateTimeOffset now)
     {
         var india = India(now); var today = DateOnly.FromDateTime(india.DateTime);

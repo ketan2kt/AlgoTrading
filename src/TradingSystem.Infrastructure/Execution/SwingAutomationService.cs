@@ -177,9 +177,17 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
             { state = state with { Pending = null }; await SaveState("Cancelled", "Pending stop path interrupted; original setup retired without a late replacement."); return; }
             pending = pending with { LastObservedAt = now };
             state = state with { Pending = pending };
-            var lots = (await scope.ServiceProvider.GetRequiredService<ITradingLotConfigurationService>().GetAsync(token)).ForMarket(SwingAutomationPolicy.DeskMarket(market));
+            var configuredLots = (await scope.ServiceProvider.GetRequiredService<ITradingLotConfigurationService>().GetAsync(token)).ForMarket(SwingAutomationPolicy.DeskMarket(market));
+            if (configuredLots <= 0 || instrumentEntry.LotSize <= 0)
+            { await SaveState("Blocked", "A positive configured lot count and contract lot size are required."); return; }
+            var lots = SwingAutomationPolicy.DepthLimitedLots(configuredLots, instrumentEntry.LotSize, quote.BidSize, quote.AskSize);
             var quantity = checked(lots * instrumentEntry.LotSize);
             var blocked = SwingAutomationPolicy.EntryBlock(pending, quote, quantity, now);
+            if (blocked == "Insufficient whole-lot depth" && lots == 0)
+            {
+                await SaveState("Pending", $"Waiting for one whole lot of two-sided depth: need {instrumentEntry.LotSize} units; bid {quote.BidSize}, ask {quote.AskSize}.");
+                return;
+            }
             if (blocked is "Pending expired" or "Decision stop breached before entry") state = state with { Pending = null };
             if (blocked is not null) { await SaveState("Pending", blocked); return; }
             if ((await scope.ServiceProvider.GetRequiredService<IPaperKillSwitchService>().GetAsync(token)).Active)
@@ -217,10 +225,14 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
                 StrategyPrefix + pending.Setup, Direction.Buy, quantity, entry, stop, entry * SwingAutomationPolicy.Model.TargetMultiple, now);
             db.MarketPaperPositions.Add(position);
             db.MarketStrategyAudits.Add(new(Guid.NewGuid(), ledger, underlying.Id, now, "SwingEntryAdmitted", 0,
-                JsonSerializer.Serialize(new { pending, quote, configuredLots = lots, quantity, entry, stop,
+                JsonSerializer.Serialize(new { pending, quote, configuredLots, depthLimitedLots = lots, quantity, entry, stop,
                     model = SwingAutomationPolicy.Model, capitalCeiling = risk.MaximumCapitalExposure }, Json)));
             state = state with { Pending = null, PositionId = position.Id, LastHeldSession = today, HeldSessions = 1 };
-            await SaveState("Holding", "Automatic paper entry filled using executable ask plus modeled friction; live mirroring follows the existing live switch and selected broker.");
+            var admittedLots = quantity / instrumentEntry.LotSize;
+            var sizingDetail = admittedLots < configuredLots
+                ? $"Sized to {admittedLots} of {configuredLots} configured lots after depth and existing risk checks. "
+                : "Full configured swing size admitted. ";
+            await SaveState("Holding", sizingDetail + "Executable ask plus modeled friction; existing risk checks and live routing remain in force.");
             liveWake.Notify();
 
             Task SaveState(string status, string detail) => SaveJsonAsync(db, StateKey(market), state with { Status = status, Detail = detail, CheckedAt = clock.GetUtcNow() }, token);
