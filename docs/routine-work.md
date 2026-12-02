@@ -16,6 +16,10 @@ or after the lockfile changes. The helper uses the pinned Node and .NET runtimes
 in `.tools` when present; otherwise they must be on PATH. .NET follows `global.json`.
 PostgreSQL integration tests require Docker and `RUN_POSTGRES_TESTS=true`.
 CI retains its full checks and dependency audits; the helper does not replace CI.
+For a deployment whose successful CI run is visible by URL but not yet in GitHub's
+workflow-list index, pass its run number with `deploy -Ref main -RunId <number>`.
+The helper verifies the run's branch, event, commit, result and checked package
+before dispatch; a run for another commit is rejected.
 
 ## Upstox replay and paper-data backup
 

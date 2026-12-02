@@ -41,18 +41,29 @@ function Invoke-Captured {
 }
 
 function Assert-DeploymentCiPassed {
-    param([string]$RemoteRef)
+    param([string]$RemoteRef, [string]$CiRunId)
 
     if ($RemoteRef -ne 'main') { throw 'Only a checked main CI package can be deployed.' }
     $encodedRef = [Uri]::EscapeDataString($RemoteRef)
     $sha = Invoke-Captured gh @('api', "repos/$repo/commits/$encodedRef", '--jq', '.sha')
     if ($sha -notmatch '^[0-9a-f]{40}$') { throw "Could not resolve remote ref '$RemoteRef' to a commit." }
-    $runsJson = Invoke-Captured gh @('run', 'list', '--repo', $repo,
-        '--workflow', 'ci.yml', '--branch', 'main', '--commit', $sha, '--event', 'push',
-        '--limit', '10', '--json', 'databaseId,headSha,status,conclusion,attempt')
-    $run = @(ConvertFrom-Json -InputObject $runsJson) |
-        Where-Object { $_.headSha -eq $sha } | Select-Object -First 1
+    if ($CiRunId) {
+        # Direct lookup avoids GitHub's sometimes delayed workflow-list index.
+        $runJson = Invoke-Captured gh @('api', "repos/$repo/actions/runs/$CiRunId",
+            '--jq', '{databaseId:.id,headSha:.head_sha,headBranch:.head_branch,event:.event,status:.status,conclusion:.conclusion,attempt:.run_attempt,workflowName:.name}')
+        $run = ConvertFrom-Json -InputObject $runJson
+        if ($run.headBranch -ne 'main' -or $run.event -ne 'push' -or $run.workflowName -ne 'CI') {
+            throw "Run $CiRunId is not a main push CI run. Deployment not dispatched."
+        }
+    } else {
+        $runsJson = Invoke-Captured gh @('run', 'list', '--repo', $repo,
+            '--workflow', 'ci.yml', '--branch', 'main', '--event', 'push',
+            '--limit', '100', '--json', 'databaseId,headSha,status,conclusion,attempt')
+        $run = @(ConvertFrom-Json -InputObject $runsJson) |
+            Where-Object { $_.headSha -eq $sha } | Select-Object -First 1
+    }
     if (-not $run) { throw "No push CI run exists for $sha. Deployment not dispatched." }
+    if ($run.headSha -ne $sha) { throw "CI run $($run.databaseId) does not match main $sha. Deployment not dispatched." }
     if ($run.status -ne 'completed' -or $run.conclusion -ne 'success') {
         throw "CI run $($run.databaseId) for $sha is $($run.status)/$($run.conclusion). Deployment not dispatched."
     }
@@ -130,7 +141,7 @@ try {
         'deploy' {
             if ([string]::IsNullOrWhiteSpace($Ref)) { throw 'Supply -Ref with the authorized remote branch or tag.' }
             if ($EmergencyRecorderRestart -and -not $IncludeRecorder) { throw 'Emergency recorder restart requires -IncludeRecorder.' }
-            $ciRunId = Assert-DeploymentCiPassed $Ref
+            $ciRunId = Assert-DeploymentCiPassed -RemoteRef $Ref -CiRunId $RunId
             $dispatchArguments = @('workflow', 'run', $workflow, '--repo', $repo, '--ref', $Ref, '-f', 'deploy=DEPLOY-LIVE', '-f', "ci_run_id=$ciRunId")
             if ($IncludeRecorder) { $dispatchArguments += @('-f', 'include_recorder=true') }
             if ($EmergencyRecorderRestart) { $dispatchArguments += @('-f', 'emergency_recorder_restart=true') }
