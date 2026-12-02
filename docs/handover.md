@@ -1,5 +1,12 @@
 # Current handover — 2 December 2026
 
+## 2 December — authorized website release in progress
+
+- Ketan ended further entry experiments and authorized deployment of pending production work. Rejected experimental entry code was removed; no additional entry strategy change was retained. The previously committed additive early-entry lane remains in the release, but the recurring late-entry problem is not proven fixed.
+- Main commit `fd86d2afe6aaf86b31a0af0e56fe0f48a9206afe` contains Swing Scanner whole-lot depth sizing and the compact index price/Groww/Daily Analysis shortcuts. Its required CI `https://github.com/ketan2kt/AlgoTrading/actions/runs/46869616791` failed before deployment: missing new entry-path receipt for the Swing execution change and a newly disclosed transitive `ws` vulnerability. No deployment was dispatched.
+- Local release-gate correction: added three index-specific receipts reusing the Dec 1 read-only regular-entry route audit, explicitly scoped to regular-path retention rather than swing performance; each passes `verify-entry-path-review.ps1`. Updated only `ws` 7.5.13→7.5.14 in the frontend lockfile; `npm audit --audit-level=high` now reports zero vulnerabilities. These corrections need a new commit, full CI, then one website-only deployment dispatch. Recorder is excluded.
+- Authenticated capture-health at 16:44 IST reported `expectedNow=false`, feed Finished, storage and backup buffers zero. Do not infer full replay eligibility from this status. For the authorized deployment, dispatch once after required CI passes and return the workflow link; completion is unverified until the workflow checks it.
+
 ## 2 December — entry-timing investigation (no retained strategy change)
 
 - Today's production read-only diagnostics show Nifty 13:18 CE was rejected as 0.89 ATR beyond the eight-bar trigger with a 1.61 ATR candle body; at 13:19 the older strategy path admitted 25600CE, which closed at 13:22 via FailedSetup for net -11694.47. Its initial premium stop was 228.60, paper entry 254.00 and exit 236.65. The preceding 13:15–13:16 candidates were rejected by market location. This is a concrete stale-opportunity/requalification sequence, not evidence that the stop should be removed.

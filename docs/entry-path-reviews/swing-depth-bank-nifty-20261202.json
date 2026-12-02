@@ -1,0 +1,19 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-02T16:10:44+00:00",
+  "market": "bank-nifty",
+  "from": "2026-11-30",
+  "to": "2026-12-01",
+  "removeStrategies": ["__additive-no-existing-strategies-removed__*"],
+  "historicalRegularEntries": 9,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 9,
+  "sessions": [
+    { "Date": "2026-11-30", "RegularEntries": 5 },
+    { "Date": "2026-12-01", "RegularEntries": 4 }
+  ],
+  "strategyBreakdown": [
+    { "strategy": "Bank index directional breakout", "count": 9, "removed": false }
+  ],
+  "limitation": "Reuses the Dec 1 read-only regular-entry route audit because this release changes separate Swing Scanner whole-lot depth sizing, not regular index strategy selection. Route retention is not a swing fill replay, future signal, executable-fill, or profitability result."
+}

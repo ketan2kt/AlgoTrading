@@ -1,0 +1,22 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-02T16:10:44+00:00",
+  "market": "sensex",
+  "from": "2026-11-30",
+  "to": "2026-12-01",
+  "removeStrategies": ["__additive-no-existing-strategies-removed__*"],
+  "historicalRegularEntries": 10,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 10,
+  "sessions": [
+    { "Date": "2026-11-30", "RegularEntries": 6 },
+    { "Date": "2026-12-01", "RegularEntries": 4 }
+  ],
+  "strategyBreakdown": [
+    { "strategy": "Sensex directional pullback participation", "count": 4, "removed": false },
+    { "strategy": "Sensex persistent directional thesis", "count": 3, "removed": false },
+    { "strategy": "Sensex range-edge rejection", "count": 2, "removed": false },
+    { "strategy": "Sensex controlled early pullback", "count": 1, "removed": false }
+  ],
+  "limitation": "Reuses the Dec 1 read-only regular-entry route audit because this release changes separate Swing Scanner whole-lot depth sizing, not regular index strategy selection. Route retention is not a swing fill replay, future signal, executable-fill, or profitability result."
+}
