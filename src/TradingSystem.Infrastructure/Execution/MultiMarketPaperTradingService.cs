@@ -710,7 +710,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             execution.TradingSymbol), cancellationToken);
         var quoteReceivedAt = timeProvider.GetUtcNow();
         await evidenceRecorder.RecordReplaySnapshotAsync(market.Code, "regular", "entry-option-quote", quote.Source,
-            new { execution.Id, execution.TradingSymbol, quote }, cancellationToken);
+            new { execution.Id, execution.TradingSymbol, quote, receivedAtUtc = quoteReceivedAt }, cancellationToken);
         if (PaperDataSource.Of(gateway, market.Code) != latest.Source)
         {
             lastEvaluated.Remove(market.Code);
@@ -1096,7 +1096,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         var quote = await gateway.GetQuoteAsync(new(market.Exchange, market.ExecutionSegment,
             execution.TradingSymbol), cancellationToken);
         await evidenceRecorder.RecordReplaySnapshotAsync(market.Code, "regular", "entry-option-quote", quote.Source,
-            new { execution.Id, execution.TradingSymbol, quote }, cancellationToken);
+            new { execution.Id, execution.TradingSymbol, quote, receivedAtUtc = timeProvider.GetUtcNow() }, cancellationToken);
         if (PaperDataSource.Of(gateway, market.Code) != latest.Source)
         {
             lastEvaluated.Remove(market.Code);
@@ -1191,7 +1191,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 throw;
             }
             await evidenceRecorder.RecordReplaySnapshotAsync(market.Code, "positions", "management-option-quote", quote.Source,
-                new { instrument.Id, instrument.TradingSymbol, quote }, cancellationToken);
+                new { instrument.Id, instrument.TradingSymbol, quote, receivedAtUtc = timeProvider.GetUtcNow() }, cancellationToken);
             var price = quote.LastPrice;
             if (price <= 0) throw new InvalidOperationException("Active position quote is non-positive.");
             // Timestamp the observed quote after retrieval, not before a potentially slow cycle.

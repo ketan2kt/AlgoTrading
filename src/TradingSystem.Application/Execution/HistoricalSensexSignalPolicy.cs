@@ -43,7 +43,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
 
     public HistoricalSensexSignalDecision EvaluateDetailed(HistoricalReplayPortfolioFrame frame)
     {
-        var now = frame.Market.AvailableAtUtc;
+        var now = frame.Market.EvaluationAtUtc;
         if (frame.Market.ObservedEvaluation?.AllowsEntry("SENSEX") == false) return new([], "OtherEngineClock");
         var local = frame.Market.EvaluationAtUtc.ToOffset(IndiaOffset);
         var time = TimeOnly.FromDateTime(local.DateTime);
@@ -150,7 +150,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
             null, null, null, dte, null, null, 0m, frame.PortfolioOpenPositions.Any(value =>
                 value.Symbol.StartsWith("NIFTY", StringComparison.Ordinal) && IsSide(value.Symbol, direction)),
             0, selection.Supplemental || adaptive.Setup == "ContinuationOrRetest");
-        return new([new(contract.TradingSymbol, now, selection.Candidate.Strategy,
+        return new([new(contract.TradingSymbol, frame.Market.AvailableAtUtc, selection.Candidate.Strategy,
             selection.Candidate.Confidence, checked(contract.LotSize * settings.Lots))
         {
             LotSize = contract.LotSize, UnderlyingDirection = direction, ContractExpiryDate = contract.ExpiryDate,

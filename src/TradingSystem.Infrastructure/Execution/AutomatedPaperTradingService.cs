@@ -255,7 +255,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 // conservative executable value used for exits and protective-price evaluation.
                 await evidenceRecorder.RecordReplaySnapshotAsync("nifty", "regular", "management-option-quote",
                     optionQuote.Source, new { instrumentId = optionInstrument.Id,
-                        optionInstrument.TradingSymbol, quote = optionQuote }, cancellationToken);
+                    optionInstrument.TradingSymbol, quote = optionQuote, receivedAtUtc = timeProvider.GetUtcNow() }, cancellationToken);
                 var displayPrice = optionQuote.LastPrice > 0
                     ? optionQuote.LastPrice
                     : optionQuote.BidPrice;
@@ -790,7 +790,7 @@ internal sealed partial class AutomatedPaperTradingService(
         var quote = await growwGateway.GetQuoteAsync(new GrowwQuoteRequest(
             "NSE", "FNO", selectedOption.TradingSymbol), cancellationToken);
         await evidenceRecorder.RecordReplaySnapshotAsync("nifty", "regular", "entry-option-quote", quote.Source,
-            new { selectedOption.TradingSymbol, selectedOption.InstrumentId, quote }, cancellationToken);
+            new { selectedOption.TradingSymbol, selectedOption.InstrumentId, quote, receivedAtUtc = timeProvider.GetUtcNow() }, cancellationToken);
         if (DataSource != latestCandle.Source)
         {
             lastEvaluatedCandleUtc = null;

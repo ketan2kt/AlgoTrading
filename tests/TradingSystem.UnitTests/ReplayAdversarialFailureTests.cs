@@ -133,6 +133,38 @@ public sealed class ReplayAdversarialFailureTests
         Assert.Contains(mixed.Issues, x => x.Contains("different application builds", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("NIFTY", false)]
+    [InlineData("SENSEX", false)]
+    [InlineData("BANKNIFTY", false)]
+    [InlineData("NIFTY", true)]
+    [InlineData("SENSEX", true)]
+    [InlineData("BANKNIFTY", true)]
+    public void JournalDelayDoesNotAgeAValidQuoteOrReviveAnOriginallyStaleQuote(string index, bool stale)
+    {
+        var symbol = index + "100CE";
+        var policyAt = Open.AddMinutes(344).AddSeconds(59);
+        var receivedAt = policyAt.AddMilliseconds(500);
+        var checkedAt = policyAt.AddSeconds(stale ? 6 : 1);
+        var available = policyAt.AddSeconds(120);
+        var quote = new ReplayInputTape().Prepare(Code(index), "regular", "entry-option-quote", "Groww", receivedAt,
+            [new("snapshot", JsonSerializer.Serialize(new { TradingSymbol = symbol,
+                quote = new TradingSystem.Application.Broker.GrowwQuote(100, receivedAt.ToUnixTimeMilliseconds(), 99, 150, 101, 150, null, null, null)
+                    { ObservedAtUtc = receivedAt } }))]);
+        var execution = new ReplayInputTape().Prepare(Code(index), "regular", "execution-clock-Entry", "SystemClock", checkedAt,
+            [new("snapshot", JsonSerializer.Serialize(new ReplayExecutionClock("Entry", checkedAt, symbol)))]);
+        var observation = new ReplayDecisionObservation(Guid.NewGuid(), Code(index), "regular", "entry", policyAt, available, checkedAt,
+            "ExecutionClock", "Entry", "{}", [Ref(quote), Ref(execution)], []) { PolicyAtUtc = policyAt };
+        var decision = new ReplayInputTape().Prepare(Code(index), "regular", "decision-events", "System", available,
+            [new("observation", JsonSerializer.Serialize(observation))]);
+        var timeline = HistoricalObservedInputTimeline.Build([quote, execution, decision], index, null);
+        var scoped = Assert.Single(Assert.Single(timeline.Evaluations).ObservedQuotes);
+        Assert.Equal(!stale, scoped.IsFreshAsOf(available, TimeSpan.FromSeconds(5)));
+        Assert.False(scoped.IsFreshAsOf(available.AddTicks(1), TimeSpan.FromSeconds(5)));
+        Assert.Equal(receivedAt, scoped.SourceReceivedAtUtc);
+        Assert.Equal(checkedAt, scoped.FreshnessCheckedAtUtc);
+    }
+
     private sealed class WindowPolicy(string symbol) : IHistoricalReplayPortfolioPolicy
     {
         public string CodeVersion => "clock-admission-regression";

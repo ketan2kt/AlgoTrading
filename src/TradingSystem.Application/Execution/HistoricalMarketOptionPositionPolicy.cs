@@ -186,10 +186,10 @@ public sealed class HistoricalMarketOptionPositionPolicy(
         var failed = false;
         if (TryUnderlying(frame, out var underlying) &&
             FailedSetupExitPolicy.IsAdverseCandidate(position.EntryPrice, price, Risk(position),
-                Favourable(position, price), position.EntryAtUtc, frame.Market.AvailableAtUtc))
+                Favourable(position, price), position.EntryAtUtc, frame.Market.EvaluationAtUtc))
             failed = FailedSetupExitPolicy.EvaluateForMarket(market, position.Strategy, position.UnderlyingDirection!.Value,
                 position.EntryPrice, price, Risk(position), Favourable(position, price),
-                position.EntryAtUtc, frame.Market.AvailableAtUtc, underlying,
+                position.EntryAtUtc, frame.Market.EvaluationAtUtc, underlying,
                 frame.Market.LatestQuotes[underlyingSymbol].SourceReceivedAtUtc ?? frame.Market.LatestQuotes[underlyingSymbol].AvailableAtUtc,
                 Bars(frame, true, "failed-setup-candles").TakeLast(30).ToArray(), settings.CandleIntervalSeconds,
                 settings.MaximumUnderlyingAgeSeconds).ShouldExit;

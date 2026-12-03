@@ -38,7 +38,7 @@ public sealed class HistoricalBankNiftySignalPolicy(
         HistoricalReplayPortfolioFrame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
-        var asOf = frame.Market.AvailableAtUtc;
+        var asOf = frame.Market.EvaluationAtUtc;
         if (frame.Market.ObservedEvaluation?.AllowsEntry("BANKNIFTY") == false) return [];
         var local = frame.Market.EvaluationAtUtc.ToOffset(IndiaOffset);
         if (DateOnly.FromDateTime(local.DateTime) != tradingDate ||
@@ -120,7 +120,7 @@ public sealed class HistoricalBankNiftySignalPolicy(
             maximumOptionQuoteAgeSeconds <= 0 ||
             BankNiftyFailedSetupCooldownPolicy.BlocksReplay(selected.TradingSymbol, asOf, frame.ClosedTrades)
             ? [] : [new HistoricalReplayCandidate(
-            selected.TradingSymbol, asOf, BankNiftyFailedSetupCooldownPolicy.Strategy,
+            selected.TradingSymbol, frame.Market.AvailableAtUtc, BankNiftyFailedSetupCooldownPolicy.Strategy,
             decision.Confidence, checked(selected.LotSize * lots))
             {
                 LotSize = selected.LotSize,

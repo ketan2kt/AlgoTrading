@@ -67,7 +67,7 @@ public sealed class HistoricalNiftySignalPolicy(
         HistoricalReplayPortfolioFrame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
-        var asOf = frame.Market.AvailableAtUtc;
+        var asOf = frame.Market.EvaluationAtUtc;
         if (frame.Market.ObservedEvaluation?.AllowsEntry("NIFTY") == false) return [];
         if (DateOnly.FromDateTime(asOf.ToOffset(IndiaOffset).DateTime) != tradingDate ||
             previousClose <= 0m || lots <= 0 || candleIntervalSeconds <= 0)
@@ -81,7 +81,7 @@ public sealed class HistoricalNiftySignalPolicy(
             (!frame.Market.LatestQuotes.TryGetValue(spotSymbol,
                  out var underlyingObservation) ||
              underlyingObservation.LastPrice <= 0m ||
-             !underlyingObservation.IsFreshAsOf(asOf, TimeSpan.FromSeconds(
+             !underlyingObservation.IsFreshAsOf(frame.Market.AvailableAtUtc, TimeSpan.FromSeconds(
                  admissionSettings.MaximumUnderlyingQuoteAgeSeconds)))) return [];
         var spot = CurrentSession(frame.Market.CompletedBars, spotSymbol);
         var futures = CurrentSession(frame.Market.CompletedBars, futuresSymbol);
@@ -302,7 +302,7 @@ public sealed class HistoricalNiftySignalPolicy(
                     frame.Controls.NiftyKillSwitch, !frame.Controls.NiftyReconciliationHold, true,
                     !admissionSettings.EnforceDailyLossLimit || frame.Controls.NiftyDailyLossOverride));
             return [new HistoricalReplayCandidate(contract.TradingSymbol,
-                asOf, strategyId, signal.Confidence,
+                frame.Market.AvailableAtUtc, strategyId, signal.Confidence,
                 checked(contract.LotSize * lots))
             {
                 LotSize = contract.LotSize,
@@ -317,7 +317,7 @@ public sealed class HistoricalNiftySignalPolicy(
                 StrategyDecisionAtUtc = latest.AvailableAtUtc
             }];
         }
-        return [new HistoricalReplayCandidate(contract.TradingSymbol, asOf,
+        return [new HistoricalReplayCandidate(contract.TradingSymbol, frame.Market.AvailableAtUtc,
             strategyId, signal.Confidence,
             checked(contract.LotSize * lots))
         {

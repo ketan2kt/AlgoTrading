@@ -210,7 +210,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                     Source = quote.Source, BidPrice = quote.BidPrice, OfferPrice = quote.OfferPrice,
                     BidQuantity = quote.BidQuantity, OfferQuantity = quote.OfferQuantity,
                     OpenInterest = quote.OpenInterest, Volume = quote.Volume is { } volume ? checked((long)volume) : null,
-                    SourceAtUtc = quote.ObservedAtUtc
+                    SourceAtUtc = quote.ObservedAtUtc, SourceReceivedAtUtc = input.ReceivedAtUtc ?? reference.ObservedAtUtc
                 };
                 quotes[(input.TradingSymbol, reference.ObservedAtUtc)] = projected;
             }
@@ -223,7 +223,26 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             foreach (var reference in cycle.Observation.Inputs.Where(x => QuoteSeries.Contains(x.Series, StringComparer.Ordinal)))
             {
                 var input = JsonSerializer.Deserialize<QuoteInput>(cycle.Inputs[reference.Series].Single().Json, Options);
-                if (input is not null && quotes.TryGetValue((input.TradingSymbol, reference.ObservedAtUtc), out var quote)) yield return quote;
+                if (input is not null && quotes.TryGetValue((input.TradingSymbol, reference.ObservedAtUtc), out var quote))
+                {
+                    DateTimeOffset? checkedAt = cycle.Observation.Phase == "PositionDecision" && indexSymbol != "NIFTY"
+                        ? cycle.Observation.EngineAtUtc : null;
+                    foreach (var clock in cycle.Inputs.Where(x => x.Key.StartsWith("execution-clock-", StringComparison.Ordinal)))
+                    {
+                        var sampled = JsonSerializer.Deserialize<ReplayExecutionClock>(clock.Value.Single().Json, Options)!;
+                        if (sampled.Symbol == input.TradingSymbol || sampled.Symbol is null &&
+                            (sampled.Kind == "Entry") == (reference.Series == "entry-option-quote"))
+                            checkedAt = sampled.AtUtc;
+                    }
+                    if (checkedAt is { } check)
+                    {
+                        if (check < reference.ObservedAtUtc || check > cycle.Observation.ObservedAtUtc)
+                            throw new InvalidDataException("Quote check clock is outside its observed phase.");
+                        quote = quote with { SourceReceivedAtUtc = quote.SourceReceivedAtUtc ?? quote.AvailableAtUtc,
+                            FreshnessCheckedAtUtc = check, FreshnessScopeAtUtc = cycle.Observation.ObservedAtUtc };
+                    }
+                    yield return quote;
+                }
             }
             if (cycle.Inputs.ContainsKey("underlying-observation"))
             {
@@ -249,7 +268,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
 
     private sealed record NativeCandle(string? Symbol, string Source, DateTimeOffset OpenTimeUtc, int IntervalSeconds,
         decimal Open, decimal High, decimal Low, decimal Close, long Volume, decimal? OpenInterest, bool IsValid);
-    private sealed record QuoteInput(string TradingSymbol, GrowwQuote Quote);
+    private sealed record QuoteInput(string TradingSymbol, GrowwQuote Quote, DateTimeOffset? ReceivedAtUtc);
     private sealed record UnderlyingInput(bool Fresh, decimal? Price, DateTimeOffset? ReceivedAtUtc,
         DateTimeOffset? SourceAtUtc, DateTimeOffset? EngineAtUtc, DateTimeOffset? SourceTimestampUtc);
     private sealed record ClockInput(DateTimeOffset? ObservedAtUtc, DateTimeOffset? ObservedAt,
