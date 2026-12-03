@@ -176,7 +176,8 @@ public sealed partial class HistoricalGapReplayWorker(HistoricalGapReplayJobs jo
                         "Verified pre-open policy is missing, conflicting, or lot settings changed. Current settings were not substituted.");
                     request = new(job.Date, job.Date, receipt.Settings, receipt.Settings, SessionPolicyReceipt.ComparisonExecution)
                     {
-                        BaselineBuildId = receipt.BuildId, ProposalBuildId = receipt.BuildId, PaperSessionPolicyFingerprint = receipt.Fingerprint
+                        BaselineBuildId = receipt.BuildId, ProposalBuildId = receipt.BuildId, PaperSessionPolicyFingerprint = receipt.Fingerprint,
+                        ObservedOriginalPolicyInputs = preflight.ObservedOriginalPolicyInputs
                     };
                 }
             }

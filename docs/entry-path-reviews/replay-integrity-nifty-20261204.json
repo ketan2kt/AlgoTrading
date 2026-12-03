@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-03T21:35:19.1800127+05:30",
+  "market": "nifty",
+  "from": "2026-12-03",
+  "to": "2026-12-03",
+  "removeStrategies": [
+    "__no_removed_route__"
+  ],
+  "historicalRegularEntries": 4,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 4,
+  "sessions": [
+    {
+      "Date": "2026-12-03",
+      "RegularEntries": 4
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 4,
+      "removed": false
+    }
+  ],
+  "limitation": "Reused the Dec3 read-only diagnostics route receipt; no new production read. This Dec4 audit changes replay phase/source clocks, native input isolation, archive recovery and original-policy verification only. Production entry/exit rules, risk, sizing and live switches are unchanged; raw Bank trail inputs are telemetry only. Counts are recorded route usage, not full-session financial parity or strategy benefit."
+}

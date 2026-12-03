@@ -91,6 +91,41 @@ public sealed class ReplayCycleCaptureContractTests
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
+    [Fact]
+    public async Task NativeIntervalsHaveIndependentCheckpointsAndStateLimits()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "replay-interval-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var spool = new AnalysisEvidenceSpool(directory);
+            var clock = new Clock();
+            using var recorder = new TradingEngineEvidenceRecorder(new NoDatabase(), clock,
+                NullLogger<TradingEngineEvidenceRecorder>.Instance, spool);
+            var instrument = new Instrument(Guid.NewGuid(), "NSE", "NIFTY", InstrumentSegment.Cash,
+                InstrumentType.Index, clock.GetUtcNow());
+            Candle Make(int interval) => new(Guid.NewGuid(), instrument.Id, clock.GetUtcNow().AddMinutes(-5),
+                interval, 100, 102, 99, 101, 1000, "Upstox");
+            await recorder.RecordNativeCheckpointAsync(instrument, [Make(60), Make(300)], CancellationToken.None);
+            Assert.False(recorder.RequiresNativeCheckpoint(instrument, "Upstox", 60));
+            Assert.False(recorder.RequiresNativeCheckpoint(instrument, "Upstox", 300));
+            var frames = new List<ReplayInputFrame>();
+            await spool.FlushAsync((row, _) =>
+            {
+                frames.Add(JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson)!);
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+            Assert.Equal(2, frames.Count);
+            Assert.Equal(2, frames.Select(x => x.Series).Distinct(StringComparer.Ordinal).Count());
+            Assert.All(frames, frame =>
+            {
+                var tape = new ReplayInputTape();
+                tape.Apply(frame);
+                Assert.Single(tape.Snapshot);
+            });
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
     private sealed class NoDatabase : IServiceScopeFactory
     {
         public IServiceScope CreateScope() => throw new InvalidOperationException("Capture must not access the database synchronously.");

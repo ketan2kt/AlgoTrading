@@ -73,6 +73,21 @@ release does not substitute new code for an older receipt. This is system-owned,
 not a Codex schedule. Full new-session ledger parity remains an operational check,
 not something established by fixture tests or a deployment dispatch.
 
+The phase-clock adapter keeps separate per-contract management, completed-candle
+and entry observations, even at the same timestamp. It preserves the queried
+bar revisions, explicit empty/unavailable reads, source receipt/freshness clocks,
+and raw Bank trail book/structure/spot observations across process instances.
+Native journals isolate provider AND candle interval. Frozen journals are lazy,
+content-addressed `.inputs.gz` paths with checksum, size and tail/count checks;
+month comparisons do not embed all raw journals in saved report metadata.
+
+Verify against paper may use complete sealed journals plus the valid same-build
+pre-open receipt when the separate recorder manifest contains interruptions.
+This is ORIGINAL-policy verification only: both code/settings must match the
+receipt and the dated contract universe must exist. It does not grant general
+candidate coverage for changed strategies or bypass per-trade/action/cost/P&L
+reconciliation. Management-only evidence cannot certify a full regular session.
+
 ### Recorded-source inputs for offline entry comparisons
 
 `tools/ReplayInputExport` is an operator-only, bounded database export, not a

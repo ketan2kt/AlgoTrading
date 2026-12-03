@@ -6,7 +6,8 @@ using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.Execution;
 
-internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHistoricalFeedManifestReader manifests)
+internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHistoricalFeedManifestReader manifests,
+    IReplayObservedInputStore? observedInputs = null)
     : IRecordedPaperSessionReader
 {
     private static DateTimeOffset Time(DateOnly tradingDate,int hour,int minute) =>
@@ -25,6 +26,14 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
         var start = Time(tradingDate, 9, 15).ToUniversalTime();
         var end = Time(tradingDate, 15, 30).ToUniversalTime();
         var manifest = await manifests.ReadEvidenceAsync(tradingDate, start, end, token);
+        var receipt = await VerifyReceiptAsync(tradingDate, end, manifest?.PolicyReceipt, token);
+        if (receipt is not null && observedInputs is not null)
+        {
+            var audit = await observedInputs.AuditAsync(tradingDate, "all", token);
+            if (audit.Markets.Count == 3 && audit.Markets.Select(x => x.Market).Distinct(StringComparer.Ordinal).Count() == 3 &&
+                audit.Markets.All(x => x.Market is "nifty" or "sensex" or "bank-nifty" && x.InputIntegrity.CompleteInputJournal))
+                return new(receipt) { ObservedOriginalPolicyInputs = true };
+        }
         if (manifest is not null && HistoricalFeedCaptureEvidence.CoversWindow(manifest, tradingDate, start, end))
             return new(await VerifyReceiptAsync(tradingDate, end, manifest.PolicyReceipt, token));
 

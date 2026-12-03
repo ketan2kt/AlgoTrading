@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using TradingSystem.Application.Execution;
 using TradingSystem.Infrastructure.Persistence;
 using TradingSystem.Infrastructure.MarketData;
+using TradingSystem.Infrastructure.Execution;
 
 namespace TradingSystem.Infrastructure.Diagnostics;
 
@@ -72,7 +73,10 @@ internal sealed class EfReplayObservedInputStore(TradingDbContext db, TimeProvid
                 }
             }
         }
-        return frames;
+        if (frames.Count == 0) return frames;
+        var frozenRoot = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? AppContext.BaseDirectory,
+            "data", "historical-replay", "runs", "observed-paths");
+        return await FileHistoricalObservedInputPath.FreezeAsync(frozenRoot, frames, token);
     }
 
     public async Task<ReplayObservedSessionAudit> AuditAsync(DateOnly tradingDate, string market, CancellationToken token)

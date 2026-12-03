@@ -11,7 +11,10 @@ public sealed record FidelityTrade(string Symbol,IReadOnlyList<FidelityAction> A
     public decimal? NetPnl { get; init; }
 }
 public sealed record RecordedPaperSession(IReadOnlyList<FidelityTrade> Trades,IReadOnlyList<string> Gaps);
-public sealed record PaperReplayPreflight(SessionPolicyReceipt? Receipt, string? CaptureExclusion = null, int? PaperTrades = null);
+public sealed record PaperReplayPreflight(SessionPolicyReceipt? Receipt, string? CaptureExclusion = null, int? PaperTrades = null)
+{
+    public bool ObservedOriginalPolicyInputs { get; init; }
+}
 public interface IRecordedPaperSessionReader
 {
     Task<SessionPolicyReceipt?> ReceiptAsync(DateOnly tradingDate,CancellationToken token);

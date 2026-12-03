@@ -108,9 +108,12 @@ public sealed class HistoricalNormalReplayRunStoreContractTests : IDisposable
     {
         var date = new DateOnly(2026, 11, 3);
         var at = new DateTimeOffset(2026, 11, 3, 3, 45, 0, TimeSpan.Zero);
+        var observed = new ReplayInputTape().Prepare("nifty", "regular", "configuration", "System", at,
+            [new("configuration", "{\"lots\":1}")]);
         var session = new HistoricalReplaySessionData(date, "NIFTY",
             [new(at, 60, 100, 102, 99, 101) { Symbol = "NIFTY" }],
-            [new("CALL", at, 100) { BidPrice = 99, OfferPrice = 101 }], at, at.AddHours(6));
+            [new("CALL", at, 100) { BidPrice = 99, OfferPrice = 101 }], at, at.AddHours(6))
+            { ObservedInputFrames = [observed] };
         var slice = new HistoricalReplayArchiveSlice(session, 100, "NIFTY-FUT", [], [])
             { UnderlyingInstrumentId = Guid.NewGuid() };
         var request = new HistoricalNormalReplayComparisonRequest(date, date, Configuration(), Configuration(),
@@ -128,6 +131,8 @@ public sealed class HistoricalNormalReplayRunStoreContractTests : IDisposable
         Assert.Equal(date, Assert.Single(restored.Report.Comparison.Cohort.IncludedDates));
         Assert.Empty(restored.Report.Comparison.Cohort.IncludedSessions);
         Assert.Equal(99, Assert.Single(Assert.Single(restored.Inputs).Session.Quotes).BidPrice);
+        Assert.IsAssignableFrom<IHistoricalObservedInputPath>(restored.Inputs[0].Session.ObservedInputFrames);
+        Assert.Equal(observed.Hash, Assert.Single(restored.Inputs[0].Session.ObservedInputFrames).Hash);
         var summary = Assert.Single(await restarted.ListAsync(CancellationToken.None));
         Assert.Equal(id, summary.Id);
         Assert.Equal(1, summary.IncludedDays);
@@ -166,6 +171,35 @@ public sealed class HistoricalNormalReplayRunStoreContractTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(directory, id + ".json.gz"), "corrupt");
         await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(id, CancellationToken.None));
         await Assert.ThrowsAsync<ArgumentException>(() => store.LoadAsync("../outside", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ArchivedPolicyPreservesPhaseSpecificBarsInTheCompactBridge()
+    {
+        using var builds = new FileHistoricalPolicyBuildStore(TimeProvider.System, Path.Combine(directory, "phase-policies"));
+        var build = await builds.CaptureCurrentAsync(CancellationToken.None);
+        using var module = await builds.LoadAsync(build.Id, CancellationToken.None);
+        var start = new DateTimeOffset(2026, 11, 4, 4, 0, 0, TimeSpan.Zero);
+        var now = start.AddMinutes(21);
+        const string symbol = "BANKNIFTY55000CE";
+        var contract = new NiftyOptionContractCandidate(Guid.NewGuid(), symbol, InstrumentType.CallOption,
+            new(2026, 11, 24), 55000, 30, .05m);
+        var config = Configuration() with { MarketExits = new(new(15, 15), true, true, false, .55m, 3, true, .8m, 30, 30, 60) };
+        var slice = new HistoricalReplayArchiveSlice(new(new(2026, 11, 4), "BANKNIFTY", [], [], start, start.AddHours(6)),
+            55000, null, [contract], []) { UnderlyingInstrumentId = Guid.NewGuid() };
+        var bars = Enumerable.Range(0, 21).Select(i => new HistoricalReplayBar(start.AddMinutes(i), 60,
+            55000 + i * 5, 55006 + i * 5, 54999 + i * 5, 55005 + i * 5) { Symbol = "BANKNIFTY" }).ToArray();
+        var position = new HistoricalReplayOpenPosition(symbol, BankNiftyFailedSetupCooldownPolicy.Strategy, start.AddMinutes(18),
+            100, 115, 150, 105, 110) { OriginalQuantity = 150, InitialStopPrice = 90, InitialTargetPrice = 110,
+                LotSize = 30, UnderlyingDirection = Direction.Buy };
+        HistoricalObservedEvaluationClock[] clocks = [new("BANKNIFTY", "positions", now, Guid.NewGuid())
+        { ExactInputBars = new Dictionary<string, IReadOnlyList<HistoricalReplayBar>> { ["continuation-candles"] = bars } }];
+        var frame = new HistoricalReplayPortfolioFrame(new(now, [], new Dictionary<string, HistoricalReplayQuote>
+        { [symbol] = new(symbol, now, 115), ["BANKNIFTY"] = new("BANKNIFTY", now, 55105) })
+        { ObservedEvaluation = new(clocks) }, position, []) { OpenPositions = [position] };
+        var direct = new HistoricalNormalPolicyFactory(config).Create(slice);
+        Assert.True(direct.ShouldExtendTarget(frame, position));
+        Assert.True(module.Create(config, slice).ShouldExtendTarget(frame, position));
     }
 
     private sealed class MissingArchive : IHistoricalReplayArchiveReader

@@ -174,6 +174,43 @@ public sealed class HistoricalMarketOptionPositionPolicyTests
     { OriginalQuantity = 150, InitialStopPrice = 90m, InitialTargetPrice = 110m,
         LotSize = 30, UnderlyingDirection = Direction.Buy };
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObservedTrailUsesTheCapturedRestBookDespiteJournalWriteDelay(bool restart)
+    {
+        var policy = Policy(); var position = Position();
+        var firstProcess = Guid.NewGuid(); var nextProcess = Guid.NewGuid();
+        HistoricalReplayPortfolioFrame Frame(int second, decimal bid)
+        {
+            var observed = position.EntryAtUtc.AddSeconds(second);
+            var committed = observed.AddMilliseconds(150);
+            var input = new ReplayBankTrailInputs(Symbol, observed, new(bid, bid + .05m, 150, observed, observed),
+                false, [], false, null, null, []);
+            HistoricalObservedEvaluationClock[] clocks = [new("BANKNIFTY", "positions", observed, Guid.NewGuid())
+                { BankTrailInputs = input, ProcessInstanceId = restart && second >= 16 ? nextProcess : firstProcess }];
+            var market = new HistoricalReplayFrame(committed, [], new Dictionary<string, HistoricalReplayQuote>
+            {
+                [Symbol] = new(Symbol, observed, bid) { Source = "Groww", BidPrice = bid, OfferPrice = bid + .05m,
+                    BidQuantity = 150, OfferQuantity = 150 },
+                ["BANKNIFTY"] = new("BANKNIFTY", observed, 55000) { SourceAtUtc = observed }
+            }) { ObservedEvaluation = new(clocks) };
+            return new(market, position, []) { OpenPositions = [position] };
+        }
+        Assert.Empty(policy.EvaluateExits(Frame(14, 108)));
+        Assert.Empty(policy.EvaluateExits(Frame(16, 109)));
+        if (!restart)
+            Assert.Equal(BankNiftyConfirmedTrail.ExitReason, Assert.Single(policy.EvaluateExits(Frame(18, 104))).Reason);
+        else
+        {
+            // One quote before the restart cannot confirm a new floor after it.
+            Assert.Empty(policy.EvaluateExits(Frame(18, 104)));
+            Assert.Empty(policy.EvaluateExits(Frame(20, 109)));
+            Assert.Empty(policy.EvaluateExits(Frame(22, 109)));
+            Assert.Equal(BankNiftyConfirmedTrail.ExitReason, Assert.Single(policy.EvaluateExits(Frame(24, 104))).Reason);
+        }
+    }
+
     private static HistoricalMarketOptionPositionPolicy Policy(bool partial = false) =>
         new(new Entry(), "bank-nifty", "BANKNIFTY", new(new TimeOnly(15, 15),
             partial, true, false, .55m, 3, true, .8m, 90, 5, 60), [Contract]);

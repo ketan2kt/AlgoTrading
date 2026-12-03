@@ -95,6 +95,38 @@ public sealed class HistoricalObservedClockReplayTests
     }
 
     [Fact]
+    public void QueryingAnOldObservationDoesNotRenewItsSourceAge()
+    {
+        var quote = new HistoricalReplayQuote("NIFTY", At.AddSeconds(40), 100)
+        { Source = "Groww", SourceReceivedAtUtc = At, SourceAtUtc = At };
+        Assert.False(quote.IsFreshAsOf(At.AddSeconds(40), TimeSpan.FromSeconds(30)));
+        var scoped = quote with { FreshnessCheckedAtUtc = At.AddSeconds(29), FreshnessScopeAtUtc = At.AddSeconds(40) };
+        Assert.True(scoped.IsFreshAsOf(At.AddSeconds(40), TimeSpan.FromSeconds(30)));
+        Assert.False(scoped.IsFreshAsOf(At.AddSeconds(41), TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
+    public void SameTimestampDecisionsForOneMarketStaySequential()
+    {
+        var policy = new Observer();
+        HistoricalObservedEvaluation[] ticks = [new(At.AddSeconds(70), At.AddSeconds(69), "NIFTY", "regular", [Bar("NIFTY", 100)]),
+            new(At.AddSeconds(70), At.AddSeconds(69), "NIFTY", "regular", [Bar("NIFTY", 102)])];
+        HistoricalPortfolioReplay.Run([], [], policy, Paper, At, At.AddMinutes(5), observedEvaluations: ticks);
+        Assert.Equal([100m, 102m], policy.Closes);
+    }
+
+    [Fact]
+    public void MissingPrimaryReadIsNotHiddenByHealthyBackupIndexTraffic()
+    {
+        var policy = new Observer();
+        HistoricalObservedEvaluation[] ticks = [new(At.AddSeconds(70), At.AddSeconds(69), "NIFTY", "regular", [Bar("NIFTY", 100)])
+            { UnavailableQuoteSymbols = ["NIFTY"] }];
+        HistoricalReplayQuote[] quotes = [new("NIFTY", At.AddSeconds(69), 100) { Source = "Upstox" }];
+        HistoricalPortfolioReplay.Run([], quotes, policy, Paper, At, At.AddMinutes(5), observedEvaluations: ticks, observedPaperExecution: true);
+        Assert.False(Assert.Single(policy.IndexQuotePresent));
+    }
+
+    [Fact]
     public void CapturedRestInputWinsOverANewerTickThatThePaperCycleNeverRead()
     {
         const string symbol = "BANKNIFTY100CE";
@@ -154,12 +186,14 @@ public sealed class HistoricalObservedClockReplayTests
         public List<DateTimeOffset> Clocks { get; } = [];
         public List<int> BarCounts { get; } = [];
         public List<HistoricalObservedEvaluationContext> Contexts { get; } = [];
+        public List<bool> IndexQuotePresent { get; } = [];
         public IReadOnlyList<HistoricalReplayCandidate> Evaluate(HistoricalReplayPortfolioFrame frame)
         {
             Closes.Add(frame.Market.CompletedBars[0].Close);
             Clocks.Add(frame.Market.AvailableAtUtc);
             BarCounts.Add(frame.Market.CompletedBars.Count);
             Contexts.Add(frame.Market.ObservedEvaluation!);
+            IndexQuotePresent.Add(frame.Market.LatestQuotes.ContainsKey("NIFTY"));
             return [];
         }
     }

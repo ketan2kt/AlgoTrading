@@ -7,7 +7,10 @@ public sealed record ReplayInputReference(string Series, Guid Epoch, long Sequen
 public sealed record ReplayDecisionObservation(Guid CycleId, string Market, string Engine,
     string CycleKind, DateTimeOffset CycleStartedAtUtc, DateTimeOffset ObservedAtUtc,
     DateTimeOffset EngineAtUtc, string Phase, string Status, string EvidenceJson,
-    IReadOnlyList<ReplayInputReference> Inputs, IReadOnlyList<string> CaptureFailures);
+    IReadOnlyList<ReplayInputReference> Inputs, IReadOnlyList<string> CaptureFailures)
+{
+    public Guid ProcessInstanceId { get; init; }
+}
 
 public static class ReplayDecisionInputValidation
 {

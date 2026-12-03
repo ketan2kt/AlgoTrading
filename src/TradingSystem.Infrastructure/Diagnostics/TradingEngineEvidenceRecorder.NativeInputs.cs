@@ -34,10 +34,10 @@ internal sealed partial class TradingEngineEvidenceRecorder
             symbol.StartsWith("NIFTY", StringComparison.OrdinalIgnoreCase) ? "nifty" :
             symbol.StartsWith("SENSEX", StringComparison.OrdinalIgnoreCase) ? "sensex" : null;
         if (market is null) return;
-        foreach (var source in candles.GroupBy(x => x.Source, StringComparer.Ordinal))
+        foreach (var source in candles.GroupBy(x => (x.Source, x.IntervalSeconds)))
         {
-            var saved = await RecordReplayInputAsync(market, "market-data", "native/" + instrument.Id.ToString("N") + "/" + source.Key,
-                source.Key, source.Select(c => new ReplayInputValue(
+            var saved = await RecordReplayInputAsync(market, "market-data", "native/" + instrument.Id.ToString("N") + "/" + source.Key.Source + "/" + source.Key.IntervalSeconds.ToString(CultureInfo.InvariantCulture),
+                source.Key.Source, source.Select(c => new ReplayInputValue(
                     string.Create(CultureInfo.InvariantCulture, $"{c.OpenTimeUtc.UtcTicks}/{c.IntervalSeconds}"),
                     JsonSerializer.Serialize(new { instrument.Id, symbol, instrument.Type, instrument.ExpiryDate,
                         c.Source, c.OpenTimeUtc, c.IntervalSeconds, c.Open, c.High, c.Low, c.Close,
@@ -46,8 +46,7 @@ internal sealed partial class TradingEngineEvidenceRecorder
             {
                 var day = DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5)).DateTime);
                 foreach (var stale in nativeCheckpoints.Keys.Where(x => x.Date != day)) nativeCheckpoints.TryRemove(stale, out _);
-                foreach (var interval in source.Select(x => x.IntervalSeconds).Distinct())
-                    nativeCheckpoints[(day, instrument.Id, source.Key, interval)] = 1;
+                nativeCheckpoints[(day, instrument.Id, source.Key.Source, source.Key.IntervalSeconds)] = 1;
             }
         }
     }

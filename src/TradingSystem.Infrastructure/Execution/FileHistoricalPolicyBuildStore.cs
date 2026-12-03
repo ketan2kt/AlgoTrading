@@ -194,7 +194,7 @@ internal sealed class FileHistoricalPolicyBuildStore(TimeProvider clock, string?
     {
         private readonly MethodInfo query = type.GetMethod("Query") ?? throw new InvalidDataException("Policy query is missing.");
         private readonly MethodInfo? compactQuery = type.GetMethod("QueryWithBars");
-        private readonly JsonSerializerOptions frameOptions = new() { Converters = { new CompletedBarFrameConverter(type.GetMethod("QueryWithBars") is not null) } };
+        private readonly JsonSerializerOptions frameOptions = new() { Converters = { new CompletedBarFrameConverter() } };
         private HistoricalReplayPortfolioFrame? lastFrame;
         private string lastFrameJson = string.Empty;
         private HistoricalReplayBar[]? lastBars;
@@ -227,7 +227,8 @@ internal sealed class FileHistoricalPolicyBuildStore(TimeProvider clock, string?
             if (!ReferenceEquals(lastFrame, frame))
             {
                 lastFrame = frame;
-                lastFrameJson = JsonSerializer.Serialize(frame, frameOptions);
+                var encodedFrame = compactQuery is null ? frame : frame with { Market = frame.Market with { CompletedBars = [] } };
+                lastFrameJson = JsonSerializer.Serialize(encodedFrame, frameOptions);
             }
             try
             {
@@ -247,33 +248,23 @@ internal sealed class FileHistoricalPolicyBuildStore(TimeProvider clock, string?
     // The portfolio runner publishes a new completed-bar array only when a bar
     // closes. Between closes, preserve the exact archived JSON protocol without
     // serializing the entire current and prior sessions on every option tick.
-    private sealed class CompletedBarFrameConverter(bool separateBars) : JsonConverter<IReadOnlyList<HistoricalReplayBar>>
+    private sealed class CompletedBarFrameConverter : JsonConverter<IReadOnlyList<HistoricalReplayBar>>
     {
-        private HistoricalReplayBar[]? prior;
-        private byte[]? encoded;
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<HistoricalReplayBar[], EncodedBars> encodedArrays = new();
+        private sealed record EncodedBars(byte[] Bytes);
 
         public override IReadOnlyList<HistoricalReplayBar> Read(ref Utf8JsonReader reader, Type typeToConvert,
             JsonSerializerOptions options) => throw new NotSupportedException();
 
         public override void Write(Utf8JsonWriter writer, IReadOnlyList<HistoricalReplayBar> value, JsonSerializerOptions options)
         {
-            if (separateBars)
-            {
-                writer.WriteStartArray();
-                writer.WriteEndArray();
-                return;
-            }
             if (value is not HistoricalReplayBar[] bars)
             {
                 JsonSerializer.Serialize(writer, value);
                 return;
             }
-            if (!ReferenceEquals(prior, bars))
-            {
-                encoded = JsonSerializer.SerializeToUtf8Bytes(bars);
-                prior = bars;
-            }
-            writer.WriteRawValue(encoded!, skipInputValidation: true);
+            writer.WriteRawValue(encodedArrays.GetValue(bars, static x => new(JsonSerializer.SerializeToUtf8Bytes(x))).Bytes,
+                skipInputValidation: true);
         }
     }
 }

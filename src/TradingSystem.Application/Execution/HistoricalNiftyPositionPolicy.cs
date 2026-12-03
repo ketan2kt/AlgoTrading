@@ -185,14 +185,14 @@ public sealed class HistoricalNiftyPositionPolicy(
         {
             // Production selects the latest 30 completed candles, then
             // orders that slice oldest to newest for the failed-setup rule.
-            var bars = SessionBars(frame).TakeLast(30).ToArray();
+            var bars = SessionBars(frame, "failed-setup-candles").TakeLast(30).ToArray();
             var favourable = Favourable(position, mark);
             failedSetup = FailedSetupExitPolicy.EvaluateForMarket("nifty", position.Strategy, direction,
                 position.EntryPrice, mark,
                 Math.Abs(position.EntryPrice - position.InitialStopPrice),
                 favourable, position.EntryAtUtc,
                 frame.Market.AvailableAtUtc, underlyingPrice,
-                frame.Market.LatestQuotes[spotSymbol].AvailableAtUtc, bars,
+                frame.Market.LatestQuotes[spotSymbol].SourceReceivedAtUtc ?? frame.Market.LatestQuotes[spotSymbol].AvailableAtUtc, bars,
                 settings.CandleIntervalSeconds, settings.MaximumUnderlyingQuoteAgeSeconds).ShouldExit;
         }
         var reason = NiftyOpenPositionDecisionPolicy.ResolveExit(
@@ -253,7 +253,10 @@ public sealed class HistoricalNiftyPositionPolicy(
             settings.RequiredReversalEvidenceCount);
     }
 
-    private StrategyPriceBar[] SessionBars(HistoricalReplayPortfolioFrame frame) => barProjection.Get(frame.Market, true);
+    private StrategyPriceBar[] SessionBars(HistoricalReplayPortfolioFrame frame, string series = "invalidation-candles") =>
+        frame.Market.ObservedEvaluation?.BarsFor("NIFTY", series) is { } exact
+            ? exact.Select(x => new StrategyPriceBar(x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray()
+            : barProjection.Get(frame.Market, true);
 
     private static ProfessionalExitPlan ExitPlan(HistoricalReplayOpenPosition position) =>
         NiftySignalRecoveryPolicy.ExitPlan(position.SignalRegime);

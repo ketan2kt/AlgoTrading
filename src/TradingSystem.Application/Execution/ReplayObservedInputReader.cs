@@ -28,6 +28,9 @@ public static class ReplayObservedInputReader
         // Archive batch retries may repeat byte-identical frames. Their content
         // content hash is the idempotency key; conflicting sequences still fail.
         var unique = frames.DistinctBy(x => x.Hash, StringComparer.Ordinal).ToArray();
+        foreach (var configuration in unique.Where(x => x.Series == "configuration").GroupBy(x => (x.Market, x.Engine)))
+            if (configuration.Select(x => x.StateHash).Distinct(StringComparer.Ordinal).Skip(1).Any())
+                issues.Add(configuration.Key.Market + ": configuration changed inside the session; a single frozen policy is not certified.");
         foreach (var invalid in frames.Where(x => !ReplayInputTape.HasValidIntegrity(x)))
         { rejected.Add(Key(invalid)); issues.Add(invalid.Market + ": input frame checksum failed."); }
         foreach (var group in unique.GroupBy(Key))
@@ -101,6 +104,11 @@ public static class ReplayObservedInputReader
         if (!sealedTails) issues.Add("Input journal is not sealed through its recorded tails; individual usable observations remain available.");
         if (sealedTails)
         {
+            foreach (var recorded in tails.GroupBy(x => (x.Market,
+                         Date: DateOnly.FromDateTime(x.ObservedAtUtc.ToOffset(TimeSpan.FromHours(5.5)).DateTime))))
+                if (!observations.Any(x => x.Engine == "regular" && x.Market == recorded.Key.Market &&
+                    DateOnly.FromDateTime(x.ObservedAtUtc.ToOffset(TimeSpan.FromHours(5.5)).DateTime) == recorded.Key.Date))
+                    issues.Add(recorded.Key.Market + ": regular decision clock is absent; management-only evidence is not a full day.");
             foreach (var market in observations.Where(x => x.Engine == "regular")
                          .GroupBy(x => (x.Market, Date: DateOnly.FromDateTime(x.ObservedAtUtc.ToOffset(TimeSpan.FromHours(5.5)).DateTime))))
             {

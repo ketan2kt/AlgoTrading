@@ -113,7 +113,7 @@ public sealed class HistoricalNormalReplayController(SessionPolicySettings setti
                 market is not (null or "nifty" or "sensex" or "bank-nifty")))
             return BadRequest("Gap-aware strategy comparison requires one archive date and a supported market.");
         if (!gapAware && market is not null) return BadRequest("Strict comparisons use all three markets.");
-        if (request.PaperSessionPolicyFingerprint is not null)
+        if (request.PaperSessionPolicyFingerprint is not null || request.ObservedOriginalPolicyInputs)
             return BadRequest("Use Verify against paper to select the recorded policy.");
         try
         {

@@ -98,6 +98,24 @@ public sealed class ReplayObservedInputReaderTests
     }
 
     [Fact]
+    public void SealedManagementOnlyStreamCannotCertifyTheRegularSession()
+    {
+        var observation = new ReplayDecisionObservation(Guid.NewGuid(), "nifty", "positions", "management",
+            At, At, At, "CycleCompleted", "Observed", "{}", [], []);
+        var decision = new ReplayInputTape().Prepare("nifty", "positions", "decision-events", "System", At,
+            [new("observation", JsonSerializer.Serialize(observation))]);
+        var close = At.AddHours(7);
+        var seal = new ReplayInputSessionSeal(new(2026, 12, 3), "nifty", "positions", close,
+            [new(decision.Series, decision.Epoch, decision.Sequence, decision.Hash, decision.Source, decision.ObservedAtUtc)]);
+        var frame = new ReplayInputTape().Prepare("nifty", "positions", "session-seal", "System", close,
+            [new("seal", JsonSerializer.Serialize(seal))]);
+        var result = ReplayObservedInputReader.Read([decision, frame], _ => { });
+        Assert.True(result.SealedInputTails);
+        Assert.False(result.CompleteInputJournal);
+        Assert.Contains(result.Issues, x => x.Contains("regular decision clock is absent", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void TruncatedTailDoesNotDiscardAnEarlierUsableDecision()
     {
         var tape = new ReplayInputTape();

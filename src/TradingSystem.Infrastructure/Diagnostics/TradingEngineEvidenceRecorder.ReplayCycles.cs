@@ -6,6 +6,7 @@ namespace TradingSystem.Infrastructure.Diagnostics;
 internal sealed partial class TradingEngineEvidenceRecorder
 {
     private readonly AsyncLocal<ReplayCycle?> replayCycle = new();
+    private readonly Guid replayProcessInstanceId = Guid.NewGuid();
 
     public IDisposable BeginReplayCycle(string market, string engine, string kind,
         DateTimeOffset startedAtUtc)
@@ -50,7 +51,7 @@ internal sealed partial class TradingEngineEvidenceRecorder
         var observation = new ReplayDecisionObservation(cycle.Id, market, engine, cycle.Kind,
             cycle.StartedAtUtc, clock.GetUtcNow(), engineAtUtc, phase, status,
             JsonSerializer.Serialize(safeEvidence), cycle.Inputs.Values.OrderBy(x => x.Series, StringComparer.Ordinal).ToArray(),
-            cycle.Failures.ToArray());
+            cycle.Failures.ToArray()) { ProcessInstanceId = replayProcessInstanceId };
         await RecordReplayInputAsync(market, engine, "decision-events", "System",
             [new ReplayInputValue("observation", JsonSerializer.Serialize(observation))], token,
             linkToCycle: false);

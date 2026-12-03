@@ -8,6 +8,7 @@ public sealed record HistoricalNormalReplayComparisonRequest(DateOnly From, Date
     public string? ProposalBuildId { get; init; }
     public string? FrozenInputRunId { get; init; }
     public string? PaperSessionPolicyFingerprint { get; init; }
+    public bool ObservedOriginalPolicyInputs { get; init; }
 }
 
 public sealed record HistoricalNormalReplayComparisonReport(
@@ -34,6 +35,8 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
         Func<string, CancellationToken, Task>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (request.ObservedOriginalPolicyInputs && (request.PaperSessionPolicyFingerprint is null || request.From != request.To))
+            throw new ArgumentException("Observed original-policy verification requires a single recorded-policy session.", nameof(request));
         if (request.From == default || request.To < request.From ||
             request.To.DayNumber - request.From.DayNumber > 30)
             throw new ArgumentException("Choose an ordered completed range of up to 31 days.", nameof(request));
@@ -100,13 +103,26 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
             execution = execution with { ObservedPaperExecution = true, RequireDisplayedFillSize = false,
                 EntrySlippagePercent = 0m, ExitSlippagePercent = 0m };
         if (progress is not null) await progress("Simulating baseline and proposal", cancellationToken);
-        var result = HistoricalSharedPortfolioComparison.RunEligible(
-            slices.Values.Select(value => value.Session).ToArray(), ["NIFTY", "SENSEX", "BANKNIFTY"],
-            (date, market) => Guard(baselineModule?.Create(request.Baseline, slices[(date, market)])
-                ?? baseline.Create(slices[(date, market)]), date, market),
-            (date, market) => Guard(proposalModule?.Create(request.Proposal, slices[(date, market)])
-                ?? proposal.Create(slices[(date, market)]), date, market),
-            execution, execution, dates, cancellationToken);
+        IHistoricalReplayPortfolioPolicy Original(DateOnly date, string market) => Guard(baselineModule?.Create(request.Baseline, slices[(date, market)])
+            ?? baseline.Create(slices[(date, market)]), date, market);
+        IHistoricalReplayPortfolioPolicy Changed(DateOnly date, string market) => Guard(proposalModule?.Create(request.Proposal, slices[(date, market)])
+            ?? proposal.Create(slices[(date, market)]), date, market);
+        if (request.ObservedOriginalPolicyInputs)
+        {
+            var receipt = recorded is null ? null : await recorded.ReceiptAsync(request.From, cancellationToken);
+            if (receipt is null || receipt.Fingerprint != request.PaperSessionPolicyFingerprint ||
+                baselineModule?.BuildId != receipt.BuildId || proposalModule?.BuildId != receipt.BuildId || slices.Count != 3 ||
+                slices.Values.Any(x => x.SessionPolicyFingerprint != receipt.Fingerprint || x.RecordedContractUniverse is null ||
+                    string.IsNullOrWhiteSpace(x.InstrumentMasterSnapshotFingerprint)) ||
+                SessionPolicyReceipt.Create(receipt.Date, receipt.ObservedAt, receipt.BuildId, request.Baseline).Fingerprint != receipt.Fingerprint ||
+                SessionPolicyReceipt.Create(receipt.Date, receipt.ObservedAt, receipt.BuildId, request.Proposal).Fingerprint != receipt.Fingerprint)
+                throw new InvalidDataException("Observed verification cannot substitute different code, settings or policy receipts.");
+        }
+        var sessions = slices.Values.Select(value => value.Session).ToArray();
+        var result = request.ObservedOriginalPolicyInputs
+            ? HistoricalSharedPortfolioComparison.RunObservedOriginalPolicy(sessions, Original, Changed, execution, cancellationToken)
+            : HistoricalSharedPortfolioComparison.RunEligible(sessions, ["NIFTY", "SENSEX", "BANKNIFTY"],
+                Original, Changed, execution, execution, dates, cancellationToken);
         var exclusions = result.Cohort.ExcludedDates.Select(value => new HistoricalReplayExcludedDate(value.Date,
             value.Reasons.Concat(slices.Values.Where(slice => slice.Session.Date == value.Date)
                 .SelectMany(slice => slice.ControlStateGaps.Select(gap => slice.Session.IndexSymbol + ": " + gap)))
@@ -142,6 +158,8 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
                     replay.StaleQuoteCount+replay.UnsupportedPartialCount>0 || !experiment.VerifiedControlWithFills && replay.Trades.Count>0)
                     actual=actual with {Gaps=actual.Gaps.Append("Replay execution evidence or identical-build control is incomplete.").ToArray()};
                 fidelity=PaperSessionFidelity.Compare(actual,replay.Trades);
+                if (request.ObservedOriginalPolicyInputs) fidelity = fidelity with
+                { Scope = "Original recorded-policy input verification; not modified-strategy universe certification." };
             }
         }
         var report = new HistoricalNormalReplayComparisonReport(result,

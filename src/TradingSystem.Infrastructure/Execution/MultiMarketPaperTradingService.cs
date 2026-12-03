@@ -1403,7 +1403,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             if (!protectionOnly && positionDecision.ExitReason is null &&
                 BankNiftyConfirmedTrail.Applies(market.Code, position.Strategy) && position.InitialStopLoss is > 0m)
             {
-                var trail = await EvaluateBankNiftyTrailAsync(db, position, quote, observedAt, initialRisk,
+                var trail = await EvaluateBankNiftyTrailAsync(db, position, instrument.TradingSymbol, quote, observedAt, initialRisk,
                     instrument.LotSize, expectedUnderlyingDirection, cancellationToken);
                 pendingBankTrail = trail.State with { Floor = null };
                 if (trail.Exit)
@@ -1478,7 +1478,7 @@ internal sealed partial class MultiMarketPaperTradingService(
     }
 
     private async Task<BankNiftyTrailDecision> EvaluateBankNiftyTrailAsync(TradingDbContext db,
-        MarketPaperPosition position, GrowwQuote quote, DateTimeOffset observedAt, decimal initialRisk,
+        MarketPaperPosition position, string symbol, GrowwQuote quote, DateTimeOffset observedAt, decimal initialRisk,
         int lot, Direction direction, CancellationToken token)
     {
         var state = bankTrailSamples.GetValueOrDefault(position.Id);
@@ -1497,6 +1497,10 @@ internal sealed partial class MultiMarketPaperTradingService(
         var book = quote.BidPrice is { } bid && quote.OfferPrice is { } ask && quote.OfferQuantity > 0 &&
             GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) is { } sourceAt
             ? new BankNiftyTrailBook(bid, ask, quote.BidQuantity ?? 0, observedAt, sourceAt) : null;
+        StrategyPriceBar[] structureInputs = [], spotInputs = [];
+        BankNiftyTrailSpot? entryInput = null, currentInput = null;
+        var structureRead = false;
+        var spotRead = false;
         BankNiftyTrailDecision Evaluate(BankNiftyTrailSpot? entry = null, BankNiftyTrailSpot? current = null,
             IReadOnlyList<StrategyPriceBar>? bars = null) =>
             BankNiftyConfirmedTrail.Evaluate(state, position.OpenedAtUtc, observedAt, direction,
@@ -1519,6 +1523,8 @@ internal sealed partial class MultiMarketPaperTradingService(
                 .OrderBy(value => value.OpenTimeUtc)
                 .Select(value => new StrategyPriceBar(value.OpenTimeUtc, value.Open, value.High, value.Low, value.Close))
                 .ToArrayAsync(token);
+            structureRead = true;
+            structureInputs = bars;
             result = Evaluate(bars: bars);
         }
         if (result.NeedsSpot)
@@ -1540,6 +1546,8 @@ internal sealed partial class MultiMarketPaperTradingService(
                 .OrderBy(value => value.OpenTimeUtc)
                 .Select(value => new StrategyPriceBar(value.OpenTimeUtc, value.Open, value.High, value.Low, value.Close))
                 .ToArrayAsync(token);
+            spotRead = true;
+            entryInput = entry; currentInput = current; spotInputs = bars;
             result = Evaluate(entry, current, bars);
         }
         if (result.State.ProfitLockAt != state.ProfitLockAt || result.State.ContinuationAt != state.ContinuationAt)
@@ -1565,6 +1573,9 @@ internal sealed partial class MultiMarketPaperTradingService(
                         PaperTradingCostModel.CalculateOptionCharges([
                             new(PaperOptionTransactionSide.Buy, position.EntryPrice, position.RemainingQuantity),
                             new(PaperOptionTransactionSide.Sell, book.Bid, position.RemainingQuantity)]).Total })));
+        await evidenceRecorder.RecordCurrentReplaySnapshotAsync("bank-trail-inputs", quote.Source,
+            new ReplayBankTrailInputs(symbol, observedAt, book, structureRead, structureInputs,
+                spotRead, entryInput, currentInput, spotInputs) { IntervalSeconds = marketOptions.Value.CandleIntervalSeconds }, token);
         return result;
 
         Task<BankNiftyTrailSpot?> ReadSpot(DateTimeOffset asOf)

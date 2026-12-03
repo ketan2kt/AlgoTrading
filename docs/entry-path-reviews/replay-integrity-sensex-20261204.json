@@ -1,0 +1,42 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-03T21:35:28.3604293+05:30",
+  "market": "sensex",
+  "from": "2026-12-03",
+  "to": "2026-12-03",
+  "removeStrategies": [
+    "__no_removed_route__"
+  ],
+  "historicalRegularEntries": 7,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 7,
+  "sessions": [
+    {
+      "Date": "2026-12-03",
+      "RegularEntries": 7
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 3,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex directional pullback participation",
+      "count": 2,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex controlled early pullback",
+      "count": 1,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex persistent directional thesis",
+      "count": 1,
+      "removed": false
+    }
+  ],
+  "limitation": "Reused the Dec3 read-only diagnostics route receipt; no new production read. This Dec4 audit changes replay phase/source clocks, native input isolation, archive recovery and original-policy verification only. Production entry/exit rules, risk, sizing and live switches are unchanged; raw Bank trail inputs are telemetry only. Counts are recorded route usage, not full-session financial parity or strategy benefit."
+}

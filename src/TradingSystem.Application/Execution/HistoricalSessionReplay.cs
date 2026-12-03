@@ -18,6 +18,10 @@ public sealed record HistoricalReplayQuote(string Symbol, DateTimeOffset Availab
     public long? Volume { get; init; }
     public decimal? OpenInterest { get; init; }
     public DateTimeOffset? SourceAtUtc { get; init; }
+    // Query availability and the original source receipt are different clocks.
+    public DateTimeOffset? SourceReceivedAtUtc { get; init; }
+    public DateTimeOffset? FreshnessCheckedAtUtc { get; init; }
+    public DateTimeOffset? FreshnessScopeAtUtc { get; init; }
     public DateTimeOffset? DepthSourceAtUtc { get; init; }
     public DateTimeOffset? BackupLiquidityAtUtc { get; init; }
 
@@ -29,11 +33,16 @@ public sealed record HistoricalReplayQuote(string Symbol, DateTimeOffset Availab
         DepthSourceAtUtc <= AvailableAtUtc && BidPrice is null or > 0m && OfferPrice is null or > 0m && !(BidPrice > OfferPrice);
 
     public bool IsFreshAsOf(DateTimeOffset asOf, TimeSpan maximumAge) =>
-        AvailableAtUtc <= asOf && asOf - AvailableAtUtc <= maximumAge &&
+        AvailableAtUtc <= asOf && (SourceReceivedAtUtc ?? AvailableAtUtc) <= asOf &&
+        FreshnessClock(asOf) - (SourceReceivedAtUtc ?? AvailableAtUtc) <= maximumAge &&
         // Match the production receipt-age gate. A current standing bid/offer
         // does not become invalid solely because its last trade happened earlier.
         (SourceAtUtc is null || SourceAtUtc <= AvailableAtUtc) &&
+        (SourceReceivedAtUtc is null || SourceReceivedAtUtc <= AvailableAtUtc) &&
         (DepthSourceAtUtc is null || DepthSourceAtUtc <= AvailableAtUtc);
+
+    private DateTimeOffset FreshnessClock(DateTimeOffset asOf) => FreshnessScopeAtUtc == asOf && FreshnessCheckedAtUtc is { } check
+        ? check : asOf;
 }
 
 public sealed record HistoricalReplayBar(DateTimeOffset OpenTimeUtc, int IntervalSeconds,

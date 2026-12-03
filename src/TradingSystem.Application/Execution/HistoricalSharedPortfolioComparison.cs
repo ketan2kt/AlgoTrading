@@ -140,6 +140,31 @@ public static class HistoricalSharedPortfolioComparison
             requiredMarkets, requestedDates,
             baselineParameters.AllowModeledHistoricalCosts && proposalParameters.AllowModeledHistoricalCosts,
             cancellationToken);
+        return RunCore(cohort, baselineFactory, proposalFactory, baselineParameters, proposalParameters, false, cancellationToken);
+    }
+
+    public static HistoricalSharedPortfolioResult RunObservedOriginalPolicy(IReadOnlyList<HistoricalReplaySessionData> sessions,
+        Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> baselineFactory,
+        Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> proposalFactory,
+        HistoricalReplayParameters execution, CancellationToken cancellationToken = default)
+    {
+        if (!execution.ObservedPaperExecution || sessions.Count != 3 || sessions.Select(x => x.Date).Distinct().Count() != 1 ||
+            sessions.Select(x => x.IndexSymbol).Distinct(StringComparer.Ordinal).Count() != 3 ||
+            sessions.Any(x => x.IndexSymbol is not ("NIFTY" or "BANKNIFTY" or "SENSEX") || x.ObservedInputFrames.Count == 0 ||
+                !ReplayObservedInputReader.Read(x.ObservedInputFrames, _ => { }, cancellationToken).CompleteInputJournal))
+            throw new InvalidDataException("Original-policy verification needs complete, sealed journals for all three markets.");
+        return RunCore(new(sessions, []), baselineFactory, proposalFactory, execution, execution, true, cancellationToken);
+    }
+
+    private static HistoricalSharedPortfolioResult RunCore(HistoricalReplayCohortSelection cohort,
+        Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> baselineFactory,
+        Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> proposalFactory,
+        HistoricalReplayParameters baselineParameters, HistoricalReplayParameters proposalParameters,
+        bool observedOriginalPolicy, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(baselineFactory);
+        ArgumentNullException.ThrowIfNull(proposalFactory);
+        baselineParameters.Validate(); proposalParameters.Validate();
         var days = new List<HistoricalSharedPortfolioDay>();
         var policyManifest = new List<object>();
         var allPoliciesVerified = true;
@@ -170,6 +195,8 @@ public static class HistoricalSharedPortfolioComparison
             var proposalVersion = proposal.CodeVersion;
             var baselineSettings = baseline.ConfigurationManifest;
             var proposalSettings = proposal.ConfigurationManifest;
+            if (observedOriginalPolicy && (baselineVersion != proposalVersion || baselineSettings != proposalSettings))
+                throw new InvalidDataException("Observed original-policy verification cannot compare different policies or settings.");
             var baselineParity = baseline.ProductionPolicyParityVerified;
             var proposalParity = proposal.ProductionPolicyParityVerified;
             if (string.IsNullOrWhiteSpace(baselineVersion) ||
@@ -255,7 +282,7 @@ public static class HistoricalSharedPortfolioComparison
                     StringComparer.Ordinal), cancellationToken);
         var runFingerprint = cohort.IncludedSessions.Count == 0 ? string.Empty :
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-                dataFingerprint + "|" + HistoricalPortfolioReplay.EngineVersion +
+                dataFingerprint + "|" + HistoricalPortfolioReplay.EngineVersion + "|original-policy-only=" + observedOriginalPolicy +
                 "|" + JsonSerializer.Serialize(policyManifest) +
                 "|" + JsonSerializer.Serialize(baselineParameters) + "|" +
                 JsonSerializer.Serialize(proposalParameters) + "|" +
@@ -264,6 +291,7 @@ public static class HistoricalSharedPortfolioComparison
         var trainCount = days.Count < 2 ? days.Count :
             Math.Clamp((int)Math.Floor(days.Count * .70m), 1, days.Count - 1);
         var gaps = new List<string>();
+        if (observedOriginalPolicy) gaps.Add("Observed original-policy input verification only; no general candidate-universe coverage is certified.");
         gaps.AddRange(days.SelectMany(x => x.ObservedInputIssues));
         if (days.Count == 0) gaps.Add("No eligible completed sessions were captured.");
         if (days.Count < 10) gaps.Add("Fewer than ten eligible trading dates.");

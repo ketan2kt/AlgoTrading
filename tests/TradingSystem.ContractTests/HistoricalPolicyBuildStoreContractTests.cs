@@ -73,16 +73,18 @@ public sealed class HistoricalPolicyBuildStoreContractTests(Xunit.Abstractions.I
             // caches encoded bars; do not benchmark against an artificial slow path.
             var converterType = typeof(FileHistoricalPolicyBuildStore).GetNestedType("CompletedBarFrameConverter",
                 System.Reflection.BindingFlags.NonPublic)!;
-            var converter = (System.Text.Json.Serialization.JsonConverter)Activator.CreateInstance(converterType, new object[] { compact })!;
+            var converter = (System.Text.Json.Serialization.JsonConverter)Activator.CreateInstance(converterType)!;
             var options = new JsonSerializerOptions { Converters = { converter } };
-            var warm = JsonSerializer.Serialize(frames[0], options);
+            HistoricalReplayPortfolioFrame Transport(HistoricalReplayPortfolioFrame frame) => compact
+                ? frame with { Market = frame.Market with { CompletedBars = Array.Empty<HistoricalReplayBar>() } } : frame;
+            var warm = JsonSerializer.Serialize(Transport(frames[0]), options);
             if (compact) module.QueryWithBars("stops", warm, positionJson, barJson);
             else module.Query("stops", warm, positionJson);
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var before = GC.GetAllocatedBytesForCurrentThread();
             foreach (var frame in frames)
             {
-                var json = JsonSerializer.Serialize(frame, options);
+                var json = JsonSerializer.Serialize(Transport(frame), options);
                 foreach (var operation in new[] { "stops", "exits", "partials", "addons", "extend" })
                     results.Add(compact ? module.QueryWithBars(operation, json, positionJson, barJson)
                         : module.Query(operation, json, positionJson));

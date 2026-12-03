@@ -21,14 +21,18 @@ internal sealed class FileHistoricalNormalReplayRunStore(string? directory = nul
         ArgumentNullException.ThrowIfNull(run);
         Directory.CreateDirectory(root);
         var references = new Dictionary<string, HistoricalQuotePathReference>(StringComparer.Ordinal);
+        var observedReferences = new Dictionary<string, HistoricalObservedInputPathReference>(StringComparer.Ordinal);
         var metadata = new List<HistoricalReplayArchiveSlice>();
         foreach (var slice in run.Inputs)
         {
             var path = await FileHistoricalReplayQuotePath.FreezeAsync(Path.Combine(root, "quote-paths"), slice.Session.Quotes, cancellationToken);
             references.Add(QuoteKey(slice), path.Reference);
-            metadata.Add(slice with { Session = slice.Session with { Quotes = [] } });
+            var observed = await FileHistoricalObservedInputPath.FreezeAsync(Path.Combine(root, "observed-paths"),
+                slice.Session.ObservedInputFrames, cancellationToken);
+            observedReferences.Add(QuoteKey(slice), observed.Reference);
+            metadata.Add(slice with { Session = slice.Session with { Quotes = [], ObservedInputFrames = [] } });
         }
-        run = run with { Inputs = metadata, QuotePaths = references };
+        run = run with { Inputs = metadata, QuotePaths = references, ObservedInputPaths = observedReferences };
         var temporary = Path.Combine(root, Guid.NewGuid().ToString("N") + ".pending");
         try
         {
@@ -97,15 +101,25 @@ internal sealed class FileHistoricalNormalReplayRunStore(string? directory = nul
             cancellationToken: cancellationToken) ?? throw new InvalidDataException("The frozen research run is empty.");
         if (saved.QuotePaths.Count == 0) return saved; // Legacy bounded inline archive.
         if (saved.QuotePaths.Count != saved.Inputs.Count) throw new InvalidDataException("Frozen quote path references are incomplete.");
+        if (saved.ObservedInputPaths.Count != 0 && saved.ObservedInputPaths.Count != saved.Inputs.Count)
+            throw new InvalidDataException("Frozen journal references are incomplete.");
         var inputs = new List<HistoricalReplayArchiveSlice>();
         foreach (var slice in saved.Inputs)
         {
             if (slice.Session.Quotes.Count != 0 || !saved.QuotePaths.TryGetValue(QuoteKey(slice), out var reference))
                 throw new InvalidDataException("Conflicting frozen quote inputs.");
             var quotes = await FileHistoricalReplayQuotePath.OpenAsync(Path.Combine(root, "quote-paths"), reference, cancellationToken);
-            inputs.Add(slice with { Session = slice.Session with { Quotes = quotes } });
+            var observed = slice.Session.ObservedInputFrames;
+            if (saved.ObservedInputPaths.Count != 0)
+            {
+                if (observed.Count != 0 || !saved.ObservedInputPaths.TryGetValue(QuoteKey(slice), out var observedReference))
+                    throw new InvalidDataException("Conflicting frozen journal inputs.");
+                observed = await FileHistoricalObservedInputPath.OpenAsync(Path.Combine(root, "observed-paths"), observedReference, cancellationToken);
+            }
+            inputs.Add(slice with { Session = slice.Session with { Quotes = quotes, ObservedInputFrames = observed } });
         }
-        return saved with { Inputs = inputs, QuotePaths = new Dictionary<string, HistoricalQuotePathReference>() };
+        return saved with { Inputs = inputs, QuotePaths = new Dictionary<string, HistoricalQuotePathReference>(),
+            ObservedInputPaths = new Dictionary<string, HistoricalObservedInputPathReference>() };
     }
 
     public async Task<IReadOnlyList<HistoricalNormalReplayRunSummary>> ListAsync(CancellationToken cancellationToken)

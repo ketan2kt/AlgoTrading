@@ -25,6 +25,7 @@ public sealed class HistoricalMarketOptionPositionPolicy(
     private (string Symbol, DateTimeOffset EntryAt)? bankPosition;
     private BankNiftyTrailSpot? bankEntrySpot;
     private BankNiftyTrailState bankTrail = new();
+    private Guid observedProcessInstance;
     private readonly HistoricalReplayBarProjection barProjection = new(underlyingSymbol, settings.CandleIntervalSeconds, true);
     private HistoricalReplayFrame? invalidationFrame;
     private (DateTimeOffset Entry, Direction? Direction, HistoricalReplayQuote? Underlying) invalidationPosition;
@@ -66,15 +67,20 @@ public sealed class HistoricalMarketOptionPositionPolicy(
     public bool ShouldExtendTarget(HistoricalReplayPortfolioFrame frame,
         HistoricalReplayOpenPosition position)
     {
+        var clock = frame.Market.ObservedEvaluation?.UnderlyingClockFor(underlyingSymbol, continuation: true) ??
+            frame.Market.ObservedEvaluation?.UnderlyingClockFor(underlyingSymbol);
         if (!Positions(frame).Any(value => value.Symbol == position.Symbol) ||
-            !TryMark(frame, position, out var price) || !TryUnderlying(frame, out _)) return false;
+            !TryMark(frame, position, out var price) ||
+            (clock is null ? !TryUnderlying(frame, out _) : !clock.IsFresh(settings.MaximumUnderlyingAgeSeconds))) return false;
         var reversal = Reversal(frame, position, price, position.StopPrice);
         return price > position.StopPrice && !reversal.ShouldExit && !reversal.ProtectProfit &&
             settings.TargetExtensionEnabled && DifferentiatedRunnerPolicy.AllowsTargetExtension(
                 MarketOptionPositionPolicy.AllowsTargetExtension(position.Strategy),
                 settings.DifferentiatedRunnerEnabled && Invalidation(frame, position).RunnerStructureIntact) &&
-            (RunnerEligible(frame, position) || MarketOptionPositionPolicy.FreshContinuation(Bars(frame, false), position.UnderlyingDirection!.Value,
-                frame.Market.AvailableAtUtc, frame.Market.LatestQuotes[underlyingSymbol].AvailableAtUtc,
+            (RunnerEligible(frame, position) || MarketOptionPositionPolicy.FreshContinuation(Bars(frame, false, "continuation-candles"), position.UnderlyingDirection!.Value,
+                clock?.EvaluatedAt ?? frame.Market.AvailableAtUtc, clock?.ReceivedAt ??
+                    frame.Market.LatestQuotes.GetValueOrDefault(underlyingSymbol)?.SourceReceivedAtUtc ??
+                    frame.Market.LatestQuotes.GetValueOrDefault(underlyingSymbol)?.AvailableAtUtc ?? DateTimeOffset.MinValue,
                 settings.CandleIntervalSeconds, settings.MaximumUnderlyingAgeSeconds));
     }
 
@@ -95,6 +101,8 @@ public sealed class HistoricalMarketOptionPositionPolicy(
 
     private bool EvaluateBankTrail(HistoricalReplayPortfolioFrame frame, HistoricalReplayOpenPosition position)
     {
+        if (frame.Market.ObservedEvaluation?.TrailFor(underlyingSymbol, position.Symbol) is { } captured)
+            return EvaluateCapturedBankTrail(frame, position, captured);
         var at = frame.Market.AvailableAtUtc;
         var spot = frame.Market.LatestQuotes.TryGetValue(underlyingSymbol, out var spotQuote) &&
             spotQuote.SourceAtUtc is { } spotSource
@@ -118,6 +126,38 @@ public sealed class HistoricalMarketOptionPositionPolicy(
             position.Quantity, booked, book, bankEntrySpot, spot, Bars(frame, true), settings.CandleIntervalSeconds);
         bankTrail = decision.State;
         return decision.Exit;
+    }
+
+    private bool EvaluateCapturedBankTrail(HistoricalReplayPortfolioFrame frame, HistoricalReplayOpenPosition position,
+        ReplayBankTrailInputs captured)
+    {
+        if (captured.ObservedAt > frame.Market.AvailableAtUtc)
+            throw new InvalidDataException("Captured Bank Nifty trail inputs arrived after their replay phase.");
+        ObserveBankEntrySpot(frame, position);
+        var booked = frame.CompletedFills.Where(value => value.IsPartialExit && value.Symbol == position.Symbol &&
+            value.EntryAtUtc == position.EntryAtUtc).Sum(value => value.NetPnl);
+        var instance = frame.Market.ObservedEvaluation?.ProcessFor(underlyingSymbol) ?? Guid.Empty;
+        if (instance != Guid.Empty && observedProcessInstance != instance)
+        {
+            // Production restores committed context/floor, not transient book
+            // pairs or a half-confirmed breach, after process replacement.
+            if (observedProcessInstance != Guid.Empty)
+                bankTrail = new(Floor: bankTrail.Floor, ProfitLockAt: bankTrail.ProfitLockAt, ContinuationAt: bankTrail.ContinuationAt);
+            observedProcessInstance = instance;
+        }
+        BankNiftyTrailDecision Evaluate(BankNiftyTrailSpot? entry = null, BankNiftyTrailSpot? current = null,
+            IReadOnlyList<StrategyPriceBar>? bars = null) => BankNiftyConfirmedTrail.Evaluate(bankTrail,
+                position.EntryAtUtc, captured.ObservedAt, position.UnderlyingDirection!.Value, position.EntryPrice,
+                Risk(position), position.LotSize!.Value, position.Quantity, booked, captured.Book, entry, current,
+                bars, settings.CandleIntervalSeconds);
+        var result = Evaluate();
+        if (result.NeedsStructure && result.State.Floor is not > 0m && result.State.ProfitLockAt is not null)
+            result = Evaluate(bars: captured.StructureRead ? captured.StructureBars : Bars(frame, true));
+        if (result.NeedsSpot)
+            result = Evaluate(captured.SpotRead ? captured.EntrySpot : bankEntrySpot,
+                captured.CurrentSpot, captured.SpotRead ? captured.SpotBars : Bars(frame, true));
+        bankTrail = result.State;
+        return result.Exit;
     }
 
     private void ObserveBankEntrySpot(HistoricalReplayPortfolioFrame frame, HistoricalReplayOpenPosition position)
@@ -150,8 +190,8 @@ public sealed class HistoricalMarketOptionPositionPolicy(
             failed = FailedSetupExitPolicy.EvaluateForMarket(market, position.Strategy, position.UnderlyingDirection!.Value,
                 position.EntryPrice, price, Risk(position), Favourable(position, price),
                 position.EntryAtUtc, frame.Market.AvailableAtUtc, underlying,
-                frame.Market.LatestQuotes[underlyingSymbol].AvailableAtUtc,
-                Bars(frame, true).TakeLast(30).ToArray(), settings.CandleIntervalSeconds,
+                frame.Market.LatestQuotes[underlyingSymbol].SourceReceivedAtUtc ?? frame.Market.LatestQuotes[underlyingSymbol].AvailableAtUtc,
+                Bars(frame, true, "failed-setup-candles").TakeLast(30).ToArray(), settings.CandleIntervalSeconds,
                 settings.MaximumUnderlyingAgeSeconds).ShouldExit;
         var forced = TimeOnly.FromDateTime(frame.Market.AvailableAtUtc.ToOffset(IndiaOffset).DateTime)
             >= settings.ForcedExit;
@@ -193,9 +233,11 @@ public sealed class HistoricalMarketOptionPositionPolicy(
             return invalidationResult;
         invalidationFrame = frame.Market;
         invalidationPosition = key;
-        return invalidationResult = settings.InvalidationEnabled && TryUnderlying(frame, out _)
-            ? MarketOptionPositionPolicy.Invalidation(Bars(frame, true),
-                position.UnderlyingDirection!.Value, position.EntryAtUtc, frame.Market.AvailableAtUtc,
+        var clock = frame.Market.ObservedEvaluation?.UnderlyingClockFor(underlyingSymbol);
+        return invalidationResult = settings.InvalidationEnabled &&
+            (clock is null ? TryUnderlying(frame, out _) : clock.IsFresh(settings.MaximumUnderlyingAgeSeconds))
+            ? MarketOptionPositionPolicy.Invalidation(Bars(frame, true, "invalidation-candles"),
+                position.UnderlyingDirection!.Value, position.EntryAtUtc, clock?.EvaluatedAt ?? frame.Market.AvailableAtUtc,
                 settings.CandleIntervalSeconds, settings.MaximumUnderlyingAgeSeconds,
                 settings.MinimumReversalStrength, settings.RequiredReversalEvidence)
             : new UnderlyingTrendInvalidationResult(false, 0m, []);
@@ -210,8 +252,10 @@ public sealed class HistoricalMarketOptionPositionPolicy(
             !value.Strategy.StartsWith("Expansion Pair|", StringComparison.Ordinal) &&
             contracts.Any(contract => contract.TradingSymbol == value.Symbol && contract.TickSize > 0m));
 
-    private StrategyPriceBar[] Bars(HistoricalReplayPortfolioFrame frame, bool currentSession) =>
-        barProjection.Get(frame.Market, currentSession);
+    private StrategyPriceBar[] Bars(HistoricalReplayPortfolioFrame frame, bool currentSession, string? series = null) =>
+        series is not null && frame.Market.ObservedEvaluation?.BarsFor(underlyingSymbol, series) is { } exact
+            ? exact.Select(x => new StrategyPriceBar(x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray()
+            : barProjection.Get(frame.Market, currentSession);
 
     private bool TryMark(HistoricalReplayPortfolioFrame frame,
         HistoricalReplayOpenPosition position, out decimal price)

@@ -41,11 +41,14 @@ public sealed class HistoricalObservedInputTimelineTests
             input.Apply(frame); return frame;
         }
         var first = Quote(65, "NIFTY100CE");
-        var a = Decision(events, "nifty", 66, cycle, first, "Hold");
+        var a = Decision(events, "nifty", 66, cycle, first, "Hold", "PositionDecision");
         var second = Quote(67, "NIFTY100PE");
-        var b = Decision(events, "nifty", 68, cycle, second, "Hold");
+        var b = Decision(events, "nifty", 68, cycle, second, "Hold", "PositionDecision");
         var timeline = HistoricalObservedInputTimeline.Build([first, a, second, b], "NIFTY", null);
-        Assert.Single(timeline.Evaluations);
+        Assert.Equal(2, timeline.Evaluations.Count);
+        Assert.Equal("NIFTY100CE", Assert.Single(timeline.Evaluations[0].ManagedSymbols!));
+        Assert.Equal("NIFTY100PE", Assert.Single(timeline.Evaluations[1].ManagedSymbols!));
+        Assert.All(timeline.Evaluations, x => Assert.False(x.EvaluateEntry));
         Assert.Equal(2, timeline.Quotes.Count);
     }
 
@@ -68,12 +71,45 @@ public sealed class HistoricalObservedInputTimelineTests
         tape.Apply(frame); return frame;
     }
 
+    [Fact]
+    public void AnExplicitEmptyReadCannotBeReplacedWithNativeHistory()
+    {
+        var tape = new ReplayInputTape(); var events = new ReplayInputTape();
+        var full = Candle(tape, "nifty", 65, 100, "Groww");
+        var native = new ReplayInputTape().Prepare("nifty", "market-data", "native/index/Groww", "Groww", At.AddSeconds(65),
+            [new("candle", JsonSerializer.Serialize(new { Symbol = "NIFTY", Source = "Groww", OpenTimeUtc = At,
+                IntervalSeconds = 60, Open = 100, High = 101, Low = 99, Close = 100, Volume = 100L, IsValid = true }))]);
+        var first = Decision(events, "nifty", 66, Guid.NewGuid(), full, "Rejected");
+        var empty = tape.Prepare("nifty", "regular", "spot-session", "Groww", At.AddSeconds(67), []);
+        tape.Apply(empty);
+        var second = Decision(events, "nifty", 68, Guid.NewGuid(), empty, "WarmingUp");
+        var timeline = HistoricalObservedInputTimeline.Build([native, full, first, empty, second], "NIFTY", null);
+        Assert.Single(timeline.Evaluations[0].CompletedBars);
+        Assert.Empty(timeline.Evaluations[1].CompletedBars);
+        Assert.Empty(timeline.Evaluations[1].ExactInputBars["spot-session"]);
+    }
+
+    [Fact]
+    public void PositionDecisionKeepsItsOwnRevisionInsteadOfTheLaterCycleSnapshot()
+    {
+        var inputs = new ReplayInputTape(); var events = new ReplayInputTape(); var cycle = Guid.NewGuid();
+        var first = Candle(inputs, "nifty", 65, 100, "Groww");
+        var early = Decision(events, "nifty", 66, cycle, first, "Hold", "PositionDecision");
+        var revised = Candle(inputs, "nifty", 67, 103, "Groww");
+        var late = Decision(events, "nifty", 68, cycle, revised, "Completed", "CycleCompleted");
+        var timeline = HistoricalObservedInputTimeline.Build([first, early, revised, late], "NIFTY", null);
+        Assert.Equal(2, timeline.Evaluations.Count);
+        Assert.Equal(100, Assert.Single(timeline.Evaluations[0].CompletedBars).Close);
+        Assert.Equal(103, Assert.Single(timeline.Evaluations[1].CompletedBars).Close);
+        Assert.False(timeline.Evaluations[0].EvaluateEntry);
+    }
+
     private static ReplayInputFrame Decision(ReplayInputTape tape, string market, int seconds, Guid cycle,
-        ReplayInputFrame input, string status)
+        ReplayInputFrame input, string status, string phase = "EntryDecision")
     {
         var time = At.AddSeconds(seconds);
         var observation = new ReplayDecisionObservation(cycle, market, "regular", "evaluation", At.AddSeconds(64),
-            time, time, "EntryDecision", status, "{\"quantity\":999999,\"pnl\":999999}",
+            time, time, phase, status, "{\"quantity\":999999,\"pnl\":999999}",
             [new(input.Series, input.Epoch, input.Sequence, input.Hash, input.Source, input.ObservedAtUtc)], []);
         var frame = tape.Prepare(market, "regular", "decision-events", "System", time,
             [new("observation", JsonSerializer.Serialize(observation))]);
