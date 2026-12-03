@@ -6,7 +6,7 @@ public sealed record HistoricalObservedEvaluation(DateTimeOffset AvailableAtUtc,
     DateTimeOffset CycleStartedAtUtc, string Market, string Engine,
     IReadOnlyList<HistoricalReplayBar> CompletedBars)
 {
-    public const string ClockVersion = "observed-evaluation-clock-v3-semantic-clocks";
+    public const string ClockVersion = "observed-evaluation-clock-v4-semantic-clocks";
     public DateTimeOffset? PolicyAtUtc { get; init; }
     public bool RequireExecutionClocks { get; init; }
     public IReadOnlyList<ReplayExecutionClock> ExecutionClocks { get; init; } = [];
@@ -15,6 +15,7 @@ public sealed record HistoricalObservedEvaluation(DateTimeOffset AvailableAtUtc,
     public Guid ProcessInstanceId { get; init; }
     public ReplayBankTrailInputs? BankTrailInputs { get; init; }
     public ReplayUnderlyingInputClock? InvalidationClock { get; init; }
+    public ReplayUnderlyingInputClock? FailedSetupClock { get; init; }
     public ReplayUnderlyingInputClock? ContinuationClock { get; init; }
     public ReplayEntryRevalidation? EntryRevalidation { get; init; }
     public IReadOnlyList<HistoricalReplayQuote> ObservedQuotes { get; init; } = [];
@@ -36,6 +37,7 @@ public sealed record HistoricalObservedEvaluationClock(string Market, string Eng
     public Guid ProcessInstanceId { get; init; }
     public ReplayBankTrailInputs? BankTrailInputs { get; init; }
     public ReplayUnderlyingInputClock? InvalidationClock { get; init; }
+    public ReplayUnderlyingInputClock? FailedSetupClock { get; init; }
     public ReplayUnderlyingInputClock? ContinuationClock { get; init; }
     public ReplayEntryRevalidation? EntryRevalidation { get; init; }
     public bool EvaluateEntry { get; init; } = true;
@@ -49,6 +51,7 @@ public sealed record HistoricalObservedEvaluationContext(IReadOnlyList<Historica
 {
     public DateTimeOffset? PolicyAt(string market) => Clocks.LastOrDefault(x => x.Market == market)?.PolicyAtUtc;
     public ReplayEntryRevalidation? RevalidationFor(string market) => Clocks.LastOrDefault(x => x.Market == market)?.EntryRevalidation;
+    public ReplayUnderlyingInputClock? FailedSetupFor(string market) => Clocks.LastOrDefault(x => x.Market == market)?.FailedSetupClock;
     public bool AllowsEntryQuote(string market, string symbol) => Clocks.Any(x => x.Market == market &&
         (x.EntryQuoteSymbols is null || x.EntryQuoteSymbols.Contains(symbol, StringComparer.Ordinal)));
     public DateTimeOffset? ExecutionAt(string market, string symbol, string kind) => Clocks.Where(x => x.Market == market)

@@ -88,11 +88,14 @@ receipt and the dated contract universe must exist. It does not grant general
 candidate coverage for changed strategies or bypass per-trade/action/cost/P&L
 reconciliation. Management-only evidence cannot certify a full regular session.
 
-Clock protocol v3 keeps policy-evaluation and raw pre-execution clocks separate
+Clock protocol v4 keeps policy-evaluation and raw pre-execution clocks separate
 from journal availability. Original-policy paper fills wait for an explicit
 execution clock and entry-quote provenance; recorded prices/quantities/outcomes
 never instruct the policy. Availability and source-age checks remain mandatory.
 Nifty's final revalidation clock/rows are retained separately from entry bars.
+Nested invalidation/failed-setup checks retain their own sampled clocks too;
+they do not reuse the earlier entry clock. Quotes keep explicit read receipts
+and scope the original freshness check to that phase, never to later polls.
 Entry snapshots never overlay invalidation, failed-setup or continuation arrays.
 
 Website journal tails persist in `analysis-evidence/input-tails/`, one atomic

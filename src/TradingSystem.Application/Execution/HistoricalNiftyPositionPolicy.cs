@@ -191,7 +191,7 @@ public sealed class HistoricalNiftyPositionPolicy(
                 position.EntryPrice, mark,
                 Math.Abs(position.EntryPrice - position.InitialStopPrice),
                 favourable, position.EntryAtUtc,
-                frame.Market.EvaluationAtUtc, underlyingPrice,
+                frame.Market.ObservedEvaluation?.FailedSetupFor("NIFTY")?.EvaluatedAt ?? frame.Market.EvaluationAtUtc, underlyingPrice,
                 frame.Market.LatestQuotes[spotSymbol].SourceReceivedAtUtc ?? frame.Market.LatestQuotes[spotSymbol].AvailableAtUtc, bars,
                 settings.CandleIntervalSeconds, settings.MaximumUnderlyingQuoteAgeSeconds).ShouldExit;
         }
@@ -240,10 +240,11 @@ public sealed class HistoricalNiftyPositionPolicy(
             !TryUnderlyingMark(frame, out _))
             return new(false, 0m, ["Fresh underlying observation unavailable."]);
         var bars = SessionBars(frame);
+        var evaluatedAt = frame.Market.ObservedEvaluation?.UnderlyingClockFor("NIFTY")?.EvaluatedAt ?? frame.Market.EvaluationAtUtc;
         if (bars.Length < 21 || bars.Count(value =>
                 value.OpenTimeUtc.AddSeconds(settings.CandleIntervalSeconds) > position.DecisionAtUtc) < 2)
             return new(false, 0m, ["Completed post-entry underlying evidence is insufficient."]);
-        if (frame.Market.EvaluationAtUtc - bars[^1].OpenTimeUtc.AddSeconds(settings.CandleIntervalSeconds) >
+        if (evaluatedAt - bars[^1].OpenTimeUtc.AddSeconds(settings.CandleIntervalSeconds) >
             TimeSpan.FromSeconds(settings.CandleIntervalSeconds + settings.MaximumUnderlyingQuoteAgeSeconds))
             return new(false, 0m, ["Completed underlying candles are stale."]);
         var closes = bars.Select(value => value.Close).ToArray();

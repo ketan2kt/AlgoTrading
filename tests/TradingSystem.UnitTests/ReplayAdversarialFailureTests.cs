@@ -165,6 +165,31 @@ public sealed class ReplayAdversarialFailureTests
         Assert.Equal(checkedAt, scoped.FreshnessCheckedAtUtc);
     }
 
+    [Theory]
+    [InlineData("NIFTY")]
+    [InlineData("SENSEX")]
+    [InlineData("BANKNIFTY")]
+    public void NestedChecksKeepTheirOwnClockRatherThanTheEntryOrLoggingClock(string index)
+    {
+        ReplayInputFrame Clock(string series, int second) => new ReplayInputTape().Prepare(Code(index), "regular", series,
+            "SystemClock", Open.AddSeconds(second), [new("snapshot", JsonSerializer.Serialize(new
+            { observedAtUtc = Open.AddSeconds(second), latestUnderlyingAtUtc = Open }))]);
+        var invalidation = Clock("invalidation-clock", 1);
+        var failed = Clock("failed-setup-clock", 2);
+        var at = Open.AddSeconds(3);
+        var observation = new ReplayDecisionObservation(Guid.NewGuid(), Code(index), "regular", "management", Open, at, at,
+            "PositionDecision", "Observed", "{}", [Ref(invalidation), Ref(failed)], []) { PolicyAtUtc = Open };
+        var decision = new ReplayInputTape().Prepare(Code(index), "regular", "decision-events", "System", at,
+            [new("observation", JsonSerializer.Serialize(observation))]);
+        var tick = Assert.Single(HistoricalObservedInputTimeline.Build([invalidation, failed, decision], index, null).Evaluations);
+        Assert.Equal(Open, tick.PolicyAtUtc);
+        Assert.Equal(Open.AddSeconds(1), tick.InvalidationClock!.EvaluatedAt);
+        Assert.Equal(Open.AddSeconds(2), tick.FailedSetupClock!.EvaluatedAt);
+        var invalid = tick with { FailedSetupClock = new(at.AddSeconds(1), Open) };
+        Assert.Throws<InvalidDataException>(() => HistoricalPortfolioReplay.Run([], [], new WindowPolicy(index + "100CE"), Paper,
+            Open, Open.AddMinutes(375), observedEvaluations: [invalid]));
+    }
+
     private sealed class WindowPolicy(string symbol) : IHistoricalReplayPortfolioPolicy
     {
         public string CodeVersion => "clock-admission-regression";

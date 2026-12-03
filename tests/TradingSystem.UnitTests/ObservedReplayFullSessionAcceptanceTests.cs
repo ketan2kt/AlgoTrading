@@ -62,19 +62,23 @@ public sealed class ObservedReplayFullSessionAcceptanceTests(ITestOutputHelper o
                     premium + .05m, 1000, 10000, 10000, null) { Source = source, ObservedAtUtc = receipt };
                 Append(engine, engine == "regular" ? "entry-option-quote" : "management-option-quote", source, receipt,
                     [new("snapshot", JsonSerializer.Serialize(new { TradingSymbol = contract, quote }))]);
+                var clockKind = engine == "regular" ? "Entry" : "Management";
+                Append(engine, "execution-clock-" + clockKind, "SystemClock", time,
+                    [new("snapshot", JsonSerializer.Serialize(new ReplayExecutionClock(clockKind, time, contract)))]);
                 var references = tapes.Where(x => x.Key.Engine == engine).Select(x => x.Value.Head!)
                     .Where(x => x.Series != "decision-events").Select(x => new ReplayInputReference(x.Series, x.Epoch,
                         x.Sequence, x.Hash, x.Source, x.ObservedAtUtc)).ToArray();
                 var eventCycle = index == "NIFTY" ? cycle : Guid.NewGuid();
                 var observation = new ReplayDecisionObservation(eventCycle, market, engine, "acceptance", time, time, time,
                     engine == "positions" ? "PositionDecision" : "CycleCompleted", "Input observation", "{}", references, [])
-                { ProcessInstanceId = instance };
+                { ProcessInstanceId = instance, PolicyAtUtc = time };
                 Append(engine, "decision-events", "System", time, [new("observation", JsonSerializer.Serialize(observation))]);
                 var observedQuote = new HistoricalReplayQuote(contract, receipt, premium)
                 { Source = source, BidPrice = premium - .05m, OfferPrice = premium + .05m, BidQuantity = 1000,
                     OfferQuantity = 1000, Volume = 10000, OpenInterest = 10000, SourceAtUtc = receipt };
                 direct.Add(new(time, time, index, engine, native)
                 { CycleId = eventCycle, ProcessInstanceId = instance, ObservedQuotes = [observedQuote],
+                    PolicyAtUtc = time, RequireExecutionClocks = true, ExecutionClocks = [new(clockKind, time, contract)],
                     EntryQuoteSymbols = engine == "regular" ? [contract] : [],
                     EvaluateEntry = engine == "regular", ManagedSymbols = engine == "positions" ? [contract] : null,
                     ExcludedManagedSymbols = engine == "regular" && index == "NIFTY" ? [contract] : [] });

@@ -75,6 +75,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 executionClocks.Add(sampled with { Symbol = symbol });
             }
             var invalidationClock = ReadClock(cycle, "invalidation-clock");
+            var failedSetupClock = ReadClock(cycle, "failed-setup-clock");
             var continuationClock = ReadClock(cycle, "continuation-clock");
             while (nativeAt < native.Length && native[nativeAt].ObservedAtUtc <= observation.ObservedAtUtc)
             {
@@ -106,7 +107,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 if (input is { Price: > 0, ReceivedAtUtc: { } received } && received <= head.ObservedAtUtc)
                     quotes[(indexSymbol, head.ObservedAtUtc)] = new(indexSymbol, head.ObservedAtUtc, input.Price.Value)
                     { Source = head.Source, SourceReceivedAtUtc = received, SourceAtUtc = input.SourceAtUtc ?? input.SourceTimestampUtc,
-                        FreshnessCheckedAtUtc = observation.EngineAtUtc, FreshnessScopeAtUtc = observation.ObservedAtUtc };
+                        FreshnessCheckedAtUtc = failedSetupClock?.EvaluatedAt ?? observation.EngineAtUtc, FreshnessScopeAtUtc = observation.ObservedAtUtc };
             }
             // Share immutable arrays across unchanged polls; never copy a whole
             // candle history for every two-second clock or serialize those copies.
@@ -182,6 +183,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 BankTrailInputs = cycle.Inputs.TryGetValue("bank-trail-inputs", out var trail)
                     ? JsonSerializer.Deserialize<ReplayBankTrailInputs>(trail.Single().Json, Options) : null,
                 InvalidationClock = invalidationClock, ContinuationClock = continuationClock,
+                FailedSetupClock = failedSetupClock,
                 EntryRevalidation = cycle.Inputs.TryGetValue("entry-revalidation", out var revalidation)
                     ? JsonSerializer.Deserialize<ReplayEntryRevalidation>(revalidation.Single().Json, Options) : null
             });

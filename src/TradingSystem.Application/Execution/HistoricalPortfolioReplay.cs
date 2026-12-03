@@ -201,6 +201,9 @@ public static class HistoricalPortfolioReplay
                         revalidation.AtUtc < tick.CycleStartedAtUtc || revalidation.IntervalSeconds is not (60 or 300) ||
                         revalidation.Bars.Any(x => x.OpenTimeUtc.AddSeconds(revalidation.IntervalSeconds) > revalidation.AtUtc)))
                         throw new InvalidDataException("Entry revalidation contains future inputs.");
+                    if (new[] { tick.InvalidationClock, tick.ContinuationClock, tick.FailedSetupClock }.OfType<ReplayUnderlyingInputClock>()
+                        .Any(x => x.EvaluatedAt < tick.CycleStartedAtUtc || x.EvaluatedAt > tick.AvailableAtUtc))
+                        throw new InvalidDataException("A nested policy clock is outside its captured phase.");
                     ValidateInputs(tick.CompletedBars, tick.ObservedQuotes, [], cancellationToken);
                     foreach (var inputs in tick.ExactInputBars.Values)
                     {
@@ -725,6 +728,7 @@ public static class HistoricalPortfolioReplay
                     ExcludedManagedSymbols = tick.ExcludedManagedSymbols, ExactInputBars = tick.ExactInputBars,
                     BankTrailInputs = tick.BankTrailInputs, ProcessInstanceId = tick.ProcessInstanceId,
                     InvalidationClock = tick.InvalidationClock, ContinuationClock = tick.ContinuationClock,
+                    FailedSetupClock = tick.FailedSetupClock,
                     EntryRevalidation = tick.EntryRevalidation });
             }
             if (observed is not null) observedContext = new(observedClocks);

@@ -1199,6 +1199,8 @@ internal sealed partial class AutomatedPaperTradingService(
             await evidenceRecorder.RecordCurrentReplaySnapshotAsync("failed-setup-underlying", latestUnderlying?.Source ?? "Unavailable",
                 new { latestUnderlying?.Price, latestUnderlying?.ReceivedAtUtc, latestUnderlying?.SourceTimestampUtc }, cancellationToken);
             var observedAt = timeProvider.GetUtcNow();
+            await evidenceRecorder.RecordCurrentReplaySnapshotAsync("failed-setup-clock", "SystemClock",
+                new { observedAtUtc = observedAt, latestUnderlyingAtUtc = latestUnderlying?.ReceivedAtUtc }, cancellationToken);
             if (latestUnderlying is not null && latestUnderlying.ReceivedAtUtc <= observedAt &&
                 observedAt - latestUnderlying.ReceivedAtUtc <=
                 TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds))
@@ -1375,6 +1377,8 @@ internal sealed partial class AutomatedPaperTradingService(
         var db = services.GetRequiredService<TradingDbContext>();
         var interval = marketOptions.Value.CandleIntervalSeconds;
         var evaluatedAt = timeProvider.GetUtcNow();
+        await evidenceRecorder.RecordCurrentReplaySnapshotAsync("invalidation-clock", "SystemClock",
+            new { observedAtUtc = evaluatedAt }, cancellationToken);
         var completedBefore = evaluatedAt.AddSeconds(-interval);
         var candles = await db.Candles.AsNoTracking().Where(value =>
                 value.InstrumentId == underlyingInstrumentId && value.Source == DataSource &&
