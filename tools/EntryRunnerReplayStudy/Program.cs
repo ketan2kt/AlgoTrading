@@ -5,6 +5,18 @@ using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
 
+if (args.Length == 3 && args[0] == "--observed-input-audit")
+{
+    ObservedInputAuditStudy.Run(args[1], args[2]);
+    return;
+}
+
+if (args.Length == 5 && args[0] == "--actual-parity")
+{
+    ActualReplayParityStudy.Run(args[1],args[2],args[3],args[4]);
+    return;
+}
+
 if (args.Length is 6 or 7 && args[0] == "--normal-session")
 {
     NormalSessionReplayStudy.Run(args[1], args[2], args[3], args[4], args[5], args.Length==7?args[6]:null);

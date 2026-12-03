@@ -151,7 +151,8 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
             var buys=actions.Where(a=>a.Kind is "Entry" or "Add-on").Sum(a=>a.Quantity);
             var sells=actions.Where(a=>a.Kind is "Partial" or "Exit").Sum(a=>a.Quantity);
             if(buys!=result.Quantity || sells!=buys) gaps.Add($"{result.TradingSymbol}: fill sizes do not balance to the closed result.");
-            trades.Add(new(result.TradingSymbol,actions));
+            trades.Add(new(result.TradingSymbol,actions) { GrossPnl=result.GrossPnl,
+                Costs=result.EstimatedCosts,NetPnl=result.RealisedPnl });
         }
         if(executions.Any(g=>!results.ContainsKey(g.Key) && g.Any(e=>e.ClientReference.EndsWith("-ENTRY",StringComparison.Ordinal))))
             gaps.Add("Paper entry journal contains a source without a completed Nifty result.");
@@ -174,8 +175,9 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
             }
             if(p.ClosedAtUtc is not { } closed || closed>end) gaps.Add($"{symbol}: no terminal exit within session.");
             else actions.Add(new("Exit",closed,p.Quantity-p.PartialExitQuantity,p.CurrentPrice,p.Status));
-            trades.Add(decisions.TryGetValue(p.Id,out var decision) ? new(symbol,actions)
-                { DecisionBarCloseUtc=decision.Close, EvaluationStartedAtUtc=decision.StartedAt } : new(symbol,actions));
+            var trade = decisions.TryGetValue(p.Id,out var decision) ? new FidelityTrade(symbol,actions)
+                { DecisionBarCloseUtc=decision.Close, EvaluationStartedAtUtc=decision.StartedAt } : new(symbol,actions);
+            trades.Add(trade with { GrossPnl=p.RealisedPnl+p.CostsPaid,Costs=p.CostsPaid,NetPnl=p.RealisedPnl });
         }
         return new(trades,gaps);
     }

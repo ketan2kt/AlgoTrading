@@ -6,7 +6,8 @@ using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-internal sealed class EfMarketDataPersistence(TradingDbContext dbContext, TimeProvider timeProvider)
+internal sealed class EfMarketDataPersistence(TradingDbContext dbContext, TimeProvider timeProvider,
+    IReplayMarketDataRecorder? replayRecorder = null)
     : IMarketDataPersistence
 {
     public async Task PersistObservationAsync(
@@ -28,6 +29,11 @@ internal sealed class EfMarketDataPersistence(TradingDbContext dbContext, TimePr
         try
         {
             await dbContext.SaveChangesAsync(cancellationToken);
+            if (replayRecorder is not null)
+            {
+                var instrument = await dbContext.Instruments.AsNoTracking().SingleOrDefaultAsync(x => x.Id == value.InstrumentId, cancellationToken);
+                if (instrument is not null) await replayRecorder.RecordNativeCandlesAsync(instrument, [candle], cancellationToken);
+            }
         }
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException
                { SqlState: PostgresErrorCodes.UniqueViolation,

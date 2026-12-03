@@ -121,6 +121,9 @@
                   <section class="daily-analysis-section"><h4>Replay vs recorded paper · {{f.verdict}}</h4>
                     <p>{{f.paperTrades}} recorded positions · {{f.replayTrades}} replay positions compared.
                       Entries are paired only for the same contract within 60 seconds; timing differences remain visible.</p>
+                    <p [class.historical-replay-warning]="!f.verifiedFinancialParity">{{f.verifiedFinancialParity
+                      ? 'Actual baseline matched: actions, gross P&L, charges and net P&L.'
+                      : 'Actual after-cost baseline is not verified. Comparison results remain modeled.'}}</p>
                     @for(gap of f.gaps;track gap){<p class="historical-replay-warning">{{gap}}</p>}
                     @if(f.firstDifference;as d){<p>First difference: {{d.at|date:'HH:mm:ss':'Asia/Kolkata'}} IST · {{d.symbol}} · {{d.kind}} · {{d.finding}}</p>}
                     <details><summary>Trade-by-trade evidence</summary><div class="daily-analysis-table"><table>
@@ -130,6 +133,11 @@
                       <td>@if(row.replay;as b){ {{b.at|date:'HH:mm:ss.SSS':'Asia/Kolkata'}} · {{b.quantity}} × ₹{{b.price|number:'1.2-2'}} {{b.reason}} }@else{—}</td>
                       <td>{{row.finding}}</td></tr>}
                     </tbody></table></div></details>
+                    @if(f.financialRows?.length){<details><summary>After-cost baseline evidence</summary><div class="daily-analysis-table"><table>
+                      <thead><tr><th>Contract</th><th>Actual net</th><th>Replay net</th><th>Financial match</th></tr></thead><tbody>
+                      @for(row of f.financialRows;track $index){<tr><td>{{row.symbol}}</td><td>{{row.actualNet===null?'—':(row.actualNet|number:'1.2-2')}}</td>
+                        <td>{{row.replayNet|number:'1.2-2'}}</td><td>{{row.passed?'Matched':'Unverified / differs'}}</td></tr>}
+                      </tbody></table></div></details>}
                   </section>
                 }
                 @if(result.experimentFinding){<p class="historical-replay-warning">{{result.experimentFinding}}</p>}

@@ -18,6 +18,31 @@ public sealed class PaperSessionFidelityTests
         Assert.Equal("Same actions; modeled fill prices differ",r.Verdict);
         Assert.Equal("Entry",r.FirstDifference!.Kind);
         Assert.Equal("Fill price only",r.FirstDifference.Finding);
+        Assert.False(r.VerifiedFinancialParity);
+    }
+
+    [Fact]
+    public void FinancialParityRequiresMatchingGrossCostsAndNetNotOnlyActions()
+    {
+        var actual = Paper("NIFTYCE") with { GrossPnl = 30, Costs = 2, NetPnl = 28 };
+        var matching = PaperSessionFidelity.Compare(new([actual], []), [Fill("NIFTYCE")]);
+        Assert.True(matching.VerifiedFinancialParity);
+        var differentFees = PaperSessionFidelity.Compare(new([actual with { Costs = 3, NetPnl = 27 }], []), [Fill("NIFTYCE")]);
+        Assert.Equal("Recorded actions match", differentFees.Verdict);
+        Assert.False(differentFees.VerifiedFinancialParity);
+        var unknownFees = PaperSessionFidelity.Compare(new([Paper("NIFTYCE")], []), [Fill("NIFTYCE")]);
+        Assert.False(unknownFees.VerifiedFinancialParity);
+    }
+
+    [Fact]
+    public void CompensatingFinancialErrorsCannotPassAnEqualAggregateNet()
+    {
+        var actual = new[] { Paper("NIFTYCE") with { GrossPnl = 40, Costs = 2, NetPnl = 38 },
+            Paper("SENSEXCE") with { GrossPnl = 20, Costs = 2, NetPnl = 18 } };
+        var result = PaperSessionFidelity.Compare(new(actual, []), [Fill("NIFTYCE"), Fill("SENSEXCE")]);
+        Assert.Equal(56, actual.Sum(x => x.NetPnl));
+        Assert.False(result.VerifiedFinancialParity);
+        Assert.All(result.FinancialRows, x => Assert.False(x.Passed));
     }
 
     [Fact]

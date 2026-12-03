@@ -6,6 +6,9 @@ public sealed record FidelityTrade(string Symbol,IReadOnlyList<FidelityAction> A
     public FidelityAction Entry => Actions.First(x=>x.Kind=="Entry");
     public DateTimeOffset? DecisionBarCloseUtc { get; init; }
     public DateTimeOffset? EvaluationStartedAtUtc { get; init; }
+    public decimal? GrossPnl { get; init; }
+    public decimal? Costs { get; init; }
+    public decimal? NetPnl { get; init; }
 }
 public sealed record RecordedPaperSession(IReadOnlyList<FidelityTrade> Trades,IReadOnlyList<string> Gaps);
 public sealed record PaperReplayPreflight(SessionPolicyReceipt? Receipt, string? CaptureExclusion = null, int? PaperTrades = null);
@@ -25,11 +28,18 @@ public sealed record FidelityRow(string Symbol,string Kind,string Finding,Fideli
     public string? DecisionEvidence { get; init; }
     public string? ExecutionEvidence { get; init; }
 }
+public sealed record PaperFinancialFidelity(string Symbol, DateTimeOffset EntryAtUtc,
+    decimal? ActualGross, decimal? ActualCosts, decimal? ActualNet,
+    decimal ReplayGross, decimal ReplayCosts, decimal ReplayNet, bool Passed);
+
 public sealed record PaperSessionFidelity(string Verdict,int PaperTrades,int ReplayTrades,
     IReadOnlyList<string> Gaps,IReadOnlyList<FidelityRow> Rows)
 {
     public FidelityRow? FirstDifference => Rows.FirstOrDefault(x=>x.Finding!="Match");
     public string? Scope { get; init; }
+    public IReadOnlyList<PaperFinancialFidelity> FinancialRows { get; init; } = [];
+    public bool VerifiedFinancialParity => PaperTrades > 0 && Gaps.Count == 0 && Rows.All(x => x.Finding == "Match") &&
+        FinancialRows.Count == PaperTrades && FinancialRows.All(x => x.Passed);
 
     public static PaperSessionFidelity Compare(RecordedPaperSession actual,IReadOnlyList<HistoricalReplayFill> fills,
         IReadOnlyList<HistoricalReplayEntryEvidence>? evidence = null)
@@ -44,7 +54,8 @@ public sealed record PaperSessionFidelity(string Verdict,int PaperTrades,int Rep
             var actions=new List<FidelityAction>{new("Entry",last.EntryAtUtc,last.EntryUnits,last.OriginalEntryPremium.Value,last.Strategy)};
             if(last.AddOnAt is { } at && last.AddOnPremium is { } price) actions.Add(new("Add-on",at,last.AddOnUnits,price));
             actions.AddRange(g.Select(x=>new FidelityAction(x.IsPartialExit?"Partial":"Exit",x.ExitAtUtc,x.Quantity,x.ExitPrice,x.IsPartialExit?null:x.ExitReason)));
-            replay.Add(new(last.Symbol,actions){DecisionBarCloseUtc=last.DecisionAtUtc});
+            replay.Add(new(last.Symbol,actions){DecisionBarCloseUtc=last.DecisionAtUtc,
+                GrossPnl=g.Sum(x=>x.GrossPnl),Costs=g.Sum(x=>x.Costs),NetPnl=g.Sum(x=>x.NetPnl)});
         }
         var rows=new List<FidelityRow>();
         // Match positions before their actions: never pair an exit from another entry.
@@ -53,6 +64,7 @@ public sealed record PaperSessionFidelity(string Verdict,int PaperTrades,int Rep
             (a.DecisionBarCloseUtc is { } left && b.DecisionBarCloseUtc is { } right
                 ? left==right : (a.Entry.At-b.Entry.At).Duration()<=TimeSpan.FromMinutes(1));
         var paired=new HashSet<FidelityTrade>();
+        var financial = new List<PaperFinancialFidelity>();
         foreach(var p in actual.Trades){
             var candidates=replay.Where(r=>Near(p,r)).ToArray();
             if(candidates.Length==0){
@@ -77,6 +89,12 @@ public sealed record PaperSessionFidelity(string Verdict,int PaperTrades,int Rep
                 gaps.Add($"{p.Symbol}: nearby repeated entries cannot be paired uniquely.");rows.Add(new(p.Symbol,"Entry","Ambiguous",p.Entry,null));continue;
             }
             var r=candidates[0];paired.Add(r);
+            static bool Money(decimal? left, decimal? right) => left is { } l && right is { } r &&
+                decimal.Round(l, 2) == decimal.Round(r, 2);
+            var passed = Money(p.GrossPnl, r.GrossPnl) && Money(p.Costs, r.Costs) && Money(p.NetPnl, r.NetPnl) &&
+                Money(p.GrossPnl - p.Costs, p.NetPnl) && Money(r.GrossPnl - r.Costs, r.NetPnl);
+            financial.Add(new(p.Symbol,p.Entry.At,p.GrossPnl,p.Costs,p.NetPnl,
+                r.GrossPnl.GetValueOrDefault(),r.Costs.GetValueOrDefault(),r.NetPnl.GetValueOrDefault(),passed));
             foreach(var kind in p.Actions.Concat(r.Actions).Select(x=>x.Kind).Distinct(StringComparer.Ordinal)){
                 var left=p.Actions.Where(x=>x.Kind==kind).OrderBy(x=>x.At).ToArray();
                 var right=r.Actions.Where(x=>x.Kind==kind).OrderBy(x=>x.At).ToArray();
@@ -103,7 +121,7 @@ public sealed record PaperSessionFidelity(string Verdict,int PaperTrades,int Rep
         var verdict=gaps.Count>0?"Inconclusive":ordered.Length==0?"No trades on either side; fill behavior untested":
             ordered.All(x=>x.Finding=="Match")?"Recorded actions match":
             ordered.All(x=>x.Finding is "Match" or "Fill price only")?"Same actions; modeled fill prices differ":"Action or timing differences";
-        return new(verdict,actual.Trades.Count,replay.Count,gaps.Distinct().ToArray(),ordered);
+        return new(verdict,actual.Trades.Count,replay.Count,gaps.Distinct().ToArray(),ordered) { FinancialRows = financial };
     }
 
     private static string? Reason(string? value) => value switch {

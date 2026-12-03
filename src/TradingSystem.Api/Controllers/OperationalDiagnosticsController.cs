@@ -15,9 +15,23 @@ public sealed class OperationalDiagnosticsController(
     IOperationalAutomationReportReader operationalReports,
     IPaperTradingReportReader paperReports,
     IEngineEvidenceReader engineEvidence,
-    IOptions<ReadOnlyDiagnosticsOptions> options) : ControllerBase
+    IOptions<ReadOnlyDiagnosticsOptions> options,
+    IReplayObservedInputStore? observedInputs = null) : ControllerBase
 {
     private const string ApiKeyHeader = "X-Sarthi-Diagnostics-Key";
+
+    [HttpGet("observed-inputs")]
+    public async Task<ActionResult<ReplayObservedSessionAudit>> GetObservedInputs(
+        [FromQuery] DateOnly date, [FromQuery] string market = "all", CancellationToken cancellationToken = default)
+    {
+        var authorization = AuthorizeRequest();
+        if (authorization is not null) return authorization;
+        if (date == default) return BadRequest("A session date is required.");
+        if (observedInputs is null) return NotFound();
+        try { return Ok(await observedInputs.AuditAsync(date, market, cancellationToken)); }
+        catch (ArgumentOutOfRangeException exception)
+        { ModelState.AddModelError(nameof(market), exception.Message); return ValidationProblem(ModelState); }
+    }
 
     [HttpGet("engine-evidence")]
     public async Task<ActionResult<EngineEvidencePage>> GetEngineEvidence(

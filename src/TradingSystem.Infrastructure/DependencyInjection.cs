@@ -349,6 +349,8 @@ public static class DependencyInjection
                 "Hero Zero paper strategy settings are invalid.")
             .ValidateOnStart();
         services.AddSingleton<TradingEngineEvidenceRecorder>();
+        services.AddSingleton<IReplayMarketDataRecorder>(provider => provider.GetRequiredService<TradingEngineEvidenceRecorder>());
+        services.AddScoped<IReplayObservedInputStore, EfReplayObservedInputStore>();
         services.AddHostedService(provider => provider.GetRequiredService<TradingEngineEvidenceRecorder>());
         services.AddHostedService(provider => ActivatorUtilities.CreateInstance<HeroZeroPaperTradingService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
         services.AddOptions<IntradayExpansionPairOptions>()

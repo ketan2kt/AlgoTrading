@@ -1,0 +1,150 @@
+using System.Text.Json;
+
+namespace TradingSystem.Application.Execution;
+
+public sealed record ReplayResolvedDecision(ReplayDecisionObservation Observation,
+    IReadOnlyDictionary<string, IReadOnlyList<ReplayInputValue>> Inputs);
+public sealed record ReplayObservedInputReadResult(int VerifiedObservations, int UnsupportedObservations,
+    IReadOnlyList<string> Issues)
+{
+    public bool SealedInputTails { get; init; }
+    public bool CompleteInputJournal => SealedInputTails && VerifiedObservations > 0 &&
+        UnsupportedObservations == 0 && Issues.Count == 0;
+}
+
+// Reconstruct exact referenced versions, not the latest/final market rows. The
+// callback can run production policies independently; recorded outcomes are NOT
+// entry instructions. Gaps in one stream do not discard another market's data.
+public static class ReplayObservedInputReader
+{
+    public static ReplayObservedInputReadResult Read(IReadOnlyList<ReplayInputFrame> frames,
+        Action<ReplayResolvedDecision> evaluate, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(frames);
+        ArgumentNullException.ThrowIfNull(evaluate);
+        var issues = new List<string>();
+        var streams = new Dictionary<(string, string, string, Guid), Stream>();
+        var rejected = new HashSet<(string, string, string, Guid)>();
+        // Archive batch retries may repeat byte-identical frames. Their content
+        // content hash is the idempotency key; conflicting sequences still fail.
+        var unique = frames.DistinctBy(x => x.Hash, StringComparer.Ordinal).ToArray();
+        foreach (var invalid in frames.Where(x => !ReplayInputTape.HasValidIntegrity(x)))
+        { rejected.Add(Key(invalid)); issues.Add(invalid.Market + ": input frame checksum failed."); }
+        foreach (var group in unique.GroupBy(Key))
+        {
+            token.ThrowIfCancellationRequested();
+            try { if (!rejected.Contains(group.Key)) streams.Add(group.Key, new Stream(group.OrderBy(x => x.Sequence).ToArray())); }
+            catch (Exception exception) when (exception is InvalidDataException or JsonException)
+            { rejected.Add(group.Key); issues.Add(group.Key + ": invalid or incomplete input chain."); }
+        }
+        var verified = 0;
+        var unsupported = 0;
+        var observations = new List<ReplayDecisionObservation>();
+        foreach (var frame in unique.Where(x => x.Series == "decision-events")
+                     .OrderBy(x => x.ObservedAtUtc).ThenBy(x => x.Market, StringComparer.Ordinal)
+                     .ThenBy(x => x.Engine, StringComparer.Ordinal).ThenBy(x => x.Sequence))
+        {
+            token.ThrowIfCancellationRequested();
+            if (rejected.Contains(Key(frame))) { unsupported++; continue; }
+            var value = frame.Upserts.SingleOrDefault(x => x.Key == "observation");
+            if (value is null) { unsupported++; issues.Add("Decision event payload is missing."); continue; }
+            ReplayDecisionObservation? observation;
+            try { observation = JsonSerializer.Deserialize<ReplayDecisionObservation>(value.Json); }
+            catch (JsonException) { observation = null; }
+            if (observation is null || observation.Market != frame.Market || observation.Engine != frame.Engine ||
+                observation.ObservedAtUtc > frame.ObservedAtUtc)
+            { unsupported++; issues.Add("Decision event identity or clock is invalid."); continue; }
+            var heads = new Dictionary<string, ReplayInputFrame>(StringComparer.Ordinal);
+            var resolved = new Dictionary<string, IReadOnlyList<ReplayInputValue>>(StringComparer.Ordinal);
+            foreach (var reference in observation.Inputs)
+            {
+                var key = (frame.Market, frame.Engine, reference.Series, reference.Epoch);
+                if (!streams.TryGetValue(key, out var stream)) continue;
+                var head = stream.Find(reference.Sequence);
+                if (head is null || head.Hash != reference.Hash || head.BuildVersion != frame.BuildVersion) continue;
+                heads[reference.Series] = head;
+                resolved[reference.Series] = stream.SnapshotAt(reference.Sequence);
+            }
+            var failures = ReplayDecisionInputValidation.Validate(observation, heads);
+            if (failures.Count != 0)
+            { unsupported++; issues.AddRange(failures.Select(x => frame.Market + ": " + x)); continue; }
+            evaluate(new(observation, resolved));
+            observations.Add(observation);
+            verified++;
+        }
+        var sealedHeads = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var frame in unique.Where(x => x.Series == "session-seal" && !rejected.Contains(Key(x))))
+        {
+            var payload = frame.Upserts.SingleOrDefault(x => x.Key == "seal");
+            try
+            {
+                var seal = payload is null ? null : JsonSerializer.Deserialize<ReplayInputSessionSeal>(payload.Json);
+                if (seal is null || seal.Market != frame.Market || seal.Engine != frame.Engine ||
+                    seal.SealedAtUtc != frame.ObservedAtUtc ||
+                    seal.Date != DateOnly.FromDateTime(frame.ObservedAtUtc.ToOffset(TimeSpan.FromHours(5.5)).DateTime) ||
+                    TimeOnly.FromDateTime(seal.SealedAtUtc.ToOffset(TimeSpan.FromHours(5.5)).DateTime) < new TimeOnly(15, 35))
+                    throw new InvalidDataException("Session seal identity/clock is invalid.");
+                foreach (var head in seal.Heads)
+                {
+                    if (!streams.TryGetValue((seal.Market, seal.Engine, head.Series, head.Epoch), out var stream) ||
+                        stream.Find(head.Sequence) is not { } target || target.Hash != head.Hash ||
+                        target.ObservedAtUtc > seal.SealedAtUtc)
+                        throw new InvalidDataException("Session seal references an unavailable input head.");
+                    sealedHeads.Add(head.Hash);
+                }
+            }
+            catch (Exception exception) when (exception is InvalidDataException or JsonException)
+            { issues.Add(frame.Market + ": end-of-session seal is invalid."); }
+        }
+        var tails = unique.Where(x => x.Series != "session-seal").GroupBy(Key).Select(x => x.MaxBy(y => y.Sequence)!).ToArray();
+        var sealedTails = tails.Length > 0 && tails.All(x => sealedHeads.Contains(x.Hash));
+        if (!sealedTails) issues.Add("Input journal is not sealed through its recorded tails; individual usable observations remain available.");
+        if (sealedTails)
+        {
+            foreach (var market in observations.Where(x => x.Engine == "regular")
+                         .GroupBy(x => (x.Market, Date: DateOnly.FromDateTime(x.ObservedAtUtc.ToOffset(TimeSpan.FromHours(5.5)).DateTime))))
+            {
+                var open = new DateTimeOffset(market.Key.Date.ToDateTime(new TimeOnly(9, 15)), TimeSpan.FromHours(5.5)).ToUniversalTime();
+                var close = open.AddHours(6);
+                var cursor = open;
+                foreach (var cycle in market.GroupBy(x => x.CycleId)
+                             .Select(x => (Start: x.Min(y => y.CycleStartedAtUtc), End: x.Max(y => y.ObservedAtUtc)))
+                             .OrderBy(x => x.Start))
+                {
+                    if (cycle.End < open || cycle.Start > close) continue;
+                    if (cycle.Start - cursor > TimeSpan.FromSeconds(5))
+                        issues.Add(FormattableString.Invariant($"{market.Key.Market}: decision-clock gap {cursor:O} to {cycle.Start:O}."));
+                    if (cycle.End > cursor) cursor = cycle.End;
+                }
+                if (close - cursor > TimeSpan.FromSeconds(5))
+                    issues.Add(FormattableString.Invariant($"{market.Key.Market}: decision clock ends at {cursor:O}, before the required {close:O}."));
+            }
+        }
+        return new(verified, unsupported, issues.Distinct(StringComparer.Ordinal).ToArray()) { SealedInputTails = sealedTails };
+    }
+
+    private static (string, string, string, Guid) Key(ReplayInputFrame frame) =>
+        (frame.Market, frame.Engine, frame.Series, frame.Epoch);
+
+    private sealed class Stream
+    {
+        private readonly ReplayInputFrame[] frames;
+        private ReplayInputTape cursor = new();
+        private int index;
+        public Stream(ReplayInputFrame[] frames)
+        {
+            this.frames = frames;
+            // Validate once, including tails that no decision happened to reference.
+            var validation = new ReplayInputTape();
+            foreach (var frame in frames) validation.Apply(frame);
+        }
+        public ReplayInputFrame? Find(long sequence) => sequence >= 1 && sequence <= frames.Length
+            ? frames[checked((int)sequence - 1)] : null;
+        public IReadOnlyList<ReplayInputValue> SnapshotAt(long sequence)
+        {
+            if (sequence < index) { cursor = new(); index = 0; }
+            while (index < sequence) cursor.Apply(frames[index++]);
+            return cursor.Snapshot;
+        }
+    }
+}

@@ -12,7 +12,9 @@ internal static class NormalSessionReplayStudy
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented=true };
     internal sealed record Settings(string ContractPrefix, DateOnly ContractExpiry, int LotSize,
-        int Lots, bool RequireDisplayedFillSize = true);
+        int Lots, bool RequireDisplayedFillSize = true,
+        int MaximumQuoteAgeSeconds = 30, decimal EntrySlippagePercent = .0005m,
+        decimal ExitSlippagePercent = .0005m);
     public static void Run(string directory, string day, string market, string label, string output, string? windowStart = null)
     {
         if (market is not ("nifty" or "sensex")) throw new ArgumentException("Unsupported market");
@@ -23,7 +25,8 @@ internal static class NormalSessionReplayStudy
         var future = symbol + "-VOLUME-ONLY";
         using var charts = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"chart-inputs.json")));
         var chart = charts.RootElement.GetProperty(market);
-        var history = chart.GetProperty("candles").EnumerateArray().Where(c=>c.GetProperty("isClosed").GetBoolean())
+        var history = chart.GetProperty("candles").EnumerateArray().Where(c=>c.GetProperty("isClosed").GetBoolean() &&
+                ReplayStudySessionInputs.RegularSession(c.GetProperty("openTimeUtc").GetDateTimeOffset()))
             .Select(c=>new HistoricalReplayBar(c.GetProperty("openTimeUtc").GetDateTimeOffset(),60,
                 c.GetProperty("open").GetDecimal(),c.GetProperty("high").GetDecimal(),
                 c.GetProperty("low").GetDecimal(),c.GetProperty("close").GetDecimal()){Symbol=symbol})
@@ -72,17 +75,17 @@ internal static class NormalSessionReplayStudy
                 s.EndsWith("CE",StringComparison.Ordinal)?InstrumentType.CallOption:InstrumentType.PutOption,
                 expiry,decimal.Parse(s[prefix.Length..^2],System.Globalization.CultureInfo.InvariantCulture),lotSize,.05m)).ToArray();
         var admission = new NiftyOptionAdmissionSettings(true,1.5m,500m,100m,100m,10m,1m,8,5000m,200000m,1500m,
-            new(9,15),new(15,0),new(15,15),30,30,true,.35m,1m,.60m,false);
+            new(9,15),new(15,0),new(15,15),settings.MaximumQuoteAgeSeconds,settings.MaximumQuoteAgeSeconds,true,.35m,1m,.60m,false);
         IHistoricalReplayPortfolioPolicy entry = market=="nifty"
             ? new HistoricalNiftySignalPolicy(Guid.Empty,symbol,future,date,previousClose,new(9,30),4,2,60,lots,
                 contracts,new(),new MarketRegimeEngine(new()),IndexStrategyPortfolio.Create(new(){EnforceDailyTradeLimits=false},new()),admission)
             : new HistoricalSensexSignalPolicy(Guid.Empty,date,future,new(new(9,15),new(15,0),new(15,15),lots,60,10m,30),contracts);
         var volumeEntry = new VolumeOnlyEntry(entry, future, volumes);
         IHistoricalReplayPortfolioPolicy policy = market=="nifty"
-            ? new HistoricalNiftyPositionPolicy(volumeEntry,new(new(15,15),true,true,true,true,.60m,true,.55m,3,true,.80m,30,30,60,true),
+            ? new HistoricalNiftyPositionPolicy(volumeEntry,new(new(15,15),true,true,true,true,.60m,true,.55m,3,true,.80m,settings.MaximumQuoteAgeSeconds,settings.MaximumQuoteAgeSeconds,60,true),
                 ticks:contracts.ToDictionary(c=>c.TradingSymbol,c=>c.TickSize))
             : new HistoricalMarketOptionPositionPolicy(volumeEntry,market,symbol,new(new(15,15),true,true,true,.55m,3,true,.80m,30,30,60,true),contracts);
-        var parameters = new HistoricalReplayParameters(.10m,.10m,.0005m,.0005m,375,0)
+        var parameters = new HistoricalReplayParameters(.10m,.10m,settings.EntrySlippagePercent,settings.ExitSlippagePercent,375,0)
             {RequireDisplayedFillSize=settings.RequireDisplayedFillSize,AllowModeledHistoricalCosts=true};
         typeof(HistoricalReplayParameters).GetProperty("AllowObservedBackupBooks",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(parameters,true);
         var evidence = new List<HistoricalReplayEntryEvidence>();

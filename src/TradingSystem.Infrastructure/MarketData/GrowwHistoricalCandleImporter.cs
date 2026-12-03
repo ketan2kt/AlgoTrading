@@ -2,12 +2,13 @@ using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using TradingSystem.Application.Broker;
+using TradingSystem.Application.MarketData;
 using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-public sealed class GrowwHistoricalCandleImporter(TradingDbContext dbContext)
+public sealed class GrowwHistoricalCandleImporter(TradingDbContext dbContext, IReplayMarketDataRecorder? replayRecorder = null)
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
@@ -80,6 +81,8 @@ public sealed class GrowwHistoricalCandleImporter(TradingDbContext dbContext)
         try
         {
             if (added.Count > 0) await dbContext.SaveChangesAsync(cancellationToken);
+            if (replayRecorder is not null && added.Count > 0)
+                await replayRecorder.RecordNativeCandlesAsync(instrument, added, cancellationToken);
             return added.Count;
         }
         catch (DbUpdateException error) when (retryConcurrentInsert && error.InnerException is PostgresException

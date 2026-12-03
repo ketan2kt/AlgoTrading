@@ -1,0 +1,64 @@
+using System.Text.Json;
+using TradingSystem.Application.Execution;
+
+namespace TradingSystem.Infrastructure.Diagnostics;
+
+internal sealed partial class TradingEngineEvidenceRecorder
+{
+    private readonly AsyncLocal<ReplayCycle?> replayCycle = new();
+
+    public IDisposable BeginReplayCycle(string market, string engine, string kind,
+        DateTimeOffset startedAtUtc)
+    {
+        var prior = replayCycle.Value;
+        replayCycle.Value = new ReplayCycle(market, engine, kind, startedAtUtc);
+        return new ReplayCycleScope(() => replayCycle.Value = prior);
+    }
+
+    private sealed class ReplayCycleScope(Action restore) : IDisposable
+    {
+        private bool disposed;
+        public void Dispose() { if (!disposed) { disposed = true; restore(); } }
+    }
+
+    private sealed class ReplayCycle(string market, string engine, string kind, DateTimeOffset startedAtUtc)
+    {
+        public Guid Id { get; } = Guid.NewGuid();
+        public string Market { get; } = market;
+        public string Engine { get; } = engine;
+        public string Kind { get; } = kind;
+        public DateTimeOffset StartedAtUtc { get; } = startedAtUtc;
+        public Dictionary<string, ReplayInputReference> Inputs { get; } = new(StringComparer.Ordinal);
+        public List<string> Failures { get; } = [];
+    }
+
+    private void LinkReplayInput(string market, string engine, ReplayInputFrame frame)
+    {
+        var cycle = replayCycle.Value;
+        if (cycle is null || cycle.Market != market || cycle.Engine != engine) return;
+        cycle.Inputs[frame.Series] = new(frame.Series, frame.Epoch, frame.Sequence,
+            frame.Hash, frame.Source, frame.ObservedAtUtc);
+    }
+
+    public async Task RecordReplayEventAsync(string market, string engine, string phase,
+        string status, DateTimeOffset engineAtUtc, object safeEvidence, CancellationToken token)
+    {
+        var cycle = replayCycle.Value;
+        if (cycle is null || cycle.Market != market || cycle.Engine != engine) return;
+        try
+        {
+        var observation = new ReplayDecisionObservation(cycle.Id, market, engine, cycle.Kind,
+            cycle.StartedAtUtc, clock.GetUtcNow(), engineAtUtc, phase, status,
+            JsonSerializer.Serialize(safeEvidence), cycle.Inputs.Values.OrderBy(x => x.Series, StringComparer.Ordinal).ToArray(),
+            cycle.Failures.ToArray());
+        await RecordReplayInputAsync(market, engine, "decision-events", "System",
+            [new ReplayInputValue("observation", JsonSerializer.Serialize(observation))], token,
+            linkToCycle: false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            cycle.Failures.Add("decision-events: serialization failed.");
+            LogReplayInputFailure(logger, market, phase, exception);
+        }
+    }
+}

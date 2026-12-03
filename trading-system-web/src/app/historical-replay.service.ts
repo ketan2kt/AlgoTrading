@@ -113,7 +113,11 @@ export function replayProposal(base:HistoricalNormalPolicyConfiguration,trial:Re
 }
 export interface HistoricalNormalReplayReport {
   paperFidelity?:{verdict:string;paperTrades:number;replayTrades:number;gaps:string[];scope?:string|null;
-    rows:FidelityRow[];firstDifference:FidelityRow|null}|null;
+    rows:FidelityRow[];firstDifference:FidelityRow|null;
+    verifiedFinancialParity?:boolean;
+    financialRows?:{symbol:string;entryAtUtc:string;actualGross:number|null;actualCosts:number|null;actualNet:number|null;
+      replayGross:number;replayCosts:number;replayNet:number;passed:boolean}[]}|null;
+  verifiedActualBaseline?:boolean;
   experimentFinding?:string|null;
   verifiedControlWithFills?:boolean;
   baselineBuildId:string|null;proposalBuildId:string|null;

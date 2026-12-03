@@ -53,6 +53,8 @@ internal sealed partial class AutomatedPaperTradingService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            using var replayCycle = evidenceRecorder.BeginReplayCycle("nifty", "regular", "evaluation",
+                timeProvider.GetUtcNow());
             try
             {
                 await RunCycleAsync(stoppingToken);
@@ -115,6 +117,14 @@ internal sealed partial class AutomatedPaperTradingService(
             .GetRequiredService<ITradingLotConfigurationService>()
             .GetAsync(cancellationToken)).NiftyLots;
         cycleInputs["configuredLots"] = configuredLots;
+        await evidenceRecorder.RecordReplayConfigurationAsync("nifty", "regular", new
+        {
+            configuredLots, options.Value.Enabled, options.Value.MinimumSignalCandles,
+            options.Value.MinimumFuturesConfirmationCandles, options.Value.EntryWindowStart,
+            options.Value.EntryCutoff, marketOptions.Value.CandleIntervalSeconds,
+            marketOptions.Value.MaximumAgeSeconds, NiftyEntryTrialProfile.Version
+            , automation = options.Value
+        }, cancellationToken);
         var live = scope.ServiceProvider.GetRequiredService<IOptions<LiveNiftyOptions>>().Value;
         var instrument = await db.Instruments.AsNoTracking().SingleOrDefaultAsync(value =>
             value.Exchange == live.Exchange && value.TradingSymbol == live.TradingSymbol &&
@@ -185,6 +195,10 @@ internal sealed partial class AutomatedPaperTradingService(
             .OrderByDescending(value => value.SourceTimestampUtc).FirstOrDefaultAsync(cancellationToken);
         var fresh = latest is not null && now - latest.ReceivedAtUtc <=
             TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
+        await evidenceRecorder.RecordReplaySnapshotAsync("nifty", "regular", "underlying-observation",
+            latest?.Source ?? "Unavailable", new { instrument.Id, engineAtUtc = now, fresh,
+                price = latest?.Price, sourceAtUtc = latest?.SourceTimestampUtc,
+                receivedAtUtc = latest?.ReceivedAtUtc }, cancellationToken);
         cycleInputs["spotSourceAtUtc"] = latest?.SourceTimestampUtc;
         cycleInputs["spotReceivedAtUtc"] = latest?.ReceivedAtUtc;
         cycleInputs["maximumQuoteAgeSeconds"] = marketOptions.Value.MaximumAgeSeconds;
@@ -239,6 +253,9 @@ internal sealed partial class AutomatedPaperTradingService(
 
                 // LTP is the position's market mark shown on the dashboard. The bid remains the
                 // conservative executable value used for exits and protective-price evaluation.
+                await evidenceRecorder.RecordReplaySnapshotAsync("nifty", "regular", "management-option-quote",
+                    optionQuote.Source, new { instrumentId = optionInstrument.Id,
+                        optionInstrument.TradingSymbol, quote = optionQuote }, cancellationToken);
                 var displayPrice = optionQuote.LastPrice > 0
                     ? optionQuote.LastPrice
                     : optionQuote.BidPrice;
@@ -306,6 +323,8 @@ internal sealed partial class AutomatedPaperTradingService(
                 value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd)
             .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
         cycleInputs["spotCandleCount"] = candles.Count;
+        await evidenceRecorder.RecordReplayCandlesAsync("nifty", "regular", "spot-session",
+            candles, cancellationToken);
         cycleInputs["minimumSpotCandles"] = options.Value.MinimumSignalCandles;
         if (candles.Count < options.Value.MinimumSignalCandles)
         {
@@ -338,6 +357,8 @@ internal sealed partial class AutomatedPaperTradingService(
                 value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd)
             .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
         cycleInputs["futureCandleCount"] = confirmationCandles.Count;
+        await evidenceRecorder.RecordReplayCandlesAsync("nifty", "regular", "future-confirmation",
+            confirmationCandles, cancellationToken);
         cycleInputs["minimumFutureCandles"] = options.Value.MinimumFuturesConfirmationCandles;
         if (confirmationCandles.Count < options.Value.MinimumFuturesConfirmationCandles)
         {
@@ -378,6 +399,8 @@ internal sealed partial class AutomatedPaperTradingService(
             .OrderByDescending(group => group.Key).Take(5)
             .OrderBy(group => group.Key).SelectMany(group => group.OrderBy(value => value.OpenTimeUtc))
             .ToArray();
+        await evidenceRecorder.RecordReplayCandlesAsync("nifty", "regular", "spot-prior-sessions",
+            previousSessionCandles, cancellationToken);
         var previousClose = previousSessionCandles.LastOrDefault()?.Close;
         cycleInputs["previousClose"] = previousClose;
         if (previousClose is null)
@@ -606,7 +629,7 @@ internal sealed partial class AutomatedPaperTradingService(
             underlyingRiskDistance = strategyContext.CurrentPrice * strategyContext.AtrPercent / 100m;
         var optionInterest = await OptionOpenInterestEntryContext.EvaluateAsync(db, instrument.Id,
             signal.Direction, strategyContext.CurrentPrice, underlyingRiskDistance, now,
-            cancellationToken, relaxedNiftyEntries: true);
+            cancellationToken, relaxedNiftyEntries: true, replayEvidence: evidenceRecorder);
         var optionInterestOutcome = !optionInterest.Available
             ? "OptionOpenInterestUnavailable"
             : optionInterest.Permitted
@@ -766,6 +789,8 @@ internal sealed partial class AutomatedPaperTradingService(
         var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
         var quote = await growwGateway.GetQuoteAsync(new GrowwQuoteRequest(
             "NSE", "FNO", selectedOption.TradingSymbol), cancellationToken);
+        await evidenceRecorder.RecordReplaySnapshotAsync("nifty", "regular", "entry-option-quote", quote.Source,
+            new { selectedOption.TradingSymbol, selectedOption.InstrumentId, quote }, cancellationToken);
         if (DataSource != latestCandle.Source)
         {
             lastEvaluatedCandleUtc = null;
@@ -934,6 +959,10 @@ internal sealed partial class AutomatedPaperTradingService(
             selectedOption.InstrumentId, Direction.Buy, decision.ApprovedQuantity,
             pricing.EntryPrice), cancellationToken);
         var entry = await paperControl.ProcessNextFillAsync(entryReference, cancellationToken);
+        await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PaperFill", "Entry",
+            entry.UpdatedAtUtc, new { positionId = signal.SignalId, entryReference, entry.State,
+                entry.AverageFillPrice, entry.FilledQuantity, decision.FinalStopLoss,
+                decision.FinalTarget, pricing.EntryPrice }, cancellationToken);
         if (entry.State != OrderState.Filled)
             throw new InvalidOperationException($"Paper option entry ended in state {entry.State}.");
         scope.ServiceProvider.GetRequiredService<LiveExecutionWakeSignal>().Notify();
@@ -1119,6 +1148,9 @@ internal sealed partial class AutomatedPaperTradingService(
                 await broker.SubmitAsync(new(addOnReference, open.Entry.InstrumentId,
                     open.Entry.Direction, optionInstrument.LotSize, price), cancellationToken);
                 var addOn = await paperControl.ProcessNextFillAsync(addOnReference, cancellationToken);
+                await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PaperFill", "AddOn",
+                    addOn.UpdatedAtUtc, new { positionId = open.Signal.SignalId, addOnReference,
+                        addOn.AverageFillPrice, addOn.FilledQuantity }, cancellationToken);
                 if (addOn.FilledQuantity > 0)
                     await TracePaperProtectionAsync(researchDb, open.Signal.SignalId, underlyingInstrumentId,
                         effectiveStop, open.RemainingQuantity + addOn.FilledQuantity, addOn.UpdatedAtUtc, cancellationToken);
@@ -1160,6 +1192,9 @@ internal sealed partial class AutomatedPaperTradingService(
                                 value.OpenTimeUtc < sessionEnd)
                 .OrderByDescending(value => value.OpenTimeUtc).Take(30)
                 .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
+            await evidenceRecorder.RecordCurrentReplayCandlesAsync("failed-setup-candles", underlyingBars, cancellationToken);
+            await evidenceRecorder.RecordCurrentReplaySnapshotAsync("failed-setup-underlying", latestUnderlying?.Source ?? "Unavailable",
+                new { latestUnderlying?.Price, latestUnderlying?.ReceivedAtUtc, latestUnderlying?.SourceTimestampUtc }, cancellationToken);
             var observedAt = timeProvider.GetUtcNow();
             if (latestUnderlying is not null && latestUnderlying.ReceivedAtUtc <= observedAt &&
                 observedAt - latestUnderlying.ReceivedAtUtc <=
@@ -1214,6 +1249,11 @@ internal sealed partial class AutomatedPaperTradingService(
             open.Entry.Direction, price, entryPrice, open.StopLoss,
             open.TotalQuantity, optionInstrument.LotSize, exitPlan, options.Value.PartialProfitEnabled,
             open.PartialExit is not null, exitReason);
+        await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PositionDecision", exitReason.ToString(),
+            timeProvider.GetUtcNow(), new { positionId = open.Signal.SignalId, price, entryPrice,
+                initialRiskPerUnit, effectiveStop, open.Target, open.TotalQuantity, open.RemainingQuantity,
+                partialQuantity, manualExitRequested, killSwitchActive, fresh, underlyingFresh,
+                invalidation, confirmedFailedSetup, extendBeyondTarget }, cancellationToken);
         if (partialQuantity > 0)
         {
             var partialReference = $"{open.Signal.SignalId:N}-PARTIAL";
@@ -1221,6 +1261,9 @@ internal sealed partial class AutomatedPaperTradingService(
             await broker.SubmitAsync(new(partialReference, open.Entry.InstrumentId, partialDirection,
                 partialQuantity, price), cancellationToken);
             var partialFill = await paperControl.ProcessNextFillAsync(partialReference, cancellationToken);
+            await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PaperFill", "Partial",
+                partialFill.UpdatedAtUtc, new { positionId = open.Signal.SignalId, partialReference,
+                    partialFill.AverageFillPrice, partialFill.FilledQuantity }, cancellationToken);
             if (partialFill.FilledQuantity > 0)
                 await TracePaperProtectionAsync(researchDb, open.Signal.SignalId, underlyingInstrumentId,
                     effectiveStop, open.RemainingQuantity - partialFill.FilledQuantity, partialFill.UpdatedAtUtc, cancellationToken);
@@ -1258,6 +1301,9 @@ internal sealed partial class AutomatedPaperTradingService(
         await broker.SubmitAsync(new(exitReference, open.Entry.InstrumentId, exitDirection,
             open.RemainingQuantity, price), cancellationToken);
         var exit = await paperControl.ProcessNextFillAsync(exitReference, cancellationToken);
+        await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PaperFill", "Final",
+            exit.UpdatedAtUtc, new { positionId = open.Signal.SignalId, exitReference,
+                exit.AverageFillPrice, exit.FilledQuantity, exitReason }, cancellationToken);
         var grossPnl = (exit.AverageFillPrice!.Value - entryPrice) *
                        open.RemainingQuantity * multiplier;
         if (open.PartialExit?.AverageFillPrice is { } partialPrice)
@@ -1333,7 +1379,11 @@ internal sealed partial class AutomatedPaperTradingService(
                 value.OpenTimeUtc < sessionEnd && value.OpenTimeUtc <= completedBefore)
             .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
         if (candles.Count < 21)
+        {
+            await evidenceRecorder.RecordCurrentReplayCandlesAsync("invalidation-candles", candles, cancellationToken);
             return new(false, 0m, ["At least 21 completed Nifty candles are required."]);
+        }
+        await evidenceRecorder.RecordCurrentReplayCandlesAsync("invalidation-candles", candles, cancellationToken);
         if (evaluatedAt - candles[^1].OpenTimeUtc.AddSeconds(interval) >
             TimeSpan.FromSeconds(interval + marketOptions.Value.MaximumAgeSeconds))
             return new(false, 0m, ["Completed Nifty candles are stale."]);
@@ -1696,6 +1746,10 @@ internal sealed partial class AutomatedPaperTradingService(
         MarketStructureQualitySnapshot? shadowStructure = null)
     {
         var recordedStrategyId = signal?.StrategyId ?? strategy.StrategyId;
+        await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "EntryDecision", outcome,
+            candleTimeUtc, new { instrumentId, currentPrice, openingRangeHigh, openingRangeLow,
+                vwap, fastEma, slowEma, atrPercent, relativeFuturesVolume, regime,
+                failedConditions, signal, option, optionPremium, shadowStructure }, cancellationToken);
         var recordedStrategyVersion = signal?.StrategyVersion ?? strategy.Version;
         // Keep every decision stage: the unique evaluation row retains only the first stage.
         var auditOutcome = $"EntryStage:{outcome}";

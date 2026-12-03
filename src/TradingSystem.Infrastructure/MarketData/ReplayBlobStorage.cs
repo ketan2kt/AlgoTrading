@@ -48,6 +48,7 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
     private readonly SemaphoreSlim feedHydrateGate = new(1, 1);
     private readonly SemaphoreSlim policyHydrateGate = new(1, 1);
     private readonly ReplayQuoteCacheBudget quoteCache;
+    private readonly ReplayQuoteCacheBudget inputCache;
     private readonly Dictionary<string, (long Length, DateTime Modified)> uploaded = new(StringComparer.Ordinal);
     internal readonly string Root;
     public string CacheRoot { get; }
@@ -95,6 +96,8 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
                 ? Path.Combine(Path.GetTempPath(), "sarthi-replay-cache") : Path.Combine(Root, "remote"));
         quoteCache = new ReplayQuoteCacheBudget(Path.Combine(CacheRoot, "quotes"),
             configuration.GetValue<long?>("ReplayStorage:MaximumQuoteCacheBytes") ?? 3L * 1024 * 1024 * 1024);
+        inputCache = new ReplayQuoteCacheBudget(Path.Combine(CacheRoot, "inputs"),
+            configuration.GetValue<long?>("ReplayStorage:MaximumInputCacheBytes") ?? 1024L * 1024 * 1024);
         recorder = configuration["ApplicationRole"] == "ReplayRecorder";
         independentBackup = UpstoxIndependentCaptureService.Enabled(configuration);
         var endpoint = configuration["ReplayStorage:ContainerUri"];
@@ -341,7 +344,7 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
     private async Task PublishAsync(CancellationToken token)
     {
         if (container is null) return;
-        foreach (var category in recorder ? new[] { "quotes", "feed", "policies" } : new[] { "policies", "quotes" })
+        foreach (var category in recorder ? new[] { "quotes", "feed", "policies" } : new[] { "policies", "quotes", "inputs" })
         {
             var directory = Path.Combine(Root, category);
             if (!Directory.Exists(directory)) continue;
@@ -369,11 +372,11 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
                     if ((file.Length, file.LastWriteTimeUtc) != signature) continue;
                     uploaded[relative] = signature;
                     LastUploadAtUtc = clock.GetUtcNow();
-                    if (category == "quotes" && !recorder && ++websiteQuoteUploads >= 24) break;
+                    if (category is "quotes" or "inputs" && !recorder && ++websiteQuoteUploads >= 24) break;
                 }
                 // Only evict verified uploaded quote spool files from older days.
                 // Keep manifests/builds and today's spool; never delete cloud history.
-                if (category == "quotes" && DateOnly.TryParseExact(file.Name.AsSpan(0, Math.Min(10, file.Name.Length)),
+                if (category is "quotes" or "inputs" && DateOnly.TryParseExact(file.Name.AsSpan(0, Math.Min(10, file.Name.Length)),
                         "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) &&
                     date < DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5)).DateTime).AddDays(-1))
                 {
@@ -401,6 +404,10 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
     {
         if (relative.Contains("..", StringComparison.Ordinal) || relative.Contains('\\') || relative.StartsWith('/')) return false;
         var parts = relative.Split('/');
+        if (parts.Length == 2 && parts[0] == "inputs")
+            return parts[1].Length == 53 && parts[1][10] == '-' &&
+                DateOnly.TryParseExact(parts[1].AsSpan(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) &&
+                Guid.TryParseExact(parts[1].AsSpan(11, 32), "N", out _) && parts[1].EndsWith(".ndjson.gz", StringComparison.Ordinal);
         if (parts.Length == 2 && parts[0] is "quotes" or "feed")
             return parts[1].Length >= 10 && DateOnly.TryParseExact(parts[1][..10], "yyyy-MM-dd", CultureInfo.InvariantCulture,
                 DateTimeStyles.None, out _) && (parts[0] == "feed" ? parts[1].EndsWith(".json", StringComparison.Ordinal) :
@@ -410,6 +417,7 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
     }
 
     public IDisposable Pin(DateOnly tradingDate) => quoteCache.Pin(tradingDate);
+    internal IDisposable PinInputs(DateOnly tradingDate) => inputCache.Pin(tradingDate);
 
     public Task HydrateAsync(string category, DateOnly? tradingDate, CancellationToken token) =>
         HydrateCoreAsync(category, tradingDate, streamingOnly: false, token);
@@ -432,9 +440,9 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
     {
         var date = tradingDate;
         if (container is null) return;
-        if (category is not ("quotes" or "feed" or "policies") || category != "policies" && date is null)
+        if (category is not ("quotes" or "feed" or "policies" or "inputs") || category != "policies" && date is null)
             throw new ArgumentException("A bounded archive category/date is required.");
-        using var pinned = date is { } requested ? Pin(requested) : null;
+        using var pinned = date is { } requested ? category == "inputs" ? inputCache.Pin(requested) : Pin(requested) : null;
         var hydrateGate = category switch
         {
             "quotes" => quoteHydrateGate, "feed" => feedHydrateGate, _ => policyHydrateGate
@@ -443,10 +451,10 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
         await hydrateGate.WaitAsync(token);
         try
         {
-            if (category == "quotes")
+            if (category is "quotes" or "inputs")
             {
                 var disk = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(CacheRoot))!);
-                quoteCache.Reserve(0, disk.IsReady ? disk.AvailableFreeSpace : -1, MinimumFreeDiskBytes);
+                (category == "inputs" ? inputCache : quoteCache).Reserve(0, disk.IsReady ? disk.AvailableFreeSpace : -1, MinimumFreeDiskBytes);
             }
             var prefix = category + "/" + (policyId is null
                 ? date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : policyId + "/");
@@ -483,7 +491,7 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
                 var free = drive.IsReady ? drive.AvailableFreeSpace : -1;
                 // Reserve all simultaneous temporary files before any download
                 // starts. The hydration gate holds until every task has exited.
-                if (category == "quotes") quoteCache.Reserve(bytes, free, MinimumFreeDiskBytes);
+                if (category is "quotes" or "inputs") (category == "inputs" ? inputCache : quoteCache).Reserve(bytes, free, MinimumFreeDiskBytes);
                 else if (free >= 0 && free < bytes + MinimumFreeDiskBytes)
                     throw new IOException("Replay cache needs additional free space; cloud history is retained.");
                 await Task.WhenAll(pendingDownloads.Select(value => DownloadAsync(value.Item, value.Path, value.Hash)));

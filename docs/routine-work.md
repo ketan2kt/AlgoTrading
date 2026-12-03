@@ -16,6 +16,83 @@ or after the lockfile changes. The helper uses the pinned Node and .NET runtimes
 in `.tools` when present; otherwise they must be on PATH. .NET follows `global.json`.
 PostgreSQL integration tests require Docker and `RUN_POSTGRES_TESTS=true`.
 CI retains its full checks and dependency audits; the helper does not replace CI.
+
+### As-observed replay inputs
+
+The regular engines now have a separate input-journal implementation using the
+existing durable analysis spool and idempotent SystemEvents storage. Its event
+types are `ReplayInput.<market>.regular`, `.positions` and `.market-data`, with `ReplayInputFrame` details. It is not
+returned by the existing EngineEvidence endpoint; do not infer it is absent or
+complete from that endpoint. The existing diagnostics-key boundary protects
+`/api/internal/diagnostics/observed-inputs?date=yyyy-MM-dd&market=all`; it returns
+per-market integrity summaries, not credentials or raw inputs.
+
+Each market/engine/series/day starts a new explicit checkpoint epoch. Subsequent
+frames store native candle revisions/removals and source changes as deltas,
+with observed clocks, sequence numbers and preceding/state/frame hashes. Replay
+uses `ReplayInputTape.Apply` to reconstruct the exact observed values. Missing,
+reordered or modified frames reject; never silently bridge epochs. Unchanged
+input polls have minute heartbeats; these are NOT decision/execution clocks.
+Only allowlisted market-data fields and paper configuration are captured; never
+serialize application configuration, connection strings or broker credentials.
+
+Capture covers exact queried spot/prior-session rows, Nifty/Sensex futures,
+safe paper options/lots, OI, quote and underlying/exit inputs. Async-isolated
+cycle IDs link decisions and paper fill observations to exact input heads.
+Native candle ingestion is also journaled while entry evaluation is occupied;
+both providers retain separate identities. No competing subscription is opened.
+Recording ends at15:35; after15:40 the worker seals stable heads, drains bounded
+200-row/16MB batches and audits all three sequentially. Changed late heads cause
+a new seal/audit rather than a stale success receipt. New private gzip archives
+under `inputs/` are mirrored/checksummed by the existing uploader; originals are
+evicted only after verified upload, under the existing older-day policy. Missing
+database frames can be recovered from this private copy within a1GB input cache.
+
+Use export source `Observed` for bounded streaming NDJSON, then
+`EntryRunnerReplayStudy --observed-input-audit <ndjson-or-gzip-directory> <new-output>`.
+It reports load/audit timings, exact-version integrity and missing intervals.
+Input integrity is NOT strategy/fill parity. The normal comparison's existing
+paper fidelity now checks per-trade gross, charges and net as well as actions;
+`VerifiedFinancialParity`/`VerifiedActualBaseline` remain false for missing or
+different financial evidence. Never seed outcomes into an independent policy.
+Observed-clock/paper-execution integration and a complete new-session ledger
+match remain required before claiming full replay fixed or a strategy benefit.
+
+### Recorded-source inputs for offline entry comparisons
+
+`tools/ReplayInputExport` is an operator-only, bounded database export, not a
+web endpoint or scheduler. Run its built DLL with `<yyyy-MM-dd> Groww|Upstox|Observed
+<new-output-file>` through the authorized secure operations environment. It reads
+the existing connection configuration in memory (or `REPLAY_EXPORT_DATABASE`),
+uses a repeatable-read **read-only** transaction with statement/lock timeouts,
+and refuses to overwrite output. Never print or save the connection string.
+It exports seven days of one-minute index candles and the selected dated
+confirmation future's volume separately for all three indexes, with provider,
+future identity and export provenance. It does not certify complete coverage,
+freeze strategy settings, or reconstruct intraday provider switches.
+The export excludes pre-open/after-close candles (regular session 09:15–15:30
+IST) and includes the dated `PaperPositionOpened` evidence, bounded to 1,000
+receipts. Use the receipt's reasons/entry route, not the generic position strategy
+label, to distinguish primary and supplemental entries. The offline study loaders
+apply the same regular-session restriction to older native exports.
+
+Use this rather than display-fallback chart candles when the engine used a
+different provider. Existing chronological study tools reuse the production
+`HistoricalQuoteProjection`, preserving real Groww quote receipts and valid
+Upstox index observations; old quote caches have a distinct version. Neither
+quotes nor missing depth are synthesized. Compare both policy binaries against
+identical inputs and costs; report unsupported fills separately from completed
+windows, and do not equate reconstructed-policy P&L with the actual ledger.
+Before calling a scenario an actual-trade improvement, run the original policy
+against the same session and compare independent output to the closed ledger:
+`EntryRunnerReplayStudy --actual-parity <daily-diagnostics.json> <market>
+<baseline-replay.json> <new-audit.json>`. It compares individual entry/exit times,
+prices, quantity, gross, charges and net, and rejects omitted/phantom trades or
+unsupported execution. Aggregate proximity is not parity. A mismatch leaves
+verified improvement unavailable; never add a modeled difference to actual P&L
+or mix unchanged actual markets into a claimed full-replay result. Native final
+bars are not an as-of input tape: retain provider switches and candle/futures
+revisions as separate unresolved requirements where those versions are absent.
 For a deployment whose successful CI run is visible by URL but not yet in GitHub's
 workflow-list index, pass its run number with `deploy -Ref main -RunId <number>`.
 The helper verifies the run's branch, event, commit, result and checked package

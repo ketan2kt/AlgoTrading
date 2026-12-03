@@ -32,13 +32,14 @@ public sealed class HistoricalNiftySignalPolicy(
     // quote and risk policies. The discovery-only constructor is not certified.
     public bool ProductionPolicyParityVerified => admissionSettings is not null;
 
-    public string CodeVersion => $"nifty-signal-adapter-v22:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{NiftyOpeningBreakFreshnessPolicy.Version}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
+    public string CodeVersion => $"nifty-signal-adapter-v23:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{NiftyOpeningBreakFreshnessPolicy.Version}/entry-quality-context-v1/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
     {
         spotSymbol, futuresSymbol, tradingDate, previousClose,
         openingRangeEnd, minimumSpotCandles, minimumFuturesCandles,
         candleIntervalSeconds, lots, optionSelection, admissionSettings,
         EntrySelectivityProfile = NiftyEntryTrialProfile.Version,
+        EntryQualitySnapshot = "production-direction-neutral-v1",
         EntryChainVersion = EntryChainConsistencyPolicy.Version,
         SessionMoveVersion = SessionMoveQualityPolicy.Version,
         MorningEntryQualityVersion = NiftyMorningEntryQualityPolicy.Version,
@@ -162,9 +163,9 @@ public sealed class HistoricalNiftySignalPolicy(
             .Select(value => (DateTimeOffset?)value.ExitAtUtc).FirstOrDefault();
         if (!StructuralReentryPolicy.Evaluate(recent, signal.Direction,
                 priorSameDirectionExit, persistentDirection, relaxedNiftyEntries: true).Permitted) return [];
-        var structure = MarketStructureQualityAnalyzer.Analyze(recent, signal.Direction,
-            context.CurrentPrice, vwap, atr, openingHigh, openingLow,
-            Math.Abs(signal.ProposedEntry - signal.ProposedStopLoss));
+        // Production evaluates entry quality from the direction-neutral feature
+        // snapshot, without substituting the strategy's proposed risk distance.
+        var structure = NiftySignalFeaturePolicy.EntryStructure(context);
         var sessionBars = spot.Select(ToStrategyBar).ToArray();
         var previousSessions = frame.Market.CompletedBars
             .Where(value => value.Symbol == spotSymbol &&

@@ -20,6 +20,7 @@ public sealed record HistoricalNormalReplayComparisonReport(
     public string? ExperimentFinding { get; init; }
     public bool VerifiedControlWithFills { get; init; }
     public PaperSessionFidelity? PaperFidelity { get; init; }
+    public bool VerifiedActualBaseline => PaperFidelity?.VerifiedFinancialParity == true;
 }
 
 // Read-only archive + pure policies. Never resolve a broker, production engine,

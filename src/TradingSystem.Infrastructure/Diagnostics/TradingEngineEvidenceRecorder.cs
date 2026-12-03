@@ -13,14 +13,18 @@ namespace TradingSystem.Infrastructure.Diagnostics;
 
 internal sealed partial class TradingEngineEvidenceRecorder(
     IServiceScopeFactory scopeFactory, TimeProvider clock,
-    ILogger<TradingEngineEvidenceRecorder> logger) : BackgroundService
+    ILogger<TradingEngineEvidenceRecorder> logger, AnalysisEvidenceSpool? evidenceSpool = null) : BackgroundService,
+        TradingSystem.Application.MarketData.IReplayMarketDataRecorder
 {
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly ConcurrentDictionary<string, (string Signature, DateTimeOffset At)> recorded = new();
-    private readonly AnalysisEvidenceSpool spool = new(Path.Combine(
+    private readonly AnalysisEvidenceSpool spool = evidenceSpool ?? new(Path.Combine(
         Environment.GetEnvironmentVariable("HOME") ?? AppContext.BaseDirectory,
         "data", "analysis-evidence"));
     private readonly ConcurrentQueue<AnalysisEvidenceRecord> emergencyQueue = new();
+    private readonly ReplayInputArchiveSpool replayArchive = new(Path.Combine(
+        Environment.GetEnvironmentVariable("HOME") ?? AppContext.BaseDirectory,
+        "data", "historical-replay", "inputs"));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -32,17 +36,21 @@ internal sealed partial class TradingEngineEvidenceRecorder(
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         { LogPersistenceFailure(logger, exception); }
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30), clock);
+        // Input revisions can arrive more often than the old minute diagnostic
+        // heartbeat. Drain bounded batches off-loop before they form a backlog.
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5), clock);
         do
         {
             try
             {
-                await spool.FlushAsync(PersistAsync, stoppingToken);
+                await SealReplayInputsAsync(stoppingToken);
+                await spool.FlushBatchAsync(PersistBatchAsync, stoppingToken);
                 while (emergencyQueue.TryPeek(out var pending))
                 {
                     await PersistAsync(pending, stoppingToken);
                     emergencyQueue.TryDequeue(out _);
                 }
+                await AuditReplayInputsOnceAsync(stoppingToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             { LogPersistenceFailure(logger, exception); }
@@ -53,6 +61,7 @@ internal sealed partial class TradingEngineEvidenceRecorder(
         string status, string reason, DateTimeOffset atUtc, object evidence,
         CancellationToken token)
     {
+        await RecordReplayEventAsync(market, engine, phase, status, atUtc, evidence, token);
         var local = atUtc.ToOffset(TimeSpan.FromHours(5.5));
         if (status is not ("Disabled" or "Faulted") &&
             (local.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
@@ -94,6 +103,20 @@ internal sealed partial class TradingEngineEvidenceRecorder(
             LogPersistenceFailure(logger, exception);
         }
         finally { gate.Release(); }
+    }
+
+    private async Task PersistBatchAsync(IReadOnlyList<AnalysisEvidenceRecord> records, CancellationToken token)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var ids = records.Select(x => x.Id).ToArray();
+        var existing = await db.SystemEvents.AsNoTracking().Where(x => ids.Contains(x.Id))
+            .Select(x => x.Id).ToHashSetAsync(token);
+        db.SystemEvents.AddRange(records.Where(x => !existing.Contains(x.Id)).Select(record =>
+            new SystemEvent(record.Id, record.Severity, record.EventType, record.Message,
+                record.OccurredAtUtc, record.DetailsJson)));
+        await db.SaveChangesAsync(token);
+        await replayArchive.AppendBatchAsync(records, token);
     }
 
     private async Task PersistAsync(AnalysisEvidenceRecord record, CancellationToken token)

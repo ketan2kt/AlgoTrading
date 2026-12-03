@@ -13,7 +13,7 @@ internal static class ReplayStudyQuoteCache
     internal sealed record Receipt(string Key, bool Hit, double FingerprintSeconds,
         double ReadSeconds, int Quotes);
     internal static Receipt? LastReceipt { get; private set; }
-    private const string Version = "replay-study-quotes-v1";
+    private const string Version = "replay-study-quotes-v2-shared-projection";
 
     internal static HistoricalReplayQuote[] Read(string directory, string date,
         string prefix, string underlying, IReadOnlySet<string>? selectedSymbols,
