@@ -10,6 +10,7 @@ public sealed record ReplayDecisionObservation(Guid CycleId, string Market, stri
     IReadOnlyList<ReplayInputReference> Inputs, IReadOnlyList<string> CaptureFailures)
 {
     public Guid ProcessInstanceId { get; init; }
+    public DateTimeOffset? PolicyAtUtc { get; init; }
 }
 
 public static class ReplayDecisionInputValidation
@@ -20,6 +21,8 @@ public static class ReplayDecisionInputValidation
         var failures = new List<string>(observation.CaptureFailures);
         if (observation.CycleId == Guid.Empty || observation.CycleStartedAtUtc > observation.ObservedAtUtc)
             failures.Add("The evaluation cycle clock is invalid.");
+        if (observation.PolicyAtUtc is { } policyAt && (policyAt < observation.CycleStartedAtUtc || policyAt > observation.ObservedAtUtc))
+            failures.Add("The original policy clock is outside its captured phase.");
         foreach (var reference in observation.Inputs)
         {
             if (!availableHeads.TryGetValue(reference.Series, out var frame) ||

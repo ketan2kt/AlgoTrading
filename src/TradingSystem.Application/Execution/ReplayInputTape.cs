@@ -13,7 +13,12 @@ public sealed record ReplayInputFrame(string Version, string BuildVersion, Guid 
     string Market, string Engine, string Series, string Source,
     DateTimeOffset ObservedAtUtc, bool Checkpoint, string? PreviousHash,
     IReadOnlyList<ReplayInputValue> Upserts, IReadOnlyList<string> Removed,
-    string StateHash, string Hash);
+    string StateHash, string Hash)
+{
+    // Omit on legacy frames so their original hashes remain reproducible.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PolicyBuildId { get; init; }
+}
 
 // The same reducer is used by capture and replay. Prepare is side-effect free:
 // capture advances it only AFTER the existing durable spool confirms append.
@@ -47,7 +52,7 @@ public sealed class ReplayInputTape
                 .OrderBy(x => x.Key, StringComparer.Ordinal)
                 .Select(x => new ReplayInputValue(x.Key, x.Value)).ToArray(),
             values.Keys.Where(x => !next.ContainsKey(x)).Order(StringComparer.Ordinal).ToArray(),
-            Digest(next), "");
+            Digest(next), "") { PolicyBuildId = typeof(ReplayInputTape).Module.ModuleVersionId.ToString("N") };
         ValidateIdentity(frame);
         return frame with { Hash = Hash(frame) };
     }

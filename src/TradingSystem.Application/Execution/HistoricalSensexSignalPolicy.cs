@@ -45,7 +45,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     {
         var now = frame.Market.AvailableAtUtc;
         if (frame.Market.ObservedEvaluation?.AllowsEntry("SENSEX") == false) return new([], "OtherEngineClock");
-        var local = now.ToOffset(IndiaOffset);
+        var local = frame.Market.EvaluationAtUtc.ToOffset(IndiaOffset);
         var time = TimeOnly.FromDateTime(local.DateTime);
         if (DateOnly.FromDateTime(local.DateTime) != tradingDate || settings.Lots <= 0 ||
             !IndexEntryWindowPolicy.AllowsEntry(time, settings.EntryStart, settings.EntryCutoff)) return new([], "EntryWindow");

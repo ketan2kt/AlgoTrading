@@ -193,7 +193,7 @@ public sealed class HistoricalMarketOptionPositionPolicy(
                 frame.Market.LatestQuotes[underlyingSymbol].SourceReceivedAtUtc ?? frame.Market.LatestQuotes[underlyingSymbol].AvailableAtUtc,
                 Bars(frame, true, "failed-setup-candles").TakeLast(30).ToArray(), settings.CandleIntervalSeconds,
                 settings.MaximumUnderlyingAgeSeconds).ShouldExit;
-        var forced = TimeOnly.FromDateTime(frame.Market.AvailableAtUtc.ToOffset(IndiaOffset).DateTime)
+        var forced = TimeOnly.FromDateTime(frame.Market.EvaluationAtUtc.ToOffset(IndiaOffset).DateTime)
             >= settings.ForcedExit;
         return MarketOptionPositionPolicy.Decide(Direction.Buy, price, position.EntryPrice,
             position.StopPrice, position.TargetPrice, Risk(position), position.Quantity,

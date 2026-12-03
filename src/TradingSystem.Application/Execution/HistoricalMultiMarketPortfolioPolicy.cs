@@ -150,6 +150,7 @@ public sealed class HistoricalMultiMarketPortfolioPolicy :
             .ToArray();
         var ownMarket = frame.Market with
         {
+            PolicyAtUtc = frame.Market.ObservedEvaluation?.PolicyAt(market),
             CompletedBars = ProjectBars(frame.Market.CompletedBars, market),
             LatestQuotes = frame.Market.LatestQuotes.Where(value =>
                     Owns(market, value.Key)).ToDictionary(value => value.Key,

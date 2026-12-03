@@ -40,7 +40,7 @@ public sealed class HistoricalBankNiftySignalPolicy(
         ArgumentNullException.ThrowIfNull(frame);
         var asOf = frame.Market.AvailableAtUtc;
         if (frame.Market.ObservedEvaluation?.AllowsEntry("BANKNIFTY") == false) return [];
-        var local = asOf.ToOffset(IndiaOffset);
+        var local = frame.Market.EvaluationAtUtc.ToOffset(IndiaOffset);
         if (DateOnly.FromDateTime(local.DateTime) != tradingDate ||
             !IndexEntryWindowPolicy.AllowsEntry(TimeOnly.FromDateTime(local.DateTime),
                 entryStart, entryCutoff) || lots <= 0 || candleIntervalSeconds <= 0 ||

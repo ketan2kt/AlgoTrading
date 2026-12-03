@@ -126,6 +126,115 @@ public sealed class ReplayCycleCaptureContractTests
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("sensex")]
+    [InlineData("bank-nifty")]
+    public async Task RestartSealsSurvivingOldEpochsWithoutWaivingMissingFrames(string market)
+    {
+        var directory = Directory.CreateTempSubdirectory("replay-tail-recovery-").FullName;
+        try
+        {
+            var spool = new AnalysisEvidenceSpool(directory);
+            var clock = new MovingClock();
+            async Task Capture()
+            {
+                using var recorder = new TradingEngineEvidenceRecorder(new NoDatabase(), clock,
+                    NullLogger<TradingEngineEvidenceRecorder>.Instance, spool);
+                using var cycle = recorder.BeginReplayCycle(market, "regular", "entry", clock.GetUtcNow());
+                await recorder.RecordReplayConfigurationAsync(market, "regular", new { lots = 1 }, CancellationToken.None);
+                await recorder.RecordReplayEventAsync(market, "regular", "CycleCompleted", "Observed", clock.GetUtcNow(), new { }, CancellationToken.None);
+            }
+            await Capture();
+            clock.At = clock.At.AddSeconds(5);
+            await Capture(); // new recorder instance, same durable volume
+            clock.At = new(2026, 12, 4, 10, 10, 0, TimeSpan.Zero);
+            using var recovered = new TradingEngineEvidenceRecorder(new NoDatabase(), clock,
+                NullLogger<TradingEngineEvidenceRecorder>.Instance, spool);
+            await recovered.SealReplayInputsAsync(CancellationToken.None);
+            var frames = new List<ReplayInputFrame>();
+            await spool.FlushBatchAsync((rows, _) =>
+            {
+                frames.AddRange(rows.Select(row => JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson)!));
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+            var audited = ReplayObservedInputReader.Read(frames, _ => { });
+            Assert.True(audited.SealedInputTails);
+            Assert.Equal(2, audited.VerifiedObservations);
+            Assert.False(audited.CompleteInputJournal); // deliberately short sample, not a full-day claim
+            var seal = JsonSerializer.Deserialize<ReplayInputSessionSeal>(Assert.Single(frames, x => x.Series == "session-seal").Upserts.Single().Json)!;
+            Assert.Equal(4, seal.Heads.Count);
+
+            // A proposed tail whose frame did not reach durable storage cannot
+            // certify the old complete tail after a failed append/restart.
+            var missing = new ReplayInputTape().Prepare(market, "regular", "missing-frame", "Groww", clock.At.AddMinutes(-10), []);
+            await new ReplayInputTailStore(Path.Combine(directory, "input-tails")).SaveAsync(missing, CancellationToken.None);
+            await recovered.SealReplayInputsAsync(CancellationToken.None);
+            await spool.FlushBatchAsync((rows, _) =>
+            {
+                frames.AddRange(rows.Select(row => JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson)!));
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+            var invalid = ReplayObservedInputReader.Read(frames, _ => { });
+            Assert.False(invalid.CompleteInputJournal);
+            Assert.Contains(invalid.Issues, x => x.Contains("seal is invalid", StringComparison.Ordinal));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("nifty", "NIFTY")]
+    [InlineData("sensex", "SENSEX")]
+    [InlineData("bank-nifty", "BANKNIFTY")]
+    public async Task CapturedExecutionClocksKeepTheirSymbolAndOriginalPolicyTime(string market, string index)
+    {
+        var directory = Directory.CreateTempSubdirectory("replay-execution-clocks-").FullName;
+        try
+        {
+            var spool = new AnalysisEvidenceSpool(directory);
+            var clock = new MovingClock();
+            var policyAt = clock.At.AddSeconds(-1);
+            using var recorder = new TradingEngineEvidenceRecorder(new NoDatabase(), clock,
+                NullLogger<TradingEngineEvidenceRecorder>.Instance, spool);
+            using var cycle = recorder.BeginReplayCycle(market, "regular", "entry", policyAt);
+            await recorder.RecordReplaySnapshotAsync(market, "regular", "underlying-observation", "Groww",
+                new { engineAtUtc = policyAt, fresh = true, price = 100m, receivedAtUtc = policyAt, sourceAtUtc = policyAt }, CancellationToken.None);
+            await recorder.RecordReplaySnapshotAsync(market, "regular", "entry-option-quote", "Groww",
+                new { TradingSymbol = index + "100CE", quote = new TradingSystem.Application.Broker.GrowwQuote(100, null, 99, 100, 101, 100, null, null, null) }, CancellationToken.None);
+            var entryAt = clock.At;
+            await recorder.RecordCurrentReplayExecutionClockAsync("Entry", entryAt, CancellationToken.None);
+            clock.At = clock.At.AddMilliseconds(150);
+            await recorder.RecordReplaySnapshotAsync(market, "regular", "management-option-quote", "Groww",
+                new { TradingSymbol = index + "200PE", quote = new TradingSystem.Application.Broker.GrowwQuote(100, null, 99, 100, 101, 100, null, null, null) }, CancellationToken.None);
+            await recorder.RecordCurrentReplayExecutionClockAsync("Exit", clock.At, CancellationToken.None);
+            var frames = new List<ReplayInputFrame>();
+            await spool.FlushBatchAsync((rows, _) =>
+            {
+                frames.AddRange(rows.Select(row => JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson)!));
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+            var timeline = HistoricalObservedInputTimeline.Build(frames, index, null);
+            Assert.Equal(2, timeline.Evaluations.Count);
+            Assert.All(timeline.Evaluations, x =>
+            {
+                Assert.Equal(policyAt, x.PolicyAtUtc);
+                Assert.True(x.RequireExecutionClocks);
+                var entry = Assert.Single(x.ExecutionClocks, y => y.Kind == "Entry");
+                Assert.Equal(index + "100CE", entry.Symbol);
+                Assert.Equal(entryAt, entry.AtUtc);
+            });
+            Assert.Equal(index + "200PE", Assert.Single(timeline.Evaluations[^1].ExecutionClocks, x => x.Kind == "Exit").Symbol);
+            Assert.All(frames, x => Assert.NotNull(x.PolicyBuildId));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private sealed class MovingClock : TimeProvider
+    {
+        public DateTimeOffset At { get; set; } = new(2026, 12, 4, 4, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => At;
+    }
+
     private sealed class NoDatabase : IServiceScopeFactory
     {
         public IServiceScope CreateScope() => throw new InvalidOperationException("Capture must not access the database synchronously.");

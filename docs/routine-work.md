@@ -88,6 +88,20 @@ receipt and the dated contract universe must exist. It does not grant general
 candidate coverage for changed strategies or bypass per-trade/action/cost/P&L
 reconciliation. Management-only evidence cannot certify a full regular session.
 
+Clock protocol v3 keeps policy-evaluation and raw pre-execution clocks separate
+from journal availability. Original-policy paper fills wait for an explicit
+execution clock and entry-quote provenance; recorded prices/quantities/outcomes
+never instruct the policy. Availability and source-age checks remain mandatory.
+Nifty's final revalidation clock/rows are retained separately from entry bars.
+Entry snapshots never overlay invalidation, failed-setup or continuation arrays.
+
+Website journal tails persist in `analysis-evidence/input-tails/`, one atomic
+receipt per dated stream epoch, BEFORE its frame append. A restart can seal all
+surviving epoch tails; a receipt pointing at an unpersisted frame fails validation
+instead of certifying an earlier tail. Frame `PolicyBuildId` binds original-policy
+verification to the selected approved module MVID. Mixed builds reject completeness;
+legacy unbound frames are not retroactively certified by new metadata.
+
 ### Recorded-source inputs for offline entry comparisons
 
 `tools/ReplayInputExport` is an operator-only, bounded database export, not a

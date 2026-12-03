@@ -1,0 +1,42 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-03T21:35:28.3604293+05:30",
+  "market": "sensex",
+  "from": "2026-12-03",
+  "to": "2026-12-03",
+  "removeStrategies": [
+    "__no_removed_route__"
+  ],
+  "historicalRegularEntries": 7,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 7,
+  "sessions": [
+    {
+      "Date": "2026-12-03",
+      "RegularEntries": 7
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 3,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex directional pullback participation",
+      "count": 2,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex controlled early pullback",
+      "count": 1,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex persistent directional thesis",
+      "count": 1,
+      "removed": false
+    }
+  ],
+  "limitation": "Reuses the Dec3 read-only diagnostics receipt, not a fresh production query. Four-defect replay correction only: separate entry/management bars, logical/availability/execution clocks, durable epoch tails, and selected-build binding. Production entry/exit calculations, live broker execution, risk, stops, sizing and switches are unchanged; website journal telemetry samples raw clocks and final revalidation inputs only. Counts show observed routes, not strategy improvement or actual full-session financial parity."
+}

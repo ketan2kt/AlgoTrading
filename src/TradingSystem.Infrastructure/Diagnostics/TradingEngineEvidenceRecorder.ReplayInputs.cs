@@ -28,8 +28,23 @@ internal sealed partial class TradingEngineEvidenceRecorder
         [new ReplayInputValue("configuration", JsonSerializer.Serialize(safeConfiguration))], token);
 
     public Task RecordReplaySnapshotAsync(string market, string engine, string series, string source,
-        object safeSnapshot, CancellationToken token) => RecordReplayInputAsync(market, engine, series, source,
-        [new ReplayInputValue("snapshot", JsonSerializer.Serialize(safeSnapshot))], token);
+        object safeSnapshot, CancellationToken token)
+    {
+        var json = JsonSerializer.Serialize(safeSnapshot);
+        if (series == "underlying-observation" && replayCycle.Value is { } cycle)
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.TryGetProperty("engineAtUtc", out var at) && at.TryGetDateTimeOffset(out var policyAt))
+                cycle.PolicyAtUtc = policyAt;
+        }
+        if (series is "entry-option-quote" or "management-option-quote" && replayCycle.Value is { } quoteCycle)
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.TryGetProperty("TradingSymbol", out var symbol) && symbol.GetString() is { } value)
+                quoteCycle.QuoteSymbols[series] = value;
+        }
+        return RecordReplayInputAsync(market, engine, series, source, [new ReplayInputValue("snapshot", json)], token);
+    }
 
     public Task RecordCurrentReplaySnapshotAsync(string series, string source, object safeSnapshot,
         CancellationToken token) => replayCycle.Value is { } cycle
@@ -80,6 +95,7 @@ internal sealed partial class TradingEngineEvidenceRecorder
                 JsonSerializer.Serialize(frame));
             // Reuse the fsync/rename spool and idempotent database insert. No
             // database write or broker request is added to the decision loop.
+            await new ReplayInputTailStore(Path.Combine(spool.Root, "input-tails")).SaveAsync(frame, token);
             await spool.AppendAsync(record, token);
             tape.Apply(frame);
             replayInputs[key] = tape;

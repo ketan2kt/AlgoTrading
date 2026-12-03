@@ -117,6 +117,7 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
                 SessionPolicyReceipt.Create(receipt.Date, receipt.ObservedAt, receipt.BuildId, request.Baseline).Fingerprint != receipt.Fingerprint ||
                 SessionPolicyReceipt.Create(receipt.Date, receipt.ObservedAt, receipt.BuildId, request.Proposal).Fingerprint != receipt.Fingerprint)
                 throw new InvalidDataException("Observed verification cannot substitute different code, settings or policy receipts.");
+            foreach (var slice in slices.Values) ReplayObservedInputReader.RequirePolicyBuild(slice.Session.ObservedInputFrames, receipt.BuildId);
         }
         var sessions = slices.Values.Select(value => value.Session).ToArray();
         var result = request.ObservedOriginalPolicyInputs

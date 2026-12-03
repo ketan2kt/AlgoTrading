@@ -832,6 +832,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
         var recordedStrategy = decision.Strategy;
         var filledAt = timeProvider.GetUtcNow();
+        await evidenceRecorder.RecordCurrentReplayExecutionClockAsync("Entry", filledAt, cancellationToken);
         if (filledAt - quoteReceivedAt > TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds))
         {
             await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "EntryQuoteExpired",
@@ -1136,6 +1137,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             return;
         }
         var filledAt = timeProvider.GetUtcNow();
+        await evidenceRecorder.RecordCurrentReplayExecutionClockAsync("Entry", filledAt, cancellationToken);
         var position = new MarketPaperPosition(Guid.NewGuid(), market.Code, underlying.Id,
             execution.Id, BankNiftyFailedSetupCooldownPolicy.Strategy, Direction.Buy,
             quantity, entry, stop, target, filledAt);

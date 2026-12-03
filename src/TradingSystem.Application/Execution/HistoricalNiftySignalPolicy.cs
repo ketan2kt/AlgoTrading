@@ -72,7 +72,7 @@ public sealed class HistoricalNiftySignalPolicy(
         if (DateOnly.FromDateTime(asOf.ToOffset(IndiaOffset).DateTime) != tradingDate ||
             previousClose <= 0m || lots <= 0 || candleIntervalSeconds <= 0)
             return [];
-        var indiaTime = TimeOnly.FromDateTime(asOf.ToOffset(IndiaOffset).DateTime);
+        var indiaTime = TimeOnly.FromDateTime(frame.Market.EvaluationAtUtc.ToOffset(IndiaOffset).DateTime);
         if (admissionSettings is not null &&
             !IndexEntryWindowPolicy.AllowsEntry(indiaTime,
                 admissionSettings.EntryWindowStart,
@@ -342,12 +342,15 @@ public sealed class HistoricalNiftySignalPolicy(
                 TimeSpan.FromSeconds(admissionSettings.MaximumOptionQuoteAgeSeconds))
             return null;
         var originalDecisionAt = pending.StrategyDecisionAtUtc ?? pending.DecidedAtUtc;
+        var revalidation = frame.Market.ObservedEvaluation?.RevalidationFor("NIFTY");
+        if (revalidation?.SourceChanged == true) return null;
+        var checkedAt = revalidation?.AtUtc ?? frame.Market.EvaluationAtUtc;
         if (NiftyFinalEntryTimingPolicy.RequiresRefresh(originalDecisionAt,
-                frame.Market.AvailableAtUtc, candleIntervalSeconds) &&
+                checkedAt, candleIntervalSeconds) &&
             (pending.UnderlyingDirection is not { } direction ||
              !NiftyFinalEntryTimingPolicy.Evaluate(originalDecisionAt,
-                 frame.Market.AvailableAtUtc, candleIntervalSeconds,
-                 CurrentSession(frame.Market.CompletedBars, spotSymbol)
+                 checkedAt, candleIntervalSeconds,
+                 revalidation?.Bars ?? CurrentSession(frame.Market.CompletedBars, spotSymbol)
                      .Select(ToStrategyBar).ToArray(), direction).Permitted)) return null;
         var quote = new GrowwQuote(optionQuote.LastPrice,
             optionQuote.AvailableAtUtc.ToUnixTimeMilliseconds(),

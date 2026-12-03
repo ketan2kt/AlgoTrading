@@ -17,6 +17,12 @@ public sealed record ReplayObservedInputReadResult(int VerifiedObservations, int
 // entry instructions. Gaps in one stream do not discard another market's data.
 public static class ReplayObservedInputReader
 {
+    public static void RequirePolicyBuild(IReadOnlyList<ReplayInputFrame> frames, string buildId)
+    {
+        if (frames.Count == 0 || frames.Any(x => x.PolicyBuildId != buildId))
+            throw new InvalidDataException("Observed frames are not bound to the selected original policy build.");
+    }
+
     public static ReplayObservedInputReadResult Read(IReadOnlyList<ReplayInputFrame> frames,
         Action<ReplayResolvedDecision> evaluate, CancellationToken token = default)
     {
@@ -28,6 +34,9 @@ public static class ReplayObservedInputReader
         // Archive batch retries may repeat byte-identical frames. Their content
         // content hash is the idempotency key; conflicting sequences still fail.
         var unique = frames.DistinctBy(x => x.Hash, StringComparer.Ordinal).ToArray();
+        if (unique.Select(x => x.BuildVersion).Distinct(StringComparer.Ordinal).Skip(1).Any() ||
+            unique.Select(x => x.PolicyBuildId).Distinct(StringComparer.Ordinal).Skip(1).Any())
+            issues.Add("Input journal contains different application builds; one original policy cannot certify this session.");
         foreach (var configuration in unique.Where(x => x.Series == "configuration").GroupBy(x => (x.Market, x.Engine)))
             if (configuration.Select(x => x.StateHash).Distinct(StringComparer.Ordinal).Skip(1).Any())
                 issues.Add(configuration.Key.Market + ": configuration changed inside the session; a single frozen policy is not certified.");
@@ -87,14 +96,16 @@ public static class ReplayObservedInputReader
                     seal.Date != DateOnly.FromDateTime(frame.ObservedAtUtc.ToOffset(TimeSpan.FromHours(5.5)).DateTime) ||
                     TimeOnly.FromDateTime(seal.SealedAtUtc.ToOffset(TimeSpan.FromHours(5.5)).DateTime) < new TimeOnly(15, 35))
                     throw new InvalidDataException("Session seal identity/clock is invalid.");
+                var verifiedHeads = new List<string>();
                 foreach (var head in seal.Heads)
                 {
                     if (!streams.TryGetValue((seal.Market, seal.Engine, head.Series, head.Epoch), out var stream) ||
                         stream.Find(head.Sequence) is not { } target || target.Hash != head.Hash ||
                         target.ObservedAtUtc > seal.SealedAtUtc)
                         throw new InvalidDataException("Session seal references an unavailable input head.");
-                    sealedHeads.Add(head.Hash);
+                    verifiedHeads.Add(head.Hash);
                 }
+                foreach (var hash in verifiedHeads) sealedHeads.Add(hash);
             }
             catch (Exception exception) when (exception is InvalidDataException or JsonException)
             { issues.Add(frame.Market + ": end-of-session seal is invalid."); }

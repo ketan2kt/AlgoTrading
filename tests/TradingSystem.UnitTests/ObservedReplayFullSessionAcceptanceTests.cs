@@ -60,7 +60,7 @@ public sealed class ObservedReplayFullSessionAcceptanceTests(ITestOutputHelper o
                             x.Volume, IsValid = true }))).ToArray());
                 var quote = new GrowwQuote(premium, receipt.ToUnixTimeMilliseconds(), premium - .05m, 1000,
                     premium + .05m, 1000, 10000, 10000, null) { Source = source, ObservedAtUtc = receipt };
-                Append(engine, "management-option-quote", source, receipt,
+                Append(engine, engine == "regular" ? "entry-option-quote" : "management-option-quote", source, receipt,
                     [new("snapshot", JsonSerializer.Serialize(new { TradingSymbol = contract, quote }))]);
                 var references = tapes.Where(x => x.Key.Engine == engine).Select(x => x.Value.Head!)
                     .Where(x => x.Series != "decision-events").Select(x => new ReplayInputReference(x.Series, x.Epoch,
@@ -75,6 +75,7 @@ public sealed class ObservedReplayFullSessionAcceptanceTests(ITestOutputHelper o
                     OfferQuantity = 1000, Volume = 10000, OpenInterest = 10000, SourceAtUtc = receipt };
                 direct.Add(new(time, time, index, engine, native)
                 { CycleId = eventCycle, ProcessInstanceId = instance, ObservedQuotes = [observedQuote],
+                    EntryQuoteSymbols = engine == "regular" ? [contract] : [],
                     EvaluateEntry = engine == "regular", ManagedSymbols = engine == "positions" ? [contract] : null,
                     ExcludedManagedSymbols = engine == "regular" && index == "NIFTY" ? [contract] : [] });
             }

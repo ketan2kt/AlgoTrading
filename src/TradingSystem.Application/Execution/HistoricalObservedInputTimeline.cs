@@ -26,7 +26,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
         var integrity = ReplayObservedInputReader.Read(frames, value =>
         {
             cycles[value.Observation.CycleId] = value;
-            if (value.Observation.Phase is "PositionDecision" or "EntryDecision" or "CompletedCandles") phases.Add(value);
+            if (value.Observation.Phase is "PositionDecision" or "EntryDecision" or "CompletedCandles" or "ExecutionClock") phases.Add(value);
             CaptureQuotes(value);
             if (value.Inputs.TryGetValue("option-interest", out var oi))
             {
@@ -62,6 +62,18 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
         {
             token.ThrowIfCancellationRequested();
             var observation = cycle.Observation;
+            var policyAt = observation.PolicyAtUtc ?? observation.CycleStartedAtUtc;
+            var executionClocks = new List<ReplayExecutionClock>();
+            foreach (var input in cycle.Inputs.Where(x => x.Key.StartsWith("execution-clock-", StringComparison.Ordinal)))
+            {
+                var sampled = JsonSerializer.Deserialize<ReplayExecutionClock>(input.Value.Single().Json, Options)!;
+                var series = sampled.Kind == "Entry" ? "entry-option-quote" : "management-option-quote";
+                if (!cycle.Inputs.TryGetValue(series, out var quoteInput)) continue;
+                var symbol = sampled.Symbol ?? JsonSerializer.Deserialize<QuoteInput>(quoteInput.Single().Json, Options)!.TradingSymbol;
+                if (sampled.AtUtc > observation.ObservedAtUtc || sampled.AtUtc < observation.CycleStartedAtUtc)
+                    throw new InvalidDataException("Execution clock is outside its causal phase.");
+                executionClocks.Add(sampled with { Symbol = symbol });
+            }
             var invalidationClock = ReadClock(cycle, "invalidation-clock");
             var continuationClock = ReadClock(cycle, "continuation-clock");
             while (nativeAt < native.Length && native[nativeAt].ObservedAtUtc <= observation.ObservedAtUtc)
@@ -126,6 +138,9 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 }
                 foreach (var series in CandleSeries)
                 {
+                    // Management queries have their own exact arrays below.
+                    // They must never replace the entry engine's queried rows.
+                    if (series is "invalidation-candles" or "failed-setup-candles" or "continuation-candles") continue;
                     if (!exactBars.TryGetValue(series, out var values)) continue;
                     var symbol = series == "future-confirmation" ? futureSymbol : indexSymbol;
                     if (symbol is null) throw new InvalidDataException("Observed futures identity is unavailable.");
@@ -146,10 +161,17 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             if (observation.Engine is not ("regular" or "positions")) continue;
             var positionDecision = observation.Phase == "PositionDecision";
             var exactQuotes = ExactQuotes(cycle).ToArray();
+            if (positionDecision && indexSymbol != "NIFTY")
+                executionClocks.AddRange(exactQuotes.Where(x => x.Symbol != indexSymbol)
+                    .Select(x => new ReplayExecutionClock("Management", observation.EngineAtUtc, x.Symbol)));
             evaluations.Add(new(observation.ObservedAtUtc, observation.CycleStartedAtUtc, indexSymbol,
                 positionDecision ? "positions" : observation.Engine, bars)
             {
                 CycleId = observation.CycleId, ProcessInstanceId = observation.ProcessInstanceId, ObservedQuotes = exactQuotes,
+                PolicyAtUtc = policyAt, ExecutionClocks = executionClocks,
+                RequireExecutionClocks = observation.PolicyAtUtc is not null,
+                EntryQuoteSymbols = cycle.Inputs.TryGetValue("entry-option-quote", out var entryQuote)
+                    ? [JsonSerializer.Deserialize<QuoteInput>(entryQuote.Single().Json, Options)!.TradingSymbol] : [],
                 UnavailableQuoteSymbols = cycle.Inputs.TryGetValue("underlying-observation", out var underlyingValues) &&
                     JsonSerializer.Deserialize<UnderlyingInput>(underlyingValues.Single().Json, Options) is not { Fresh: true, Price: > 0, ReceivedAtUtc: not null }
                     ? [indexSymbol] : [],
@@ -159,7 +181,9 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 ExactInputBars = exactBars,
                 BankTrailInputs = cycle.Inputs.TryGetValue("bank-trail-inputs", out var trail)
                     ? JsonSerializer.Deserialize<ReplayBankTrailInputs>(trail.Single().Json, Options) : null,
-                InvalidationClock = invalidationClock, ContinuationClock = continuationClock
+                InvalidationClock = invalidationClock, ContinuationClock = continuationClock,
+                EntryRevalidation = cycle.Inputs.TryGetValue("entry-revalidation", out var revalidation)
+                    ? JsonSerializer.Deserialize<ReplayEntryRevalidation>(revalidation.Single().Json, Options) : null
             });
 
             HistoricalReplayBar ToBar(NativeCandle candle, string symbol)

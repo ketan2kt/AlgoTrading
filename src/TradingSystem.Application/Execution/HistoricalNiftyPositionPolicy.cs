@@ -197,7 +197,7 @@ public sealed class HistoricalNiftyPositionPolicy(
         }
         var reason = NiftyOpenPositionDecisionPolicy.ResolveExit(
             Direction.Buy, mark, position.StopPrice, position.TargetPrice,
-            TimeOnly.FromDateTime(frame.Market.AvailableAtUtc.ToOffset(
+            TimeOnly.FromDateTime(frame.Market.EvaluationAtUtc.ToOffset(
                 IndiaOffset).DateTime), settings.ForcedExitTime,
             true, extendTarget, false, false,
             confirmedInvalidation, failedSetup, false);

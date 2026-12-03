@@ -123,7 +123,7 @@ public interface IHistoricalReplayPortfolioPolicy
 
 public static class HistoricalPortfolioReplay
 {
-    public const string EngineVersion = "portfolio-replay-v15-phases-source-receipts";
+    public const string EngineVersion = "portfolio-replay-v16-independent-clocks";
     private static readonly TimeSpan MaximumQuoteAge = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan MaximumBookAge = TimeSpan.FromSeconds(30);
 
@@ -193,6 +193,14 @@ public static class HistoricalPortfolioReplay
             if (observed is not null)
                 foreach (var tick in observed)
                 {
+                    if (tick.PolicyAtUtc is { } decisionAt && (decisionAt > tick.AvailableAtUtc || decisionAt < tick.CycleStartedAtUtc) ||
+                        tick.ExecutionClocks.Any(x => x.AtUtc > tick.AvailableAtUtc || x.AtUtc < tick.CycleStartedAtUtc ||
+                            x.Symbol is null || !OwnsMarket(tick.Market, x.Symbol)))
+                        throw new InvalidDataException("Observed semantic clocks are outside their causal phase.");
+                    if (tick.EntryRevalidation is { } revalidation && (revalidation.AtUtc > tick.AvailableAtUtc ||
+                        revalidation.AtUtc < tick.CycleStartedAtUtc || revalidation.IntervalSeconds is not (60 or 300) ||
+                        revalidation.Bars.Any(x => x.OpenTimeUtc.AddSeconds(revalidation.IntervalSeconds) > revalidation.AtUtc)))
+                        throw new InvalidDataException("Entry revalidation contains future inputs.");
                     ValidateInputs(tick.CompletedBars, tick.ObservedQuotes, [], cancellationToken);
                     foreach (var inputs in tick.ExactInputBars.Values)
                     {
@@ -308,7 +316,8 @@ public static class HistoricalPortfolioReplay
                 .ToDictionary(value => value.Key, value => value.Value,
                     StringComparer.Ordinal);
             if (frameBars.Length != completedBars.Count) frameBars = completedBars.ToArray();
-            var market = new HistoricalReplayFrame(atUtc, frameBars, visibleQuotes) { ObservedEvaluation = observedContext };
+            var market = new HistoricalReplayFrame(atUtc, frameBars, visibleQuotes) { ObservedEvaluation = observedContext,
+                PolicyAtUtc = observedContext?.Clocks.Count == 1 ? observedContext.Clocks[0].PolicyAtUtc : null };
             var (visibleChain, priorChain) = VisibleChains(chains,
                 chainIndex, atUtc);
             var latestByUnderlying = new Dictionary<string,
@@ -566,6 +575,7 @@ public static class HistoricalPortfolioReplay
 
         void FillEntry(HistoricalReplayCandidate entry, HistoricalReplayQuote quote, DateTimeOffset at)
         {
+            if (observedPaperExecution) at = ExecutionAt(entry.Symbol, "Entry", at, quote);
             if (!CanFill(quote, entry.Quantity, buy: true)) return;
             var price = BuyReferencePrice(quote) * (1m + parameters.EntrySlippagePercent);
             var deadline = entry.PlannedExitAtUtc ?? entry.DecidedAtUtc.AddMinutes(parameters.MaximumHoldMinutes);
@@ -591,6 +601,14 @@ public static class HistoricalPortfolioReplay
             peakConcurrentPositions = Math.Max(peakConcurrentPositions, openPositions.Count);
             lastEntryAt = at;
             pendingEntries.Remove(entry.Symbol);
+        }
+
+        DateTimeOffset ExecutionAt(string symbol, string kind, DateTimeOffset available, HistoricalReplayQuote quote)
+        {
+            var at = observedContext?.ExecutionAt(PaperMarket(symbol), symbol, kind) ?? available;
+            if (at > available || at < quote.AvailableAtUtc)
+                throw new InvalidDataException("Execution clock precedes its observed market input or follows availability.");
+            return at;
         }
 
         var timeIndex = 0;
@@ -702,9 +720,12 @@ public static class HistoricalPortfolioReplay
                 }
                 observedClocks.Add(new(tick.Market, tick.Engine, tick.CycleStartedAtUtc, tick.CycleId)
                 { EvaluateEntry = tick.EvaluateEntry, ManagedSymbols = tick.ManagedSymbols,
+                    PolicyAtUtc = tick.PolicyAtUtc, ExecutionClocks = tick.ExecutionClocks,
+                    RequireExecutionClocks = tick.RequireExecutionClocks, EntryQuoteSymbols = tick.EntryQuoteSymbols,
                     ExcludedManagedSymbols = tick.ExcludedManagedSymbols, ExactInputBars = tick.ExactInputBars,
                     BankTrailInputs = tick.BankTrailInputs, ProcessInstanceId = tick.ProcessInstanceId,
-                    InvalidationClock = tick.InvalidationClock, ContinuationClock = tick.ContinuationClock });
+                    InvalidationClock = tick.InvalidationClock, ContinuationClock = tick.ContinuationClock,
+                    EntryRevalidation = tick.EntryRevalidation });
             }
             if (observed is not null) observedContext = new(observedClocks);
             if (observedPaperExecution)
@@ -1108,11 +1129,16 @@ public static class HistoricalPortfolioReplay
                 foreach (var open in openPositions.Values.ToArray())
                 {
                     var symbol = open.Candidate.Symbol;
-                    if (!observedContext.AllowsManagement(PaperMarket(symbol), symbol) || !latest.TryGetValue(symbol, out var quote) ||
+                    var market = PaperMarket(symbol);
+                    var kind = open.ExitTriggeredAtUtc is not null ? "Exit" : pendingAddOns.ContainsKey(symbol) ? "AddOn" : "Partial";
+                    if ((!observedContext.AllowsManagement(market, symbol) && observedContext.ExecutionAt(market, symbol, kind) is null) ||
+                        !observedContext.CanExecute(market, symbol, kind) || !latest.TryGetValue(symbol, out var quote) ||
                         !quote.IsFreshAsOf(time, MaximumQuoteAge)) continue;
-                    var receipt = quote with { AvailableAtUtc = time };
+                    var receipt = quote with { AvailableAtUtc = ExecutionAt(symbol, kind, time, quote) };
                     if (open.ExitTriggeredAtUtc is not null)
                     {
+                        if (open.ExitTriggeredAtUtc > receipt.AvailableAtUtc)
+                            open.ExitTriggeredAtUtc = observedContext.PolicyAt(market) ?? receipt.AvailableAtUtc;
                         closed.Add(Close(open, receipt, parameters, open.RemainingQuantity, open.ExitReason, paperExecution: true));
                         openPositions.Remove(symbol); pendingPartials.Remove(symbol); pendingAddOns.Remove(symbol);
                         continue;
@@ -1122,7 +1148,7 @@ public static class HistoricalPortfolioReplay
                         var price = BuyReferencePrice(quote);
                         if (price > open.StopPrice && (price - open.StopPrice) * addOn.Quantity <= addOn.MaximumAdditionalRisk)
                         {
-                            open.AddOnQuantity = addOn.Quantity; open.AddOnPrice = price; open.AddOnAt = time;
+                            open.AddOnQuantity = addOn.Quantity; open.AddOnPrice = price; open.AddOnAt = receipt.AvailableAtUtc;
                             open.RemainingQuantity += addOn.Quantity;
                             peakEntryCapitalExposure = Math.Max(peakEntryCapitalExposure,
                                 openPositions.Values.Sum(x => x.EntryPrice * x.RemainingQuantity));
@@ -1137,12 +1163,15 @@ public static class HistoricalPortfolioReplay
                 }
                 foreach (var pending in pendingEntries.Values.ToArray())
                 {
-                    if (!observedContext.AllowsEntry(PaperMarket(pending.Symbol)) || !latest.TryGetValue(pending.Symbol, out var quote) ||
+                    var market = PaperMarket(pending.Symbol);
+                    if (!observedContext.AllowsEntry(market) || !observedContext.AllowsEntryQuote(market, pending.Symbol) ||
+                        !observedContext.CanExecute(market, pending.Symbol, "Entry") || !latest.TryGetValue(pending.Symbol, out var quote) ||
                         !quote.IsFreshAsOf(time, MaximumQuoteAge)) continue;
                     var admitted = pending;
                     if (pending.DeferredNiftyAdmission is not null || pending.RequiresDeferredQuoteAdmission)
                     {
-                        admitted = policy.AssessDeferredEntry(Snapshot(time), pending, quote);
+                        admitted = policy.AssessDeferredEntry(Snapshot(time), pending, quote with
+                        { AvailableAtUtc = time, SourceReceivedAtUtc = quote.SourceReceivedAtUtc ?? quote.AvailableAtUtc });
                         pendingEntries.Remove(pending.Symbol);
                         if (admitted is null) { RecordEntry(pending, time, "Admission rejected"); continue; }
                         if (admitted.Symbol != pending.Symbol || admitted.Quantity <= 0 || admitted.DecidedAtUtc != time ||

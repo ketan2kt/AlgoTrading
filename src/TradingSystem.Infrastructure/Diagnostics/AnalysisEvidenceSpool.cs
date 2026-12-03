@@ -10,6 +10,7 @@ internal sealed record AnalysisEvidenceRecord(Guid Id, string Severity,
 // after its idempotent database insert has been confirmed.
 internal sealed class AnalysisEvidenceSpool(string directory)
 {
+    internal string Root => directory;
     public bool HasPending => Directory.Exists(directory) &&
         Directory.EnumerateFiles(directory).Any(x => x.EndsWith(".json", StringComparison.Ordinal) ||
             x.EndsWith(".json.pending", StringComparison.Ordinal));

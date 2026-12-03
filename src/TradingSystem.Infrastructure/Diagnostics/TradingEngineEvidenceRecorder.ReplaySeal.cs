@@ -31,7 +31,7 @@ internal sealed partial class TradingEngineEvidenceRecorder
         auditedReplayDays.Add(date);
     }
 
-    private async Task SealReplayInputsAsync(CancellationToken token)
+    internal async Task SealReplayInputsAsync(CancellationToken token)
     {
         var at = clock.GetUtcNow();
         var local = at.ToOffset(TimeSpan.FromHours(5.5));
@@ -41,24 +41,22 @@ internal sealed partial class TradingEngineEvidenceRecorder
         try
         {
             var prefix = date.ToString("yyyy-MM-dd/", CultureInfo.InvariantCulture);
-            var groups = replayInputs.Where(x => x.Key.StartsWith(prefix, StringComparison.Ordinal))
-                .Select(x => x.Value.Head).OfType<ReplayInputFrame>().Where(x => x.Series != "session-seal")
-                .GroupBy(x => (x.Market, x.Engine)).ToArray();
+            var recovered = await new ReplayInputTailStore(Path.Combine(spool.Root, "input-tails")).ReadAsync(date, token);
+            var groups = recovered.GroupBy(x => (x.Market, x.Engine)).ToArray();
             foreach (var group in groups)
             {
                 var key = prefix + group.Key.Market + "/" + group.Key.Engine + "/" +
-                    string.Join("/", group.OrderBy(x => x.Series, StringComparer.Ordinal).Select(x => x.Hash));
+                    string.Join("/", group.OrderBy(x => x.Head.Series, StringComparer.Ordinal).ThenBy(x => x.Head.Epoch).Select(x => x.Head.Hash));
                 if (sealedReplayStreams.Contains(key)) continue;
                 var seal = new ReplayInputSessionSeal(date, group.Key.Market, group.Key.Engine, at,
-                    group.Select(x => new ReplayInputReference(x.Series, x.Epoch, x.Sequence,
-                        x.Hash, x.Source, x.ObservedAtUtc)).OrderBy(x => x.Series, StringComparer.Ordinal).ToArray());
+                    group.Select(x => x.Head).OrderBy(x => x.Series, StringComparer.Ordinal).ThenBy(x => x.Epoch).ToArray());
                 var tape = new ReplayInputTape();
                 var frame = tape.Prepare(group.Key.Market, group.Key.Engine, "session-seal", "System", at,
                     [new("seal", JsonSerializer.Serialize(seal))]);
                 await spool.AppendAsync(new(Guid.NewGuid(), "Information", $"ReplayInput.{group.Key.Market}.{group.Key.Engine}",
                     "End-of-capture input heads", at, JsonSerializer.Serialize(frame)), token);
-                // A seal certifies tails of this process's streams, not quotes,
-                // strategy parity or an older unsealed epoch lost in a restart.
+                // Includes surviving prior-process epochs; missing references
+                // still fail the normal chain audit rather than being waived.
                 sealedReplayStreams.Add(key);
                 auditedReplayDays.Remove(date);
             }

@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-03T21:35:33.6176129+05:30",
+  "market": "bank-nifty",
+  "from": "2026-12-03",
+  "to": "2026-12-03",
+  "removeStrategies": [
+    "__no_removed_route__"
+  ],
+  "historicalRegularEntries": 9,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 9,
+  "sessions": [
+    {
+      "Date": "2026-12-03",
+      "RegularEntries": 9
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Bank index directional breakout",
+      "count": 9,
+      "removed": false
+    }
+  ],
+  "limitation": "Reuses the Dec3 read-only diagnostics receipt, not a fresh production query. Four-defect replay correction only: separate entry/management bars, logical/availability/execution clocks, durable epoch tails, and selected-build binding. Production entry/exit calculations, live broker execution, risk, stops, sizing and switches are unchanged; website journal telemetry samples raw clocks and final revalidation inputs only. Counts show observed routes, not strategy improvement or actual full-session financial parity."
+}

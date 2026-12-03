@@ -59,6 +59,8 @@ public sealed record HistoricalReplayFrame(DateTimeOffset AvailableAtUtc,
     IReadOnlyList<HistoricalReplayBar> CompletedBars,
     IReadOnlyDictionary<string, HistoricalReplayQuote> LatestQuotes)
 {
+    public DateTimeOffset? PolicyAtUtc { get; init; }
+    public DateTimeOffset EvaluationAtUtc => PolicyAtUtc ?? AvailableAtUtc;
     public HistoricalObservedEvaluationContext? ObservedEvaluation { get; init; }
 }
 

@@ -910,7 +910,8 @@ internal sealed partial class AutomatedPaperTradingService(
         }
 
         // OI, option quotes and risk persistence can span another completed candle.
-        // Keep this check immediately beside submission; do not persist on its success path.
+        // Keep the check beside submission. Its raw clock/rows are journaled
+        // off the database so replay does not substitute an earlier snapshot.
         cyclePhase = "FinalEntryTiming";
         var finalCheckStartedAt = timeProvider.GetUtcNow();
         var finalBars = Array.Empty<StrategyPriceBar>();
@@ -932,6 +933,8 @@ internal sealed partial class AutomatedPaperTradingService(
         var finalTiming = NiftyFinalEntryTimingPolicy.Evaluate(candleDecisionTime,
             finalCheckedAt, latestCandle.IntervalSeconds, finalBars, signal.Direction);
         var finalSourceChanged = DataSource != latestCandle.Source;
+        await evidenceRecorder.RecordCurrentReplaySnapshotAsync("entry-revalidation", latestCandle.Source,
+            new ReplayEntryRevalidation(finalCheckedAt, latestCandle.IntervalSeconds, finalBars, finalSourceChanged), cancellationToken);
         cycleInputs["finalEntryTiming"] = new
         {
             NiftyFinalEntryTimingPolicy.Version, decisionAtUtc = candleDecisionTime,

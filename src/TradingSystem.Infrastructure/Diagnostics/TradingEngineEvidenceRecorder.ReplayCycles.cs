@@ -31,6 +31,8 @@ internal sealed partial class TradingEngineEvidenceRecorder
         public DateTimeOffset StartedAtUtc { get; } = startedAtUtc;
         public Dictionary<string, ReplayInputReference> Inputs { get; } = new(StringComparer.Ordinal);
         public List<string> Failures { get; } = [];
+        public DateTimeOffset? PolicyAtUtc { get; set; }
+        public Dictionary<string, string> QuoteSymbols { get; } = new(StringComparer.Ordinal);
     }
 
     private void LinkReplayInput(string market, string engine, ReplayInputFrame frame)
@@ -48,10 +50,12 @@ internal sealed partial class TradingEngineEvidenceRecorder
         if (cycle is null || cycle.Market != market || cycle.Engine != engine) return;
         try
         {
+        if (phase == "CompletedCandles") cycle.PolicyAtUtc = engineAtUtc;
+        var policyAt = phase == "PositionDecision" && market != "nifty" ? engineAtUtc : cycle.PolicyAtUtc ?? cycle.StartedAtUtc;
         var observation = new ReplayDecisionObservation(cycle.Id, market, engine, cycle.Kind,
             cycle.StartedAtUtc, clock.GetUtcNow(), engineAtUtc, phase, status,
             JsonSerializer.Serialize(safeEvidence), cycle.Inputs.Values.OrderBy(x => x.Series, StringComparer.Ordinal).ToArray(),
-            cycle.Failures.ToArray()) { ProcessInstanceId = replayProcessInstanceId };
+            cycle.Failures.ToArray()) { ProcessInstanceId = replayProcessInstanceId, PolicyAtUtc = policyAt };
         await RecordReplayInputAsync(market, engine, "decision-events", "System",
             [new ReplayInputValue("observation", JsonSerializer.Serialize(observation))], token,
             linkToCycle: false);
@@ -61,5 +65,14 @@ internal sealed partial class TradingEngineEvidenceRecorder
             cycle.Failures.Add("decision-events: serialization failed.");
             LogReplayInputFailure(logger, market, phase, exception);
         }
+    }
+
+    public async Task RecordCurrentReplayExecutionClockAsync(string kind, DateTimeOffset at, CancellationToken token)
+    {
+        if (replayCycle.Value is not { } cycle) return;
+        var series = kind == "Entry" ? "entry-option-quote" : "management-option-quote";
+        await RecordCurrentReplaySnapshotAsync("execution-clock-" + kind, "SystemClock",
+            new ReplayExecutionClock(kind, at, cycle.QuoteSymbols.GetValueOrDefault(series)), token);
+        await RecordReplayEventAsync(cycle.Market, cycle.Engine, "ExecutionClock", kind, at, new { }, token);
     }
 }

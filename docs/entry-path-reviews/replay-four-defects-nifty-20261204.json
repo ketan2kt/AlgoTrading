@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-03T21:35:19.1800127+05:30",
+  "market": "nifty",
+  "from": "2026-12-03",
+  "to": "2026-12-03",
+  "removeStrategies": [
+    "__no_removed_route__"
+  ],
+  "historicalRegularEntries": 4,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 4,
+  "sessions": [
+    {
+      "Date": "2026-12-03",
+      "RegularEntries": 4
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 4,
+      "removed": false
+    }
+  ],
+  "limitation": "Reuses the Dec3 read-only diagnostics receipt, not a fresh production query. Four-defect replay correction only: separate entry/management bars, logical/availability/execution clocks, durable epoch tails, and selected-build binding. Production entry/exit calculations, live broker execution, risk, stops, sizing and switches are unchanged; website journal telemetry samples raw clocks and final revalidation inputs only. Counts show observed routes, not strategy improvement or actual full-session financial parity."
+}
