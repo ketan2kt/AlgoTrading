@@ -20,9 +20,11 @@ internal sealed class FileHistoricalObservedInputPath(string path, HistoricalObs
     public IEnumerator<ReplayInputFrame> GetEnumerator() => Read().GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
-    internal static async Task<FileHistoricalObservedInputPath> OpenAsync(string root,
+    internal static async Task<IHistoricalObservedInputPath> OpenAsync(string root,
         HistoricalObservedInputPathReference reference, CancellationToken token)
     {
+        if (reference.Format == 2) return await SegmentedHistoricalObservedInputPath.OpenAsync(root, reference, token);
+        if (reference.Format != 1) throw new InvalidDataException("Unsupported frozen journal format.");
         if (reference.Id.Length != 64 || reference.Id.Any(x => x is not (>= '0' and <= '9' or >= 'A' and <= 'F')) ||
             reference.Count is < 0 or > 100000) throw new InvalidDataException("Invalid frozen journal identity.");
         var path = Path.Combine(root, reference.Id + ".inputs.gz");
@@ -32,13 +34,14 @@ internal sealed class FileHistoricalObservedInputPath(string path, HistoricalObs
         await using var file = File.OpenRead(path);
         if (Convert.ToHexString(await SHA256.HashDataAsync(file, token)) != reference.Id)
             throw new InvalidDataException("Frozen input journal checksum differs.");
-        return new(path, reference);
+        return new FileHistoricalObservedInputPath(path, reference);
     }
 
-    internal static async Task<FileHistoricalObservedInputPath> FreezeAsync(string root,
+    internal static async Task<IHistoricalObservedInputPath> FreezeAsync(string root,
         IReadOnlyList<ReplayInputFrame> frames, CancellationToken token)
     {
         Directory.CreateDirectory(root);
+        if (frames is SegmentedHistoricalObservedInputPath segmented) return await segmented.CopyAsync(root, token);
         if (frames is FileHistoricalObservedInputPath existing)
         {
             var destination = Path.Combine(root, existing.Reference.Id + ".inputs.gz");
@@ -56,36 +59,18 @@ internal sealed class FileHistoricalObservedInputPath(string path, HistoricalObs
             }
             return await OpenAsync(root, existing.Reference, token);
         }
-        if (frames.Count > 100000) throw new InvalidDataException("Frozen input journal frame bound exceeded.");
-        var pending = Path.Combine(root, Guid.NewGuid().ToString("N") + ".pending");
-        try
-        {
-            await using (var file = File.Create(pending))
-            {
-                await using (var zip = new GZipStream(file, CompressionLevel.Fastest, leaveOpen: true))
-                await using (var writer = new StreamWriter(zip))
-                {
-                    writer.NewLine = "\n";
-                    long bytes = 0;
-                    foreach (var frame in frames)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        var line = JsonSerializer.Serialize(frame);
-                        if (line.Length > 8 * 1024 * 1024 || (bytes += System.Text.Encoding.UTF8.GetByteCount(line) + 1L) > ExpandedLimit)
-                            throw new InvalidDataException("Frozen input journal expanded bound exceeded.");
-                        await writer.WriteLineAsync(line.AsMemory(), token);
-                    }
-                }
-                file.Flush(flushToDisk: true);
-            }
-            if (new FileInfo(pending).Length > CompressedLimit) throw new InvalidDataException("Frozen journal compressed bound exceeded.");
-            string id;
-            await using (var file = File.OpenRead(pending)) id = Convert.ToHexString(await SHA256.HashDataAsync(file, token));
-            var final = Path.Combine(root, id + ".inputs.gz");
-            if (!File.Exists(final)) Publish(pending, final);
-            return await OpenAsync(root, new(id, frames.Count), token);
-        }
-        finally { if (File.Exists(pending)) File.Delete(pending); }
+        return await FreezeAsync(root, EnumerateAsync(frames, token), token);
+    }
+
+    internal static Task<SegmentedHistoricalObservedInputPath> FreezeAsync(string root,
+        IAsyncEnumerable<ReplayInputFrame> frames, CancellationToken token) =>
+        SegmentedHistoricalObservedInputPath.FreezeAsync(root, frames, token);
+
+    internal static async IAsyncEnumerable<ReplayInputFrame> EnumerateAsync(IEnumerable<ReplayInputFrame> frames,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+    {
+        foreach (var frame in frames) { token.ThrowIfCancellationRequested(); yield return frame; }
+        await Task.CompletedTask;
     }
 
     private IEnumerable<ReplayInputFrame> Read()

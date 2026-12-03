@@ -148,10 +148,16 @@ public sealed partial class HistoricalGapReplayWorker(HistoricalGapReplayJobs jo
         }
         var available = HistoricalReplayWorkWindowAttribute.AvailableTime(clock.GetUtcNow(), ComparisonBudget);
         if (available <= TimeSpan.Zero) return;
-        job = job with { Status = "Running", Attempts = job.Attempts + 1, Phase = "Checking recorded inputs" };
+        job = job with { Status = "Running", Attempts = job.Attempts + 1, Phase = "Checking recorded inputs",
+            PhaseStartedAtUtc = clock.GetUtcNow(), Error = null };
         await jobs.SaveAsync(job, stoppingToken);
         using var budget = new CancellationTokenSource(available, clock);
-        using var execution = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, budget.Token);
+        using var stageBudget = new CancellationTokenSource();
+        using var stageTimer = clock.CreateTimer(_ =>
+        {
+            try { stageBudget.Cancel(); } catch (ObjectDisposedException) { /* Stage completed. */ }
+        }, null, InputBudget, Timeout.InfiniteTimeSpan);
+        using var execution = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, budget.Token, stageBudget.Token);
         try
         {
             await using var scope = scopes.CreateAsyncScope();
@@ -200,9 +206,10 @@ public sealed partial class HistoricalGapReplayWorker(HistoricalGapReplayJobs jo
             if (report is null)
             {
                 var service = scope.ServiceProvider.GetRequiredService<HistoricalNormalReplayComparisonService>();
-                report = await service.CompareAsync(request!, execution.Token, PublishPhaseAsync);
+                report = await service.CompareAsync(request!, execution.Token, PublishPhaseAsync, job.Id.ToString("N"));
             }
             execution.Token.ThrowIfCancellationRequested();
+            RecordStage();
             await jobs.SaveAsync(job with { Status = "Completed", Phase = null, ComparisonReport = report }, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
@@ -213,23 +220,40 @@ public sealed partial class HistoricalGapReplayWorker(HistoricalGapReplayJobs jo
         }
         catch (Exception exception)
         {
+            RecordStage();
             JobError(logger, job.Id, job.Kind, job.Phase ?? "comparison", exception);
             var error = exception switch
             {
                 UnsupportedReplayContractException unsupported => unsupported.Message,
-                OperationCanceledException when budget.IsCancellationRequested => $"Comparison exceeded its worker time budget during {job.Phase}. Choose a shorter date range.",
+                OperationCanceledException when stageBudget.IsCancellationRequested => $"Comparison exceeded its stage time limit during {job.Phase}; validated input checkpoints were retained.",
+                OperationCanceledException when budget.IsCancellationRequested => $"Comparison exceeded its worker time budget during {job.Phase}; validated input checkpoints were retained.",
                 InvalidDataException or JsonException => "Recorded settings, approved code, or a frozen input could not be verified. No substitute was used.",
                 ArgumentException => "The frozen research configuration or date range is invalid.",
                 _ => $"The replay worker could not finish during {job.Phase}."
             };
-            await jobs.SaveAsync(job with { Status = "Failed", Error = error }, stoppingToken);
+            var recoverable = exception is IOException or TimeoutException or HttpRequestException ||
+                exception is OperationCanceledException && (budget.IsCancellationRequested || stageBudget.IsCancellationRequested);
+            await jobs.SaveAsync(job with { Status = recoverable && job.Attempts < HistoricalGapReplayJobs.MaximumAttempts ? "Queued" : "Failed",
+                Error = error }, stoppingToken);
         }
 
         async Task PublishPhaseAsync(string phase, CancellationToken token)
         {
-            job = job with { Phase = phase };
+            token.ThrowIfCancellationRequested();
+            RecordStage();
+            job = job with { Phase = phase, PhaseStartedAtUtc = clock.GetUtcNow() };
+            var stageLimit = phase.StartsWith("Simulating", StringComparison.Ordinal) ? SimulationBudget :
+                phase.Contains("paper ledger", StringComparison.Ordinal) || phase.StartsWith("Saving", StringComparison.Ordinal) ? LedgerBudget : InputBudget;
+            stageTimer.Change(stageLimit, Timeout.InfiniteTimeSpan);
             await jobs.SaveAsync(job, token);
             ComparisonProgress(logger, job.Id, phase);
+        }
+
+        void RecordStage()
+        {
+            if (job.PhaseStartedAtUtc is not { } started || job.Phase is null) return;
+            var elapsed = Math.Max(0, (long)(clock.GetUtcNow() - started).TotalMilliseconds);
+            job = job with { StageTimings = job.StageTimings.Append(new(job.Phase, elapsed)).TakeLast(128).ToArray(), PhaseStartedAtUtc = null };
         }
     }
 

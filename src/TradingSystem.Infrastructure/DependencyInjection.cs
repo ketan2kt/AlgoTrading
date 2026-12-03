@@ -300,6 +300,7 @@ public static class DependencyInjection
         services.AddSingleton<IHistoricalPolicyBuildStore, FileHistoricalPolicyBuildStore>();
         services.AddHostedService<HistoricalPolicyBuildCaptureService>();
         services.AddSingleton<IHistoricalNormalReplayRunStore, FileHistoricalNormalReplayRunStore>();
+        services.AddSingleton<IHistoricalReplayInputCheckpointStore, FileHistoricalReplayInputCheckpointStore>();
         services.AddSingleton<FileHistoricalFeedManifestReader>();
         services.AddScoped<ISelfImprovementResearchReader, EfSelfImprovementResearchReader>();
         services.AddScoped<IDailyResearchPipelineV2Reader, EfDailyResearchPipelineV2Reader>();

@@ -1,0 +1,10 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-03T21:35:33.6176129+05:30",
+  "market": "bank-nifty", "from": "2026-12-03", "to": "2026-12-03",
+  "removeStrategies": ["__no_removed_route__"],
+  "historicalRegularEntries": 9, "historicallyRemoved": 0, "historicallyRetained": 9,
+  "sessions": [{"Date": "2026-12-03", "RegularEntries": 9}],
+  "strategyBreakdown": [{"strategy": "Bank index directional breakout", "count": 9, "removed": false}],
+  "limitation": "Reuses the dated read-only production receipt in replay-four-defects-bank-20261204.json, not a new query. Replay-only capacity, bounded disk reconstruction, immutable input checkpoints, stage timings and retry changes; no production entry/exit, sizing, risk, broker, arming or independent recorder changes. Retained-route counts are not financial benefit or actual-session parity. Stress and recovery fixtures measure engineering behavior only."
+}

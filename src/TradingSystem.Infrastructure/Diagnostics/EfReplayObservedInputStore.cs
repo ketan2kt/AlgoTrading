@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Globalization;
 using System.IO.Compression;
+using System.Runtime.CompilerServices;
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using TradingSystem.Application.Execution;
 using TradingSystem.Infrastructure.Persistence;
@@ -27,56 +29,88 @@ internal sealed class EfReplayObservedInputStore(TradingDbContext db, TimeProvid
             $"ReplayInput.{x}.market-data" }).ToArray();
         var start = new DateTimeOffset(tradingDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(5.5)).ToUniversalTime();
         var end = start.AddDays(1);
-        var rows = await db.SystemEvents.AsNoTracking().Where(x => x.OccurredAtUtc >= start && x.OccurredAtUtc < end &&
-                types.Contains(x.EventType)).OrderBy(x => x.OccurredAtUtc).ThenBy(x => x.Id)
-            .Select(x => x.DetailsJson).Take(100001).ToArrayAsync(token);
-        if (rows.Length > 100000) throw new InvalidDataException("Observed input audit bound reached; no partial export was certified.");
-        var frames = new List<ReplayInputFrame>(rows.Length);
-        foreach (var row in rows)
-        {
-            token.ThrowIfCancellationRequested();
-            frames.Add(row is null ? throw new InvalidDataException("Replay input is missing.") :
-                JsonSerializer.Deserialize<ReplayInputFrame>(row) ?? throw new InvalidDataException("Replay input is empty."));
-        }
         var local = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5));
-        if (cloud?.Enabled == true && (tradingDate < DateOnly.FromDateTime(local.DateTime) ||
-            tradingDate == DateOnly.FromDateTime(local.DateTime) && TimeOnly.FromDateTime(local.DateTime) >= new TimeOnly(15, 40)))
+        var archiveAvailable = cloud?.Enabled == true && (tradingDate < DateOnly.FromDateTime(local.DateTime) ||
+            tradingDate == DateOnly.FromDateTime(local.DateTime) && TimeOnly.FromDateTime(local.DateTime) >= new TimeOnly(15, 40));
+        var frozenRoot = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? AppContext.BaseDirectory,
+            "data", "historical-replay", "runs", "observed-paths");
+        IReadOnlyList<ReplayInputFrame> frames;
+        try { frames = await FileHistoricalObservedInputPath.FreezeAsync(frozenRoot, ReadDatabaseAsync(token), token); }
+        // The private archive is independent of DB availability. Cancellation or
+        // corrupt DB content is NOT treated as permission to certify a subset.
+        catch (Exception exception) when (archiveAvailable && exception is DbException or TimeoutException)
+        { frames = Array.Empty<ReplayInputFrame>(); }
+        if (archiveAvailable)
         {
             var integrity = ReplayObservedInputReader.Read(frames, _ => { }, token);
             if (!integrity.CompleteInputJournal)
             {
                 // Read the independent private copy when DB rows are missing or
                 // incomplete. Keep valid observations; never manufacture a frame.
-                using var lease = cloud.PinInputs(tradingDate);
+                using var lease = cloud!.PinInputs(tradingDate);
                 await cloud.HydrateAsync("inputs", tradingDate, token);
                 var directory = Path.Combine(cloud.CacheRoot, "inputs");
                 if (Directory.Exists(directory))
                 {
                     var pattern = tradingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "-*.ndjson.gz";
-                    var hashes = frames.Select(x => x.Hash).ToHashSet(StringComparer.Ordinal);
-                    long expanded = 0;
-                    foreach (var path in Directory.EnumerateFiles(directory, pattern))
+                    var databaseFrames = frames;
+                    frames = await FileHistoricalObservedInputPath.FreezeAsync(frozenRoot, MergeArchiveAsync(token), token);
+
+                    async IAsyncEnumerable<ReplayInputFrame> MergeArchiveAsync([EnumeratorCancellation] CancellationToken cancellation)
                     {
-                        await using var file = File.OpenRead(path);
-                        await using var gzip = new GZipStream(file, CompressionMode.Decompress);
-                        using var reader = new StreamReader(gzip);
-                        while (await reader.ReadLineAsync(token) is { } line)
+                        var hashes = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (var frame in databaseFrames)
+                            if (hashes.Add(frame.Hash)) { cancellation.ThrowIfCancellationRequested(); yield return frame; }
+                        long scanned = 0;
+                        foreach (var path in Directory.EnumerateFiles(directory, pattern).Order(StringComparer.Ordinal))
                         {
-                            if ((expanded += line.Length) > 256L * 1024 * 1024 || line.Length > 8 * 1024 * 1024)
-                                throw new InvalidDataException("Input archive read bound reached.");
-                            var frame = JsonSerializer.Deserialize<ReplayInputFrame>(line) ?? throw new InvalidDataException("Input archive is empty.");
-                            if (frame.Market != selected[0] || !hashes.Add(frame.Hash)) continue;
-                            if (frames.Count >= 100000) throw new InvalidDataException("Input frame bound reached.");
-                            frames.Add(frame);
+                            await using var file = File.OpenRead(path);
+                            await using var gzip = new GZipStream(file, CompressionMode.Decompress);
+                            using var bounded = new HistoricalBoundedReadStream(gzip, 256L * 1024 * 1024);
+                            using var reader = new StreamReader(bounded);
+                            while (await reader.ReadLineAsync(cancellation) is { } line)
+                            {
+                                // Separate finite scan budget from the selected
+                                // market's disk capacity; other indexes no longer
+                                // consume its old 256 MB admission allowance.
+                                if ((scanned += System.Text.Encoding.UTF8.GetByteCount(line) + 1L) > 8L * 1024 * 1024 * 1024 ||
+                                    line.Length > SegmentedHistoricalObservedInputPath.LineBytes)
+                                    throw new InvalidDataException("Input archive scan bound reached.");
+                                var frame = JsonSerializer.Deserialize<ReplayInputFrame>(line) ?? throw new InvalidDataException("Input archive is empty.");
+                                if (frame.Market == selected[0] && hashes.Add(frame.Hash)) yield return frame;
+                            }
                         }
                     }
                 }
             }
         }
-        if (frames.Count == 0) return frames;
-        var frozenRoot = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? AppContext.BaseDirectory,
-            "data", "historical-replay", "runs", "observed-paths");
-        return await FileHistoricalObservedInputPath.FreezeAsync(frozenRoot, frames, token);
+        return frames;
+
+        async IAsyncEnumerable<ReplayInputFrame> ReadDatabaseAsync([EnumeratorCancellation] CancellationToken cancellation)
+        {
+            DateTimeOffset? cursorAt = null;
+            var cursorId = Guid.Empty;
+            while (true)
+            {
+                // Keyset pages bound provider retry buffers too, unlike a single
+                // streaming query under EF's retrying execution strategy.
+                var page = await db.SystemEvents.AsNoTracking().Where(x => x.OccurredAtUtc >= start && x.OccurredAtUtc < end &&
+                        types.Contains(x.EventType) && (cursorAt == null || x.OccurredAtUtc > cursorAt ||
+                        x.OccurredAtUtc == cursorAt && x.Id.CompareTo(cursorId) > 0))
+                    .OrderBy(x => x.OccurredAtUtc).ThenBy(x => x.Id)
+                    .Select(x => new { x.Id, x.OccurredAtUtc, x.DetailsJson }).Take(1000).ToArrayAsync(cancellation);
+                foreach (var row in page)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    var frame = row.DetailsJson is null ? null : JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson);
+                    if (frame is null || frame.Market != selected[0]) throw new InvalidDataException("Replay input is missing or belongs to another market.");
+                    yield return frame;
+                }
+                if (page.Length < 1000) yield break;
+                cursorAt = page[^1].OccurredAtUtc;
+                cursorId = page[^1].Id;
+            }
+        }
     }
 
     public async Task<ReplayObservedSessionAudit> AuditAsync(DateOnly tradingDate, string market, CancellationToken token)

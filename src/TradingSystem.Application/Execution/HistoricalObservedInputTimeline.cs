@@ -23,8 +23,18 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
         var phases = new List<ReplayResolvedDecision>();
         var quotes = new Dictionary<(string Symbol, DateTimeOffset At), HistoricalReplayQuote>();
         var chains = new Dictionary<(DateTimeOffset, DateOnly), HistoricalOptionChainFrame>();
+        var references = new Dictionary<string, ReplayInputReference>(StringComparer.Ordinal);
         var integrity = ReplayObservedInputReader.Read(frames, value =>
         {
+            // Outcomes are not inputs to a policy. Drop their often-large audit
+            // JSON and share immutable head receipts across unchanged polls.
+            value = value with { Observation = value.Observation with { EvidenceJson = "",
+                Inputs = value.Observation.Inputs.Select(reference =>
+                {
+                    if (!references.TryGetValue(reference.Hash, out var existing))
+                        references.Add(reference.Hash, existing = reference);
+                    return existing;
+                }).ToArray() } };
             cycles[value.Observation.CycleId] = value;
             if (value.Observation.Phase is "PositionDecision" or "EntryDecision" or "CompletedCandles" or "ExecutionClock") phases.Add(value);
             CaptureQuotes(value);
@@ -43,8 +53,11 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
         }, token);
         if (integrity.UnsupportedObservations > 0)
             throw new InvalidDataException("Observed timeline contains unresolved input references; no final-candle fallback was used.");
-        var native = frames.Where(x => x.Engine == "market-data").DistinctBy(x => x.Hash)
-            .OrderBy(x => x.ObservedAtUtc).ThenBy(x => x.Sequence).ToArray();
+        var native = frames.Select((frame, index) => (Frame: frame, Index: index))
+            .Where(x => x.Frame.Engine == "market-data").DistinctBy(x => x.Frame.Hash)
+            .Select(x => frames is IHistoricalObservedInputPath { Reference.Format: 2 }
+                ? (Frame: x.Frame with { Upserts = [], Removed = [] }, x.Index) : x)
+            .OrderBy(x => x.Frame.ObservedAtUtc).ThenBy(x => x.Frame.Sequence).ToArray();
         var nativeTapes = new Dictionary<(string Series, Guid Epoch), ReplayInputTape>();
         var snapshots = new Dictionary<string, IReadOnlyList<ReplayInputValue>>(StringComparer.Ordinal);
         var nativeAt = 0;
@@ -77,9 +90,10 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             var invalidationClock = ReadClock(cycle, "invalidation-clock");
             var failedSetupClock = ReadClock(cycle, "failed-setup-clock");
             var continuationClock = ReadClock(cycle, "continuation-clock");
-            while (nativeAt < native.Length && native[nativeAt].ObservedAtUtc <= observation.ObservedAtUtc)
+            while (nativeAt < native.Length && native[nativeAt].Frame.ObservedAtUtc <= observation.ObservedAtUtc)
             {
-                var frame = native[nativeAt++];
+                var item = native[nativeAt++];
+                var frame = frames is IHistoricalObservedInputPath { Reference.Format: 2 } ? frames[item.Index] : item.Frame;
                 if (frame.Series == "session-seal") continue;
                 var key = (frame.Series, frame.Epoch);
                 if (!nativeTapes.TryGetValue(key, out var tape)) nativeTapes[key] = tape = new();

@@ -37,6 +37,10 @@ public sealed class ReplayInputTape
     public ReplayInputFrame? Head => last;
     public static bool HasValidIntegrity(ReplayInputFrame frame) => frame.Hash == Hash(frame);
 
+    // Reader-local checkpoints share immutable strings/frames but not mutable
+    // dictionaries. Capture never uses these forks or changes its commit order.
+    internal ReplayInputTape Fork() => new() { values = new(values, StringComparer.Ordinal), last = last, snapshot = snapshot };
+
     public IReadOnlyList<ReplayInputValue> Snapshot => snapshot ??= Array.AsReadOnly(values.OrderBy(x => x.Key, StringComparer.Ordinal)
         .Select(x => new ReplayInputValue(x.Key, x.Value)).ToArray());
 

@@ -3,6 +3,7 @@ using TradingSystem.Application.Execution;
 
 namespace TradingSystem.Api;
 
+public sealed record GapReplayStageTiming(string Phase, long ElapsedMs);
 public sealed record GapReplayJob(Guid Id, DateOnly Date, string? Market, string Status, DateTimeOffset CreatedAt,
     int Attempts = 0, IReadOnlyList<HistoricalGapAwareMarket>? CompletedMarkets = null,
     HistoricalGapAwareReport? Report = null, string? Error = null)
@@ -14,6 +15,8 @@ public sealed record GapReplayJob(Guid Id, DateOnly Date, string? Market, string
     public string? DefaultBuildId { get; init; }
     public DateOnly? From { get; init; }
     public string? Phase { get; init; }
+    public DateTimeOffset? PhaseStartedAtUtc { get; init; }
+    public IReadOnlyList<GapReplayStageTiming> StageTimings { get; init; } = [];
 }
 
 // The mounted app data directory survives worker replacements. Each checkpoint
@@ -149,6 +152,7 @@ public sealed class HistoricalGapReplayJobs(TimeProvider clock, string? director
             {
                 await JsonSerializer.SerializeAsync(output, value, Json, token);
                 await output.FlushAsync(token);
+                output.Flush(flushToDisk: true);
             }
             token.ThrowIfCancellationRequested();
             File.Move(temporary, path, overwrite: true);

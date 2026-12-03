@@ -12,6 +12,39 @@ public sealed class HistoricalNormalReplayRunStoreContractTests : IDisposable
     private readonly string directory = Directory.CreateTempSubdirectory("sarthi-replay-runs-").FullName;
 
     [Fact]
+    public async Task NormalComparisonRestartsFromValidatedMarketCheckpointsAndKeepsAfterCostResults()
+    {
+        using var builds = new FileHistoricalPolicyBuildStore(TimeProvider.System, Path.Combine(directory, "policies"));
+        var checkpoints = new FileHistoricalReplayInputCheckpointStore(Path.Combine(directory, "checkpoints"));
+        var archive = new CompletedFixtureArchive();
+        var interrupted = new InterruptSecondMarket(archive);
+        var config = Configuration();
+        var request = new HistoricalNormalReplayComparisonRequest(CompletedFixtureArchive.Date, CompletedFixtureArchive.Date,
+            config, config, HistoricalReplayParameters.Default with { AllowModeledHistoricalCosts = true });
+        await Assert.ThrowsAsync<IOException>(() => new HistoricalNormalReplayComparisonService(interrupted, builds,
+            checkpoints: checkpoints).CompareAsync(request, default, checkpointScope: "worker-job"));
+        Assert.Equal(1, archive.ReadCount);
+        var stages = new List<string>();
+        var recovered = await new HistoricalNormalReplayComparisonService(archive, builds,
+            checkpoints: new FileHistoricalReplayInputCheckpointStore(Path.Combine(directory, "checkpoints")))
+            .CompareAsync(request, default, (phase, _) => { stages.Add(phase); return Task.CompletedTask; }, "worker-job");
+        Assert.Equal(3, archive.ReadCount); // Nifty was NOT downloaded again.
+        Assert.Contains(stages, x => x.Contains("baseline", StringComparison.Ordinal));
+        Assert.Contains(stages, x => x.Contains("proposal", StringComparison.Ordinal));
+        var frozen = await new HistoricalNormalReplayComparisonService(new ForbiddenArchive(), builds,
+            checkpoints: checkpoints).CompareAsync(request, default, checkpointScope: "worker-job");
+        Assert.Equal(JsonSerializer.Serialize(recovered.Comparison), JsonSerializer.Serialize(frozen.Comparison));
+        Assert.Equal(recovered.Comparison.BaselineCosts, frozen.Comparison.BaselineCosts);
+        Assert.Equal(recovered.Comparison.BaselineNet, frozen.Comparison.BaselineNet);
+    }
+
+    private sealed class InterruptSecondMarket(CompletedFixtureArchive source) : IHistoricalReplayArchiveReader
+    {
+        public Task<HistoricalReplayArchiveSlice> ReadAsync(DateOnly date, string market, CancellationToken token) =>
+            market == "sensex" ? throw new IOException("Simulated process interruption before second market") : source.ReadAsync(date, market, token);
+    }
+
+    [Fact]
     public async Task FullSyntheticSessionRunsRealNormalPoliciesAndFrozenCodeComparisonWithoutOriginalTrades()
     {
         using var builds = new FileHistoricalPolicyBuildStore(TimeProvider.System, Path.Combine(directory, "policies"));

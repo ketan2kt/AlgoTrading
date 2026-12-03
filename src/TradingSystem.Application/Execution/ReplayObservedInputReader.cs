@@ -33,19 +33,34 @@ public static class ReplayObservedInputReader
         var rejected = new HashSet<(string, string, string, Guid)>();
         // Archive batch retries may repeat byte-identical frames. Their content
         // content hash is the idempotency key; conflicting sequences still fail.
-        var unique = frames.DistinctBy(x => x.Hash, StringComparer.Ordinal).ToArray();
+        // Disk-backed journals retain compact headers, not a second full copy
+        // of every JSON delta. Exact payloads remain checksummed on disk and are
+        // fetched by a bounded chunk index only when their stream needs them.
+        var diskBacked = frames is IHistoricalObservedInputPath { Reference.Format: 2 };
+        var locations = new Dictionary<string, int>(StringComparer.Ordinal);
+        var headers = new List<ReplayInputFrame>();
+        var position = 0;
+        foreach (var frame in frames)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!ReplayInputTape.HasValidIntegrity(frame))
+            { rejected.Add(Key(frame)); issues.Add(frame.Market + ": input frame checksum failed."); }
+            if (locations.TryAdd(frame.Hash, position))
+                headers.Add(diskBacked ? frame with { Upserts = [], Removed = [] } : frame);
+            position++;
+        }
+        ReplayInputFrame Payload(ReplayInputFrame header) => diskBacked ? frames[locations[header.Hash]] : header;
+        var unique = headers.ToArray();
         if (unique.Select(x => x.BuildVersion).Distinct(StringComparer.Ordinal).Skip(1).Any() ||
             unique.Select(x => x.PolicyBuildId).Distinct(StringComparer.Ordinal).Skip(1).Any())
             issues.Add("Input journal contains different application builds; one original policy cannot certify this session.");
         foreach (var configuration in unique.Where(x => x.Series == "configuration").GroupBy(x => (x.Market, x.Engine)))
             if (configuration.Select(x => x.StateHash).Distinct(StringComparer.Ordinal).Skip(1).Any())
                 issues.Add(configuration.Key.Market + ": configuration changed inside the session; a single frozen policy is not certified.");
-        foreach (var invalid in frames.Where(x => !ReplayInputTape.HasValidIntegrity(x)))
-        { rejected.Add(Key(invalid)); issues.Add(invalid.Market + ": input frame checksum failed."); }
         foreach (var group in unique.GroupBy(Key))
         {
             token.ThrowIfCancellationRequested();
-            try { if (!rejected.Contains(group.Key)) streams.Add(group.Key, new Stream(group.OrderBy(x => x.Sequence).ToArray())); }
+            try { if (!rejected.Contains(group.Key)) streams.Add(group.Key, new Stream(group.OrderBy(x => x.Sequence).ToArray(), Payload, token)); }
             catch (Exception exception) when (exception is InvalidDataException or JsonException)
             { rejected.Add(group.Key); issues.Add(group.Key + ": invalid or incomplete input chain."); }
         }
@@ -58,7 +73,7 @@ public static class ReplayObservedInputReader
         {
             token.ThrowIfCancellationRequested();
             if (rejected.Contains(Key(frame))) { unsupported++; continue; }
-            var value = frame.Upserts.SingleOrDefault(x => x.Key == "observation");
+            var value = Payload(frame).Upserts.SingleOrDefault(x => x.Key == "observation");
             if (value is null) { unsupported++; issues.Add("Decision event payload is missing."); continue; }
             ReplayDecisionObservation? observation;
             try { observation = JsonSerializer.Deserialize<ReplayDecisionObservation>(value.Json); }
@@ -81,13 +96,15 @@ public static class ReplayObservedInputReader
             if (failures.Count != 0)
             { unsupported++; issues.AddRange(failures.Select(x => frame.Market + ": " + x)); continue; }
             evaluate(new(observation, resolved));
-            observations.Add(observation);
+            // Coverage needs clocks only; audit outcome JSON and references are
+            // already consumed and must not accumulate for an entire session.
+            observations.Add(observation with { EvidenceJson = "", Inputs = [] });
             verified++;
         }
         var sealedHeads = new HashSet<string>(StringComparer.Ordinal);
         foreach (var frame in unique.Where(x => x.Series == "session-seal" && !rejected.Contains(Key(x))))
         {
-            var payload = frame.Upserts.SingleOrDefault(x => x.Key == "seal");
+            var payload = Payload(frame).Upserts.SingleOrDefault(x => x.Key == "seal");
             try
             {
                 var seal = payload is null ? null : JsonSerializer.Deserialize<ReplayInputSessionSeal>(payload.Json);
@@ -148,21 +165,37 @@ public static class ReplayObservedInputReader
     private sealed class Stream
     {
         private readonly ReplayInputFrame[] frames;
+        private readonly Func<ReplayInputFrame, ReplayInputFrame> payload;
+        private readonly CancellationToken token;
         private ReplayInputTape cursor = new();
+        private readonly SortedDictionary<int, ReplayInputTape> checkpoints = [];
         private int index;
-        public Stream(ReplayInputFrame[] frames)
+        public Stream(ReplayInputFrame[] frames, Func<ReplayInputFrame, ReplayInputFrame> payload, CancellationToken token)
         {
             this.frames = frames;
+            this.payload = payload;
+            this.token = token;
             // Validate once, including tails that no decision happened to reference.
             var validation = new ReplayInputTape();
-            foreach (var frame in frames) validation.Apply(frame);
+            foreach (var frame in frames) { token.ThrowIfCancellationRequested(); validation.Apply(payload(frame)); }
         }
         public ReplayInputFrame? Find(long sequence) => sequence >= 1 && sequence <= frames.Length
             ? frames[checked((int)sequence - 1)] : null;
         public IReadOnlyList<ReplayInputValue> SnapshotAt(long sequence)
         {
-            if (sequence < index) { cursor = new(); index = 0; }
-            while (index < sequence) cursor.Apply(frames[index++]);
+            if (sequence < index)
+            {
+                var saved = checkpoints.LastOrDefault(x => x.Key <= sequence);
+                cursor = saved.Value?.Fork() ?? new();
+                index = saved.Key;
+            }
+            while (index < sequence)
+            {
+                token.ThrowIfCancellationRequested();
+                cursor.Apply(payload(frames[index++]));
+                if (index % 64 == 0 && checkpoints.TryAdd(index, cursor.Fork()) && checkpoints.Count > 4)
+                    checkpoints.Remove(checkpoints.First().Key);
+            }
             return cursor.Snapshot;
         }
     }

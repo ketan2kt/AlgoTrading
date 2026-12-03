@@ -1,0 +1,15 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-03T21:35:28.3604293+05:30",
+  "market": "sensex", "from": "2026-12-03", "to": "2026-12-03",
+  "removeStrategies": ["__no_removed_route__"],
+  "historicalRegularEntries": 7, "historicallyRemoved": 0, "historicallyRetained": 7,
+  "sessions": [{"Date": "2026-12-03", "RegularEntries": 7}],
+  "strategyBreakdown": [
+    {"strategy": "Sensex early pullback resumption", "count": 3, "removed": false},
+    {"strategy": "Sensex directional pullback participation", "count": 2, "removed": false},
+    {"strategy": "Sensex controlled early pullback", "count": 1, "removed": false},
+    {"strategy": "Sensex persistent directional thesis", "count": 1, "removed": false}
+  ],
+  "limitation": "Reuses the dated read-only production receipt in replay-four-defects-sensex-20261204.json, not a new query. Replay-only capacity, bounded disk reconstruction, immutable input checkpoints, stage timings and retry changes; no production entry/exit, sizing, risk, broker, arming or independent recorder changes. Retained-route counts are not financial benefit or actual-session parity. Stress and recovery fixtures measure engineering behavior only."
+}

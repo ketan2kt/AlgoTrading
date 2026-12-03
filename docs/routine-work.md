@@ -81,6 +81,28 @@ Native journals isolate provider AND candle interval. Frozen journals are lazy,
 content-addressed `.inputs.gz` paths with checksum, size and tail/count checks;
 month comparisons do not embed all raw journals in saved report metadata.
 
+Newly frozen journals use format2 manifests and SHA256-verified gzip chunks,
+bounded to2048 frames/16MiB expanded per chunk. Only two decoded chunks are cached
+for indexed reconstruction; legacy format1 `.inputs.gz` paths remain readable.
+Each reconstructed stream retains at most4 reducer checkpoints64 frames apart,
+so nearby older-head reads do not replay the entire stream from its beginning.
+The per-market/day admission limit is500000 frames/1GiB expanded, not unbounded.
+DB reads use1000-row keyset pages, including equal-timestamp UUID ordering;
+provider retry buffers cannot load an entire day. Archive recovery scans have a
+separate8GiB all-market budget and256MiB per batch, not a shared256MiB session
+allowance. Frozen chunk writes preserve1GiB of free disk for recording.
+
+Normal comparison jobs checkpoint each validated market/date input privately,
+with frozen quote/journal references bound to the job/request/execution build.
+Restarts reuse those inputs; checkpoints are NOT published partial reports.
+Corrupt checkpoints fail explicitly. Comparisons retain at most128 completed
+stage timings, reset a10-minute input/30-minute simulation/3-minute ledger-save
+stage budget, and retain the existing2-hour total/work-window deadline. Per-date
+timeline/baseline/proposal progress identifies the slow step. Transient I/O and
+timeout failures retry at most3 times; invalid provenance/configuration does not.
+Completed gap-market/baseline checkpoints continue to be reused. In-progress
+simulation itself restarts from its immutable inputs, not an unverified fill state.
+
 Verify against paper may use complete sealed journals plus the valid same-build
 pre-open receipt when the separate recorder manifest contains interruptions.
 This is ORIGINAL-policy verification only: both code/settings must match the

@@ -189,9 +189,75 @@ public sealed class HistoricalGapReplayJobTests : IDisposable
         Assert.Single(archive.Requested);
     }
 
-    private static ServiceProvider Services(Archive archive) => new ServiceCollection()
+    [Fact]
+    public async Task ComparisonStageTimeoutIsMeasuredRetriesAreBoundedAndRestartKeepsEvidence()
+    {
+        var clock = new Clock(new(2026, 11, 13, 12, 0, 0, TimeSpan.Zero));
+        var paper = new IncompletePaper { BeforePreflight = () => clock.Advance(TimeSpan.FromMinutes(11)) };
+        using var services = Services(new Archive(), paper);
+        using var jobs = new HistoricalGapReplayJobs(clock, directory.FullName);
+        var job = (await jobs.EnqueueAsync(Date, null, default, kind: "paper-verification"))!;
+        using var worker = Worker(jobs, services, clock);
+        await worker.RunNextAsync(default);
+        var queued = (await jobs.ReadAsync(job.Id, default))!;
+        Assert.Equal("Queued", queued.Status);
+        Assert.Contains("stage time limit", queued.Error);
+        Assert.Equal(660000, Assert.Single(queued.StageTimings).ElapsedMs);
+        using var restarted = new HistoricalGapReplayJobs(clock, directory.FullName);
+        using var replacement = Worker(restarted, services, clock);
+        await replacement.RunNextAsync(default);
+        await replacement.RunNextAsync(default);
+        await replacement.RunNextAsync(default);
+        var failed = (await restarted.ReadAsync(job.Id, default))!;
+        Assert.Equal("Failed", failed.Status);
+        Assert.Equal(3, failed.Attempts);
+        Assert.Equal(3, failed.StageTimings.Count);
+        Assert.Null(failed.ComparisonReport);
+    }
+
+    [Fact]
+    public async Task InvalidProvenanceFailsImmediatelyInsteadOfBurningAllRetryAttempts()
+    {
+        var clock = new Clock(new(2026, 11, 13, 12, 0, 0, TimeSpan.Zero));
+        using var services = Services(new Archive(), new IncompletePaper { BeforePreflight = () => throw new InvalidDataException("Invalid frozen evidence") });
+        using var jobs = new HistoricalGapReplayJobs(clock, directory.FullName);
+        var job = (await jobs.EnqueueAsync(Date, null, default, kind: "paper-verification"))!;
+        using var worker = Worker(jobs, services, clock);
+        await worker.RunNextAsync(default);
+        await worker.RunNextAsync(default);
+        var failed = (await jobs.ReadAsync(job.Id, default))!;
+        Assert.Equal("Failed", failed.Status);
+        Assert.Equal(1, failed.Attempts);
+        Assert.Null(failed.ComparisonReport);
+    }
+
+    [Fact]
+    public async Task TransientComparisonFailureAutomaticallyRecoversWithoutLosingTimingHistory()
+    {
+        var clock = new Clock(new(2026, 11, 13, 12, 0, 0, TimeSpan.Zero));
+        var failed = false;
+        var paper = new IncompletePaper { BeforePreflight = () =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(2));
+            if (!failed) { failed = true; throw new IOException("Temporary archive failure"); }
+        } };
+        using var services = Services(new Archive(), paper);
+        using var jobs = new HistoricalGapReplayJobs(clock, directory.FullName);
+        var job = (await jobs.EnqueueAsync(Date, null, default, kind: "paper-verification"))!;
+        using var worker = Worker(jobs, services, clock);
+        await worker.RunNextAsync(default);
+        Assert.Equal("Queued", (await jobs.ReadAsync(job.Id, default))!.Status);
+        await worker.RunNextAsync(default);
+        var completed = (await jobs.ReadAsync(job.Id, default))!;
+        Assert.Equal("Completed", completed.Status);
+        Assert.Null(completed.Error);
+        Assert.Equal(2, completed.StageTimings.Count);
+        Assert.All(completed.StageTimings, x => Assert.Equal(2000, x.ElapsedMs));
+    }
+
+    private static ServiceProvider Services(Archive archive, IRecordedPaperSessionReader? paper = null) => new ServiceCollection()
         .AddSingleton<IHistoricalReplayArchiveReader>(archive).AddSingleton<IHistoricalPolicyBuildStore, NoBuilds>()
-        .AddSingleton<IRecordedPaperSessionReader, IncompletePaper>().AddScoped<HistoricalGapAwareReplayService>().BuildServiceProvider();
+        .AddSingleton<IRecordedPaperSessionReader>(paper ?? new IncompletePaper()).AddScoped<HistoricalGapAwareReplayService>().BuildServiceProvider();
     private static HistoricalGapReplayWorker Worker(HistoricalGapReplayJobs jobs, ServiceProvider services, Clock clock) =>
         new(jobs, services.GetRequiredService<IServiceScopeFactory>(), clock, NullLogger<HistoricalGapReplayWorker>.Instance);
 
@@ -265,10 +331,15 @@ public sealed class HistoricalGapReplayJobTests : IDisposable
     }
     private sealed class IncompletePaper : IRecordedPaperSessionReader
     {
+        public Action? BeforePreflight { get; init; }
         public Task<SessionPolicyReceipt?> ReceiptAsync(DateOnly date, CancellationToken token) => Task.FromResult<SessionPolicyReceipt?>(null);
         public Task<RecordedPaperSession> ReadTradesAsync(DateOnly date, CancellationToken token) => throw new NotSupportedException();
-        public Task<PaperReplayPreflight> PreflightAsync(DateOnly date, CancellationToken token) =>
-            Task.FromResult(new PaperReplayPreflight(null, "Recorder test gap", 4));
+        public Task<PaperReplayPreflight> PreflightAsync(DateOnly date, CancellationToken token)
+        {
+            BeforePreflight?.Invoke();
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(new PaperReplayPreflight(null, "Recorder test gap", 4));
+        }
     }
     public void Dispose() => directory.Delete(recursive: true);
 }

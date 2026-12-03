@@ -130,6 +130,13 @@ public static class HistoricalSharedPortfolioComparison
         HistoricalReplayParameters baselineParameters,
         HistoricalReplayParameters proposalParameters,
         IReadOnlyList<DateOnly>? requestedDates = null,
+        CancellationToken cancellationToken = default) => RunEligible(sessions, requiredMarkets, baselineFactory, proposalFactory,
+            baselineParameters, proposalParameters, requestedDates, null, cancellationToken);
+
+    public static HistoricalSharedPortfolioResult RunEligible(IReadOnlyList<HistoricalReplaySessionData> sessions,
+        IReadOnlyList<string> requiredMarkets, Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> baselineFactory,
+        Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> proposalFactory, HistoricalReplayParameters baselineParameters,
+        HistoricalReplayParameters proposalParameters, IReadOnlyList<DateOnly>? requestedDates, Action<string>? progress,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(baselineFactory);
@@ -140,27 +147,33 @@ public static class HistoricalSharedPortfolioComparison
             requiredMarkets, requestedDates,
             baselineParameters.AllowModeledHistoricalCosts && proposalParameters.AllowModeledHistoricalCosts,
             cancellationToken);
-        return RunCore(cohort, baselineFactory, proposalFactory, baselineParameters, proposalParameters, false, cancellationToken);
+        return RunCore(cohort, baselineFactory, proposalFactory, baselineParameters, proposalParameters, false, progress, cancellationToken);
     }
 
     public static HistoricalSharedPortfolioResult RunObservedOriginalPolicy(IReadOnlyList<HistoricalReplaySessionData> sessions,
         Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> baselineFactory,
         Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> proposalFactory,
-        HistoricalReplayParameters execution, CancellationToken cancellationToken = default)
+        HistoricalReplayParameters execution, CancellationToken cancellationToken = default) =>
+        RunObservedOriginalPolicy(sessions, baselineFactory, proposalFactory, execution, null, cancellationToken);
+
+    public static HistoricalSharedPortfolioResult RunObservedOriginalPolicy(IReadOnlyList<HistoricalReplaySessionData> sessions,
+        Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> baselineFactory,
+        Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> proposalFactory, HistoricalReplayParameters execution,
+        Action<string>? progress, CancellationToken cancellationToken = default)
     {
         if (!execution.ObservedPaperExecution || sessions.Count != 3 || sessions.Select(x => x.Date).Distinct().Count() != 1 ||
             sessions.Select(x => x.IndexSymbol).Distinct(StringComparer.Ordinal).Count() != 3 ||
             sessions.Any(x => x.IndexSymbol is not ("NIFTY" or "BANKNIFTY" or "SENSEX") || x.ObservedInputFrames.Count == 0 ||
                 !ReplayObservedInputReader.Read(x.ObservedInputFrames, _ => { }, cancellationToken).CompleteInputJournal))
             throw new InvalidDataException("Original-policy verification needs complete, sealed journals for all three markets.");
-        return RunCore(new(sessions, []), baselineFactory, proposalFactory, execution, execution, true, cancellationToken);
+        return RunCore(new(sessions, []), baselineFactory, proposalFactory, execution, execution, true, progress, cancellationToken);
     }
 
     private static HistoricalSharedPortfolioResult RunCore(HistoricalReplayCohortSelection cohort,
         Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> baselineFactory,
         Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> proposalFactory,
         HistoricalReplayParameters baselineParameters, HistoricalReplayParameters proposalParameters,
-        bool observedOriginalPolicy, CancellationToken cancellationToken)
+        bool observedOriginalPolicy, Action<string>? progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(baselineFactory);
         ArgumentNullException.ThrowIfNull(proposalFactory);
@@ -174,6 +187,7 @@ public static class HistoricalSharedPortfolioComparison
                      .OrderBy(value => value.Key))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            progress?.Invoke(FormattableString.Invariant($"Simulating {group.Key:yyyy-MM-dd} · preparing market timelines"));
             var marketSessions = group.OrderBy(value => value.IndexSymbol,
                 StringComparer.Ordinal).ToArray();
             var start = marketSessions[0].StartUtc;
@@ -241,10 +255,12 @@ public static class HistoricalSharedPortfolioComparison
                 .ToDictionary(grouping => grouping.Key, grouping =>
                     grouping.Select(value => value.ExchangeCode).Distinct(
                         StringComparer.Ordinal).Single(), StringComparer.Ordinal);
+            progress?.Invoke(FormattableString.Invariant($"Simulating {group.Key:yyyy-MM-dd} · baseline"));
             var original = HistoricalPortfolioReplay.Run(bars, quotes,
                 baseline, baselineParameters, start, end, chains,
                 contractExchanges: exchanges, cancellationToken: cancellationToken,
                 sourceControls: marketSessions.SelectMany(value => value.ControlEvents).ToArray(), observedEvaluations: observed);
+            progress?.Invoke(FormattableString.Invariant($"Simulating {group.Key:yyyy-MM-dd} · proposal"));
             var changed = HistoricalPortfolioReplay.Run(bars, quotes,
                 proposal, proposalParameters, start, end, chains,
                 contractExchanges: exchanges, cancellationToken: cancellationToken,

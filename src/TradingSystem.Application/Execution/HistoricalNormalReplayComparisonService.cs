@@ -28,11 +28,12 @@ public sealed record HistoricalNormalReplayComparisonReport(
 // mutable trading control or the original accepted-trade candidate list.
 public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArchiveReader archive,
     IHistoricalPolicyBuildStore? builds = null, IHistoricalNormalReplayRunStore? runs = null,
-    TimeProvider? clock = null, IRecordedPaperSessionReader? recorded = null)
+    TimeProvider? clock = null, IRecordedPaperSessionReader? recorded = null,
+    IHistoricalReplayInputCheckpointStore? checkpoints = null)
 {
     public async Task<HistoricalNormalReplayComparisonReport> CompareAsync(
         HistoricalNormalReplayComparisonRequest request, CancellationToken cancellationToken,
-        Func<string, CancellationToken, Task>? progress = null)
+        Func<string, CancellationToken, Task>? progress = null, string? checkpointScope = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.ObservedOriginalPolicyInputs && (request.PaperSessionPolicyFingerprint is null || request.From != request.To))
@@ -72,16 +73,34 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
             cancellationToken.ThrowIfCancellationRequested();
             if (progress is not null)
                 await progress(FormattableString.Invariant($"Reading {date:yyyy-MM-dd} · {market}"), cancellationToken);
+            // Integrity errors in an existing checkpoint fail the job; they are
+            // not silently converted into an excluded date or a fresh dataset.
+            var identity = checkpointScope is null ? null : checkpointScope + "|" + current?.Id + "|" +
+                System.Text.Json.JsonSerializer.Serialize(request) + "|" + date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + "|" + market;
+            var cached = identity is null || checkpoints is null ? null : await checkpoints.ReadAsync(identity, cancellationToken);
+            if (cached is not null)
+            {
+                var expectedSymbol = market switch { "nifty" => "NIFTY", "sensex" => "SENSEX", _ => "BANKNIFTY" };
+                if (cached.Session.Date != date || cached.Session.IndexSymbol != expectedSymbol)
+                    throw new InvalidDataException("Recovered replay checkpoint belongs to another market or date.");
+                slices.Add((date, cached.Session.IndexSymbol), cached);
+                continue;
+            }
+            HistoricalReplayArchiveSlice slice;
             try
             {
-                var slice = await archive.ReadStrictAsync(date, market, cancellationToken);
-                slices.Add((date, slice.Session.IndexSymbol), slice);
+                // Bind recovery to the exact job/request and execution build.
+                // Never reuse another proposal's or session's cached inputs.
+                slice = await archive.ReadStrictAsync(date, market, cancellationToken);
             }
             catch (Exception exception) when (exception is InvalidOperationException or InvalidDataException)
             {
                 // Missing/invalid input is an excluded date for BOTH versions,
                 // not an excuse to backfill original accepted candidates.
+                continue;
             }
+            if (identity is not null && checkpoints is not null) await checkpoints.SaveAsync(identity, slice, cancellationToken);
+            slices.Add((date, slice.Session.IndexSymbol), slice);
         }
         }
         if (progress is not null) await progress("Checking common contract and session coverage", cancellationToken);
@@ -120,10 +139,11 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
             foreach (var slice in slices.Values) ReplayObservedInputReader.RequirePolicyBuild(slice.Session.ObservedInputFrames, receipt.BuildId);
         }
         var sessions = slices.Values.Select(value => value.Session).ToArray();
+        void SimulationProgress(string stage) => progress?.Invoke(stage, cancellationToken).GetAwaiter().GetResult();
         var result = request.ObservedOriginalPolicyInputs
-            ? HistoricalSharedPortfolioComparison.RunObservedOriginalPolicy(sessions, Original, Changed, execution, cancellationToken)
+            ? HistoricalSharedPortfolioComparison.RunObservedOriginalPolicy(sessions, Original, Changed, execution, SimulationProgress, cancellationToken)
             : HistoricalSharedPortfolioComparison.RunEligible(sessions, ["NIFTY", "SENSEX", "BANKNIFTY"],
-                Original, Changed, execution, execution, dates, cancellationToken);
+                Original, Changed, execution, execution, dates, SimulationProgress, cancellationToken);
         var exclusions = result.Cohort.ExcludedDates.Select(value => new HistoricalReplayExcludedDate(value.Date,
             value.Reasons.Concat(slices.Values.Where(slice => slice.Session.Date == value.Date)
                 .SelectMany(slice => slice.ControlStateGaps.Select(gap => slice.Session.IndexSymbol + ": " + gap)))
