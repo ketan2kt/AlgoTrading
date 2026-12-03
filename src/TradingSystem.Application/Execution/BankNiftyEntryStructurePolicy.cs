@@ -9,12 +9,13 @@ public sealed record BankNiftyEntryStructureDecision(bool Permitted, string? Rej
 
 public static class BankNiftyEntryStructurePolicy
 {
-    public const string Version = "bank-entry-structure-v2";
+    public const string Version = "bank-entry-structure-v3-retry-drift-anchor";
     public const string OpposingLevel = "BankNiftyCountertrendLevel";
     public const string MarginalBreak = "BankNiftyMarginalBreak";
     public const string FailedFlip = "BankNiftyFailedFlipUnconfirmed";
     public const string FailedRetry = "BankNiftyFailedRetryUnconfirmed";
     public const string ExtendedImpulse = "BankNiftyExtendedImpulse";
+    public const string UnresetOpportunity = "BankNiftyStretchedRetryUnreset";
     private const decimal CompactRetryBaseAtr = 1.5m;
     private const decimal ExtendedImpulseAtr = 3m;
     private const decimal MinimumImpulseAcceleration = 1.5m;
@@ -22,7 +23,8 @@ public static class BankNiftyEntryStructurePolicy
 
     public static BankNiftyEntryStructureDecision Evaluate(IReadOnlyList<StrategyPriceBar> bars,
         Direction direction, decimal atr, int intervalSeconds, DateTimeOffset asOf,
-        DateTimeOffset? oppositeFailedExit = null, DateTimeOffset? sameSideFailedExit = null)
+        DateTimeOffset? oppositeFailedExit = null, DateTimeOffset? sameSideFailedExit = null,
+        string entryRoute = "", DateTimeOffset? previousSameSideExit = null)
     {
         ArgumentNullException.ThrowIfNull(bars);
         if (direction is not (Direction.Buy or Direction.Sell))
@@ -57,6 +59,21 @@ public static class BankNiftyEntryStructurePolicy
         if (sameSideFailure && (!hasFiveMinuteBreak || confirmationOpen < sameSideFailedExit) &&
             !HasFreshCompactBase(completed, direction, atr, interval, asOf, sameSideFailedExit!.Value))
             return WaitForFailedRetry();
+        // A compact base drifting against the retry is not yet a resumption.
+        // Its first impulse must not pull EMA3 toward itself and conceal chase.
+        // Preserve bases already progressing in the entry direction and fresh
+        // five-minute structure breaks; this is not a blanket impulse veto.
+        if (sameSideFailure && (!hasFiveMinuteBreak || confirmationOpen < sameSideFailedExit) &&
+            entryRoute == EarlyContinuationEntryPolicy.Strategy &&
+            completed.Length >= 4 &&
+            sign * (completed[^2].Close - completed[^4].Close) <= 0m &&
+            EarlyContinuationEntryPolicy.Evaluate(completed, anchorExtensionBeforeTrigger: true).Direction != direction)
+            return new(false, ExtendedImpulse,
+                ["The post-failure base was drifting against the entry and its trigger is already extended from the pre-trigger EMA. Wait for a fresh pullback/base instead of letting one impulse establish direction and move its own reference price."]);
+
+        var opportunity = BankNiftyPullbackOpportunityPolicy.Evaluate(completed, direction,
+            intervalSeconds, previousSameSideExit);
+        if (!opportunity.Permitted) return new(false, UnresetOpportunity, opportunity.Reasons);
 
         // A large move can be the sum of ordinary candles, so the existing
         // single-bar impulse cap and distance from the session open can miss it.

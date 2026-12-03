@@ -32,7 +32,7 @@ public sealed class HistoricalNiftySignalPolicy(
     // quote and risk policies. The discovery-only constructor is not certified.
     public bool ProductionPolicyParityVerified => admissionSettings is not null;
 
-    public string CodeVersion => $"nifty-signal-adapter-v21:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
+    public string CodeVersion => $"nifty-signal-adapter-v22:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{NiftyOpeningBreakFreshnessPolicy.Version}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
     {
         spotSymbol, futuresSymbol, tradingDate, previousClose,

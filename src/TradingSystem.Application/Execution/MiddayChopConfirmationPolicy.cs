@@ -53,6 +53,10 @@ public static class MiddayChopConfirmationPolicy
         IReadOnlyList<StrategyPriceBar> completedBars, Direction direction, int sourceIntervalSeconds) =>
         Confirm(completedBars, direction, sourceIntervalSeconds);
 
+    internal static MiddayChopConfirmationDecision ConfirmCompletedPullbackResumption(
+        IReadOnlyList<StrategyPriceBar> completedBars, Direction direction, int sourceIntervalSeconds) =>
+        Confirm(completedBars, direction, sourceIntervalSeconds, requirePullbackResume: true);
+
     internal static MiddayChopConfirmationDecision ConfirmRangeEscape(
         IReadOnlyList<StrategyPriceBar> completedBars, Direction direction, int sourceIntervalSeconds) =>
         Confirm(completedBars, direction, sourceIntervalSeconds, requireRangeBreak: true);
@@ -73,7 +77,7 @@ public static class MiddayChopConfirmationPolicy
 
     private static MiddayChopConfirmationDecision Confirm(
         IReadOnlyList<StrategyPriceBar> completedBars, Direction direction, int sourceIntervalSeconds,
-        bool relaxedNiftyEntries = false, bool requireRangeBreak = false)
+        bool relaxedNiftyEntries = false, bool requireRangeBreak = false, bool requirePullbackResume = false)
     {
         var fiveMinuteBars = AggregateFiveMinuteBars(completedBars, sourceIntervalSeconds);
         if (fiveMinuteBars.Length < 3)
@@ -103,7 +107,8 @@ public static class MiddayChopConfirmationPolicy
             : (previous.Close >= previous.Open || previous.Close > prior.Close) &&
               last.Close < previous.Low && last.Close < last.Open;
 
-        var permitted = alignedClose && (structureBreak || !requireRangeBreak && pullbackResume);
+        var permitted = alignedClose && (requirePullbackResume ? pullbackResume :
+            structureBreak || !requireRangeBreak && pullbackResume);
         return permitted
             ? new(true, true,
                 [relaxedNiftyEntries

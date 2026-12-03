@@ -28,6 +28,10 @@ public static class NiftyPreQuoteEntryGatePolicy
             return new(false, "MorningOpeningContextRejected", opening.Reasons, "", null);
         if (applyNiftyMorningQuality)
         {
+            var freshBreak = NiftyOpeningBreakFreshnessPolicy.Evaluate(completedSession,
+                direction, strategy, candleIntervalSeconds);
+            if (!freshBreak.Permitted)
+                return new(false, "OpeningBreakFreshnessRejected", freshBreak.Reasons, "", null);
             var morning = NiftyMorningEntryQualityPolicy.Evaluate(localTime,
                 completedSession, direction, candleIntervalSeconds);
             if (!morning.Permitted)

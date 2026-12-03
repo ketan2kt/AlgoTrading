@@ -906,26 +906,12 @@ internal sealed partial class MultiMarketPaperTradingService(
                 cancellationToken);
             return;
         }
-        var decision = Evaluate(candles, bankNifty: true);
+        var selectedEntry = BankNiftyEntrySelectionPolicy.Evaluate(candles);
+        var decision = new MarketDecision(selectedEntry.Direction, selectedEntry.Confidence,
+            selectedEntry.EntryRoute, selectedEntry.Reasons);
         var completed = candles.Where(value => value.OpenTimeUtc.AddSeconds(interval) <= now)
             .Select(value => new StrategyPriceBar(value.OpenTimeUtc, value.Open,
                 value.High, value.Low, value.Close)).ToArray();
-        if (decision.Direction is null)
-        {
-            var early = EarlyContinuationEntryPolicy.Evaluate(completed);
-            if (early.Direction is { } earlyDirection)
-            {
-                var failedAuction = BankNiftyFailedAuctionPolicy.Rejection(completed,
-                    earlyDirection, interval);
-                var sharedContext = SharedMarketContextPolicy.Analyze(completed, interval);
-                var continuationAdmission = SharedMarketContextPolicy.Select(sharedContext,
-                    completed, earlyDirection, EntryStrategyFamily.Continuation, interval);
-                if (failedAuction is null && continuationAdmission.Permitted)
-                    decision = new(earlyDirection, early.Confidence,
-                        EarlyContinuationEntryPolicy.Strategy,
-                        [.. early.Reasons, .. continuationAdmission.Reasons]);
-            }
-        }
         if (decision.Direction is null)
         {
             await AuditIfDueAsync(db, market, underlying.Id, latest.OpenTimeUtc,
@@ -1017,7 +1003,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 orderby prior.ClosedAtUtc descending
                 select prior.ClosedAtUtc).FirstOrDefaultAsync(cancellationToken);
             var structure = BankNiftyEntryStructurePolicy.Evaluate(completed, decision.Direction.Value,
-                atr, interval, now, oppositeFailedExit, sameSideFailedExit);
+                atr, interval, now, oppositeFailedExit, sameSideFailedExit, selectedEntry.EntryRoute, priorBankExit);
             if (!structure.Permitted)
             {
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
@@ -1118,6 +1104,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 direction = Direction.Buy.ToString(), entry, initialStop = stop, target,
                 quantity, riskBudget, execution = execution.TradingSymbol, quoteSnapshot = quote,
                 appliedExitPlan = MarketOptionPositionPolicy.ExitPlan(market.Code, position.Strategy),
+                entryRoute = selectedEntry.EntryRoute,
                 evaluationStartedAtUtc = now, paperEntryRecordedAtUtc = filledAt,
                 reasons = decision.Reasons, location = preQuote.Location.Context,
                 optionInterest = optionInterest.Reasons })));

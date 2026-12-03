@@ -20,7 +20,7 @@ public static class EarlyContinuationEntryPolicy
     public const decimal MaximumExtensionAtr = 1.25m;
 
     public static EarlyContinuationDecision Evaluate(IReadOnlyList<StrategyPriceBar> source,
-        decimal vwap = 0m)
+        decimal vwap = 0m, bool anchorExtensionBeforeTrigger = false)
     {
         ArgumentNullException.ThrowIfNull(source);
         if (source.Count < MinimumBars)
@@ -62,7 +62,9 @@ public static class EarlyContinuationEntryPolicy
         if (!pullbackSeen || !resumed)
             return Reject("Waiting for the first directional close through the prior candle after a pullback.");
 
-        var extension = Math.Abs(latest.Close - fast) / atr;
+        var extensionAnchor = anchorExtensionBeforeTrigger
+            ? TechnicalIndicators.ExponentialMovingAverage(closes[..^1], Math.Min(3, closes.Length-1)) : fast;
+        var extension = Math.Abs(latest.Close - extensionAnchor) / atr;
         if (extension > MaximumExtensionAtr)
             return Reject($"Resumption is {extension:F2} ATR from the fast EMA; entry would chase the move.");
 

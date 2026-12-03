@@ -1,0 +1,1538 @@
+{
+  "version": "entry-freshness-review-20261203-v4-validation-hold",
+  "status": "ACTUAL BASELINE NOT REPRODUCED; no verified improvement; do not deploy candidate strategy changes",
+  "verifiedImprovement": null,
+  "actualDatabaseRecheck": {
+    "date": "2026-12-03",
+    "positions": 22,
+    "nifty": {
+      "positions": 4,
+      "net": 4403.87,
+      "costs": 1283.63
+    },
+    "bankNifty": {
+      "positions": 9,
+      "net": -58164.92,
+      "costs": 3678.92
+    },
+    "sensexIncludingHeroZero": {
+      "positions": 9,
+      "net": 39698.92,
+      "costs": 3019.08
+    },
+    "totalNet": -14062.13,
+    "arithmeticDiscrepancies": 0,
+    "source": "D:/AlgoTrading/.tools/entry-fix-20261203/actual-ledger-recheck.json",
+    "niftyIndependentDatabaseFillRows": 4
+  },
+  "confirmedReplayDefects": [
+    "Historical Nifty entry-quality snapshot differed from the production direction-neutral helper. Corrected in replay adapter only, versionv23.",
+    "Research execution assumptions required entire displayed order depth and additional slippage, unlike paper admission/fills; now explicit dated settings rather than hidden assumptions. This does not establish parity.",
+    "A fixed Groww final-data export omits actual Upstox use, demonstrated by11:57 actual opening receipt.",
+    "Neither today's final Groww nor Upstox datasets matches all live-time features. At10:08 recorded maturity7.10ATR and relative futures volume4.350296; final Groww5.833333ATR/1.146293, final Upstox5.226138ATR/1.143201. At12:45 recorded relative volume0.858623 versus final Groww3.880814. As-of inputs differ; current/final rows cannot certify original decisions.",
+    "Delayed confirmations can trigger another same-candle production evaluation (11:57:44Upstox) that a single candle-boundary replay does not reproduce.",
+    "Execution receipt timing and exits differ per position; a close aggregate Bank total masks errors."
+  ],
+  "localCorrections": {
+    "actualTradeParity": "HistoricalActualTradeParity validates individual independent simulated entries/exits, prices, quantity, gross, costs and net; phantom/missing trades and unsupported prefixes fail. Tests explicitly reject compensating errors with identical grand totals.",
+    "operator": "EntryRunnerReplayStudy --actual-parity <fresh-daily-json> <market> <original-policy-replay.json> <new-audit.json>",
+    "niftyReplayContext": "NiftySignalFeaturePolicy.EntryStructure(context), identical helper to production; historical manifest/version bumped.",
+    "readOnlyExports": "Bounded decision vectors, actual Nifty result rows and582price samples exported from database, and both native providers read separately. Secure reusable exporter includes all runtime dependencies, isolates remote files, and deletes only uploaded helper/output files."
+  },
+  "verification": {
+    "unitTestsPassed": 20,
+    "replayToolBuild": "Passed",
+    "exportToolBuild": "Passed",
+    "diffWhitespace": "Passed",
+    "niftyActualAudit": "nifty-actual-parity-audit.json: FAILED, actual4403.87 versus modeled-18424.23,22 differences",
+    "bankActualAudit": "bank-actual-parity-audit.json: FAILED, actual-58164.92 versus modeled-58036.678,58 differences",
+    "captureOrdersSettingsDeployment": "Unchanged; no commit/push/deployment"
+  },
+  "remaining": [
+    "Original live-time candle/futures versions and provider/evaluation sequence are not fully recoverable from the retained final candle rows/summary receipts. Do not substitute revised history and call it the original policy replay.",
+    "As-of input-version/provider recording and causal playback plus paper-execution timing must be verified before declaring baseline parity or a strategy improvement.",
+    "No new candidate strategy decision or deployment is authorized by a completed baseline; all pending strategy candidates remain unverified/on hold."
+  ],
+  "withdrawnClaims": [
+    "71209.04 combined improvement: not validated",
+    "38288.00 mixed-basis final result: not a verified replay outcome",
+    "Current strategy candidate deployment recommendation"
+  ],
+  "unverifiedPriorModelComparisons": {
+    "version": "entry-freshness-review-20261203-v3",
+    "status": "Local candidate comparisons only; actual-ledger baseline parity FAILED; deployment recommendation on hold",
+    "supersedes": "v2 Bank result extended by validated post-exit opportunity lifecycle; Nifty evidence retained unchanged",
+    "baselineCommit": "0c57e52",
+    "definition": "Paired chronological regular-session native-input replay, 09:30–15:15 IST. Same quote projection, opening-observed option universe, sizing, stops, protection and modeled costs. Original trades are not seeded; replacement trades included.",
+    "actualLedger": {
+      "date": "2026-12-03",
+      "bankNet": -58164.92,
+      "bankPositions": 9,
+      "supplementalEarlyEntries": 6,
+      "primaryEntries": 3,
+      "baselineMatched": "All nine entry decision minutes and contracts; NOT exact fills, partial exits or trade-by-trade P&L. Baseline total proximity is not ledger parity."
+    },
+    "retainedChanges": {
+      "bank": [
+        "Share primary/supplemental selector between production and replay and record entryRoute without changing generic position strategy.",
+        "Require fresh acceptance for opposing rotating breaks in both routes, preserving first completed confirmation/follow-through and held retests.",
+        "For post-failure compact-base early retries only: when the base drifts against entry, measure extension from the pre-trigger EMA so a large trigger cannot conceal chase by moving its own anchor. First entries, already-progressing bases and fresh five-minute breaks unchanged.",
+        "Post-exit only: retain the stretched counter-drifting trigger as opportunity state across subsequent candles in unestablished structure. Re-arm on separately completed pullback and unextended resumption at a better price; resolve the old state afterward, never a permanent session price ceiling. Reconstructed from closed candles, shared in production/historical Bank entry structure."
+      ],
+      "nifty": "Single-route opening exploration/early continuation in inefficient, repeatedly rotating action needs local acceptance or completed retest.",
+      "unchanged": [
+        "Sensex rules",
+        "hard stops",
+        "exits",
+        "70% protection",
+        "sizing",
+        "daily risk limits",
+        "arming",
+        "orders",
+        "recorder"
+      ]
+    },
+    "summary": {
+      "bank": {
+        "completedWindows": 5,
+        "supportedPrefixes": 10,
+        "unsupportedOpeningWindows": 1,
+        "baselineWinnersRetained": 45,
+        "baselineWinnersCut": 0,
+        "retainedLosersEnlarged": 0,
+        "afterCostDifference": 61665.261,
+        "today": {
+          "before": -58036.678,
+          "after": 3628.583,
+          "removed": "12:51 62900PE −17687.51; 13:35 63300CE −14575.7375; 14:21 63100PE −6285.0875; 14:54 63100PE −8557.11125",
+          "replacement": "13:02 63000CE +6473.4525 and 13:47 63200PE +8086.36225",
+          "baselineWinners": "09:36 and11:46 unchanged; previous local13:02 replacement winner also unchanged",
+          "remaining": "10:46,12:06,12:35 losing positions unchanged. Not all entries fixed."
+        }
+      },
+      "nifty": {
+        "completedWindows": 15,
+        "unsupportedOpeningWindows": 1,
+        "baselineWinnersRetained": 21,
+        "baselineWinnersCut": 0,
+        "retainedLosersEnlarged": 0,
+        "afterCostDifference": 9543.78375,
+        "todayDifference": 6324.01125,
+        "november30Difference": 3219.7725
+      }
+    },
+    "rejectedAndRemoved": [
+      "Blanket pre-trigger EMA filter reduced earlier winners on Nov17/19/20.",
+      "Retry-only blanket anchor delayed Nov25 11:56 winner, net6046.98375→2593.70875. Final counter-drifting-base condition retains it exactly.",
+      "Delta-adjusted OI barrier filter cut five historical winners; not implemented.",
+      "Strict counter-colour pullback veto rejected; not retained.",
+      "Earlier Bank early-route deletion is reversed: detailed receipts show it would remove both Dec3 winners.",
+      "Accepted one-minute range-break override of the five-minute chop wait: disrupted older supported paths and produced an unsupported Dec3 exit; removed.",
+      "Session-wide stretched-opportunity memory: cut Nov17/Nov26 winners; replaced by post-exit-only resettable lifecycle.",
+      "Bank-only causal mature-pullback gate: Nov19 modeled net11626.6315→−7983.5825; Nov20 9816.7315→−7033.7705 and Dec3 unsupported execution; removed, including optional flag."
+    ],
+    "inputCorrections": [
+      "Native export and study loaders exclude pre-open candles to match production seeding.",
+      "Study quote loader reuses production HistoricalQuoteProjection for Groww receipts and valid Upstox observations; cache projection version invalidated.",
+      "Read-only native export includes bounded dated entry-audit evidence; route must not be inferred from generic strategy label."
+    ],
+    "scopeLimits": [
+      "16 dated input windows per market, Nov9–Dec3 with gaps in dates; not a certified Oct26–Dec3 full-month counterfactual.",
+      "Bank incomplete runs stop at execution uncertainty; only supported prefixes are compared, never extrapolated to full-day P&L.",
+      "Recorded settings/provider switches/original execution fills not certified; all before/after amounts are modeled after costs.",
+      "Bank final behavior evaluated on all16 windows; old Nifty Nov9–27 paired native results reused, recent four dates rerun after regular-session correction.",
+      "Candidate source version renamed and Bank selector warmup hardened to match existing12-bar callers after replay; final same-day smoke and tests verify unchanged results.",
+      "Latest incremental comparison uses the previously approved local Bank stage as baseline. Earlier dated inputs are unchanged versus that stage. Original deployed-rule and incremental after-cost differences are separate."
+    ],
+    "verification": {
+      "focusedTests": 39,
+      "integrationAndRiskRegressionTests": 62,
+      "build": "Application, Infrastructure, API, Worker, replay study and test projects compile",
+      "databaseIntegration": "Not run; disposable PostgreSQL/Docker unavailable",
+      "ci": "Still mandatory before any release; not dispatched",
+      "production": "Read-only archive/native/chain exports only, isolated helper cleanup completed, no restart/settings/orders/capture change",
+      "latestFollowup": {
+        "focusedLifecycleAndIntegrationUnitTests": 54,
+        "repositoryUnitTests": 83,
+        "repositoryContractTests": 2,
+        "finalSmoke": {
+          "applicationSha256": "CD98ADA7AB4867FF89FC0B1F07A22F649AFC1A33332885A719293859C8AE916A",
+          "net": 3628.583,
+          "status": "ModeledWindowCompleted",
+          "gross": 6629.553000000001,
+          "costs": 3000.97,
+          "elapsedSeconds": 2.6300671,
+          "loadSeconds": 3.0704229,
+          "file": "remaining-final-verified.json",
+          "diffCheck": "Passed"
+        },
+        "databaseIntegration": "Bank trail persistence test skipped: disposable PostgreSQL/Docker not available"
+      },
+      "firstStageSmoke": {
+        "applicationSha256": "F80B70E80A84EC6A645C6A090CD545C8FA393B3EA01E6F4C6BF12B154ED4AD6B",
+        "bank": -25318.60425,
+        "bankStatus": "ModeledWindowCompleted",
+        "nifty": -5039.50625,
+        "niftyStatus": "ModeledWindowCompleted",
+        "bankFile": "bank-final-pullback.json",
+        "niftyFile": "nifty-final-pullback.json",
+        "diffCheck": "Passed"
+      }
+    },
+    "evidenceRoot": "D:/AlgoTrading/.tools/entry-fix-20261203",
+    "results": [
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-09",
+        "beforeStatus": "UnsupportedOpeningUniverse",
+        "afterStatus": "UnsupportedOpeningUniverse",
+        "beforeNet": 0,
+        "afterNet": 0,
+        "difference": 0,
+        "beforePositions": 0,
+        "afterPositions": 0,
+        "winnersRetained": 0,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 0,
+        "afterCosts": 0,
+        "loadSeconds": 0.0653503,
+        "replaySeconds": 0.3161182,
+        "files": [
+          "deep-bank-deployed-2026-11-09.json",
+          "drift-2026-11-09.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-11",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": 19216.448,
+        "afterNet": 19216.448,
+        "difference": 0,
+        "beforePositions": 2,
+        "afterPositions": 2,
+        "winnersRetained": 2,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 716.32,
+        "afterCosts": 716.32,
+        "loadSeconds": 1.8840462,
+        "replaySeconds": 1.263656,
+        "files": [
+          "deep-bank-deployed-2026-11-11.json",
+          "drift-2026-11-11.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-12",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": 0,
+        "afterNet": 0,
+        "difference": 0,
+        "beforePositions": 0,
+        "afterPositions": 0,
+        "winnersRetained": 0,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 0,
+        "afterCosts": 0,
+        "loadSeconds": 1.6359461,
+        "replaySeconds": 0.6686797,
+        "files": [
+          "deep-bank-deployed-2026-11-12.json",
+          "drift-2026-11-12.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-13",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": 0,
+        "afterNet": 0,
+        "difference": 0,
+        "beforePositions": 0,
+        "afterPositions": 0,
+        "winnersRetained": 0,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 0,
+        "afterCosts": 0,
+        "loadSeconds": 1.1876111,
+        "replaySeconds": 0.2986596,
+        "files": [
+          "deep-bank-deployed-2026-11-13.json",
+          "drift-2026-11-13.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-17",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": 35846.06525,
+        "afterNet": 35846.06525,
+        "difference": 0,
+        "beforePositions": 10,
+        "afterPositions": 10,
+        "winnersRetained": 9,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 2485.69,
+        "afterCosts": 2485.69,
+        "loadSeconds": 2.9075269,
+        "replaySeconds": 2.3166431,
+        "files": [
+          "deep-bank-deployed-2026-11-17.json",
+          "drift-2026-11-17.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-18",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": 20198.3045,
+        "afterNet": 20198.3045,
+        "difference": 0,
+        "beforePositions": 2,
+        "afterPositions": 2,
+        "winnersRetained": 2,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 540.76,
+        "afterCosts": 540.76,
+        "loadSeconds": 3.4704648,
+        "replaySeconds": 1.1102313,
+        "files": [
+          "deep-bank-deployed-2026-11-18.json",
+          "drift-2026-11-18.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-19",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 11626.6315,
+        "afterNet": 11626.6315,
+        "difference": 0,
+        "beforePositions": 14,
+        "afterPositions": 14,
+        "winnersRetained": 8,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 2861.36,
+        "afterCosts": 2861.36,
+        "loadSeconds": 3.3949256,
+        "replaySeconds": 2.4010911,
+        "files": [
+          "deep-bank-deployed-2026-11-19.json",
+          "drift-2026-11-19.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-20",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 9816.7315,
+        "afterNet": 9816.7315,
+        "difference": 0,
+        "beforePositions": 20,
+        "afterPositions": 20,
+        "winnersRetained": 13,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 4024.76,
+        "afterCosts": 4024.76,
+        "loadSeconds": 4.0909138,
+        "replaySeconds": 2.7307366,
+        "files": [
+          "deep-bank-deployed-2026-11-20.json",
+          "drift-2026-11-20.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-23",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": 0,
+        "afterNet": 0,
+        "difference": 0,
+        "beforePositions": 0,
+        "afterPositions": 0,
+        "winnersRetained": 0,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 0,
+        "afterCosts": 0,
+        "loadSeconds": 1.7689693,
+        "replaySeconds": 0.3107407,
+        "files": [
+          "deep-bank-deployed-2026-11-23.json",
+          "drift-2026-11-23.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-25",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": -23947.17475,
+        "afterNet": -23947.17475,
+        "difference": 0,
+        "beforePositions": 8,
+        "afterPositions": 8,
+        "winnersRetained": 3,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 4321.9,
+        "afterCosts": 4321.9,
+        "loadSeconds": 2.7822225,
+        "replaySeconds": 2.3886348,
+        "files": [
+          "deep-bank-deployed-2026-11-25.json",
+          "drift-2026-11-25.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-26",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 6044.82275,
+        "afterNet": 6044.82275,
+        "difference": 0,
+        "beforePositions": 6,
+        "afterPositions": 6,
+        "winnersRetained": 3,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 3363.34,
+        "afterCosts": 3363.34,
+        "loadSeconds": 2.7772571,
+        "replaySeconds": 2.592048,
+        "files": [
+          "deep-bank-deployed-2026-11-26.json",
+          "drift-2026-11-26.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-27",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": -9090.8645,
+        "afterNet": -9090.8645,
+        "difference": 0,
+        "beforePositions": 6,
+        "afterPositions": 6,
+        "winnersRetained": 2,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 3131.54,
+        "afterCosts": 3131.54,
+        "loadSeconds": 3.6398884,
+        "replaySeconds": 2.7489179,
+        "files": [
+          "deep-bank-deployed-2026-11-27.json",
+          "drift-2026-11-27.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-11-30",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": -10070.65,
+        "afterNet": -10070.65,
+        "difference": 0,
+        "beforePositions": 4,
+        "afterPositions": 4,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 1988.89,
+        "afterCosts": 1988.89,
+        "loadSeconds": 2.738665,
+        "replaySeconds": 2.3107134,
+        "files": [
+          "drift-baseline-2026-11-30.json",
+          "drift-candidate-2026-11-30.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-12-01",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": 0,
+        "afterNet": 0,
+        "difference": 0,
+        "beforePositions": 0,
+        "afterPositions": 0,
+        "winnersRetained": 0,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 0,
+        "afterCosts": 0,
+        "loadSeconds": 2.6389978,
+        "replaySeconds": 0.4569663,
+        "files": [
+          "drift-baseline-2026-12-01.json",
+          "drift-candidate-2026-12-01.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-12-02",
+        "beforeStatus": "IncompleteExecution",
+        "afterStatus": "IncompleteExecution",
+        "beforeNet": -16679.655,
+        "afterNet": -16679.655,
+        "difference": 0,
+        "beforePositions": 2,
+        "afterPositions": 2,
+        "winnersRetained": 0,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 836.67,
+        "afterCosts": 836.67,
+        "loadSeconds": 2.8008688,
+        "replaySeconds": 1.263156,
+        "files": [
+          "drift-baseline-2026-12-02.json",
+          "drift-candidate-2026-12-02.json"
+        ]
+      },
+      {
+        "market": "bank-nifty",
+        "date": "2026-12-03",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": -58036.678,
+        "afterNet": 3628.583,
+        "difference": 61665.261,
+        "beforePositions": 9,
+        "afterPositions": 7,
+        "winnersRetained": 2,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [
+          {
+            "key": "BANKNIFTY26DEC62900PE|2026-12-03T07:21:00.0000000+00:00",
+            "symbol": "BANKNIFTY26DEC62900PE",
+            "at": "2026-12-03T07:21:00.0000000+00:00",
+            "net": -17687.51,
+            "exit": "FailedSetupExit"
+          },
+          {
+            "key": "BANKNIFTY26DEC63100PE|2026-12-03T09:24:00.0000000+00:00",
+            "symbol": "BANKNIFTY26DEC63100PE",
+            "at": "2026-12-03T09:24:00.0000000+00:00",
+            "net": -8557.11125,
+            "exit": "FailedSetupExit"
+          },
+          {
+            "key": "BANKNIFTY26DEC63100PE|2026-12-03T08:51:00.0000000+00:00",
+            "symbol": "BANKNIFTY26DEC63100PE",
+            "at": "2026-12-03T08:51:00.0000000+00:00",
+            "net": -6285.0875,
+            "exit": "FailedSetupExit"
+          },
+          {
+            "key": "BANKNIFTY26DEC63300CE|2026-12-03T08:05:00.0000000+00:00",
+            "symbol": "BANKNIFTY26DEC63300CE",
+            "at": "2026-12-03T08:05:00.0000000+00:00",
+            "net": -14575.7375,
+            "exit": "UnderlyingTrendInvalidated"
+          }
+        ],
+        "replacementPositions": [
+          {
+            "key": "BANKNIFTY26DEC63000CE|2026-12-03T07:32:00.0000000+00:00",
+            "symbol": "BANKNIFTY26DEC63000CE",
+            "at": "2026-12-03T07:32:00.0000000+00:00",
+            "net": 6473.4525,
+            "exit": "ObservedStop"
+          },
+          {
+            "key": "BANKNIFTY26DEC63200PE|2026-12-03T08:17:00.0000000+00:00",
+            "symbol": "BANKNIFTY26DEC63200PE",
+            "at": "2026-12-03T08:17:00.0000000+00:00",
+            "net": 8086.36225,
+            "exit": "BankNiftyConfirmedTrail"
+          }
+        ],
+        "beforeCosts": 3639.76,
+        "afterCosts": 3000.97,
+        "loadSeconds": 3.0704229,
+        "replaySeconds": 2.6300671,
+        "files": [
+          "bank-deployed-corrected.json",
+          "remaining-final-verified.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-09",
+        "beforeStatus": "UnsupportedOpeningUniverse",
+        "afterStatus": "UnsupportedOpeningUniverse",
+        "beforeNet": 0,
+        "afterNet": 0,
+        "difference": 0,
+        "beforePositions": 0,
+        "afterPositions": 0,
+        "winnersRetained": 0,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 0,
+        "afterCosts": 0,
+        "loadSeconds": 0.4103901,
+        "replaySeconds": 0.5370616,
+        "files": [
+          "v2-before-nifty-2026-11-09.json",
+          "v2-after-nifty-2026-11-09.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-11",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 4003.67,
+        "afterNet": 4003.67,
+        "difference": 0,
+        "beforePositions": 3,
+        "afterPositions": 3,
+        "winnersRetained": 2,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 1296.04,
+        "afterCosts": 1296.04,
+        "loadSeconds": 3.6553438,
+        "replaySeconds": 2.64712,
+        "files": [
+          "v2-before-nifty-2026-11-11.json",
+          "v2-after-nifty-2026-11-11.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-12",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 1210.68625,
+        "afterNet": 1210.68625,
+        "difference": 0,
+        "beforePositions": 2,
+        "afterPositions": 2,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 754.15,
+        "afterCosts": 754.15,
+        "loadSeconds": 3.3581996,
+        "replaySeconds": 2.0238305,
+        "files": [
+          "v2-before-nifty-2026-11-12.json",
+          "v2-after-nifty-2026-11-12.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-13",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 4096.3925,
+        "afterNet": 4096.3925,
+        "difference": 0,
+        "beforePositions": 1,
+        "afterPositions": 1,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 288.28,
+        "afterCosts": 288.28,
+        "loadSeconds": 2.7680014,
+        "replaySeconds": 1.8556603,
+        "files": [
+          "v2-before-nifty-2026-11-13.json",
+          "v2-after-nifty-2026-11-13.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-17",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 16796.9625,
+        "afterNet": 16796.9625,
+        "difference": 0,
+        "beforePositions": 3,
+        "afterPositions": 3,
+        "winnersRetained": 2,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 1366.8,
+        "afterCosts": 1366.8,
+        "loadSeconds": 5.4201314,
+        "replaySeconds": 5.1520161,
+        "files": [
+          "v2-before-nifty-2026-11-17.json",
+          "v2-after-nifty-2026-11-17.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-18",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": -6062.42,
+        "afterNet": -6062.42,
+        "difference": 0,
+        "beforePositions": 3,
+        "afterPositions": 3,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 1013.22,
+        "afterCosts": 1013.22,
+        "loadSeconds": 7.3519325,
+        "replaySeconds": 5.5473318,
+        "files": [
+          "v2-before-nifty-2026-11-18.json",
+          "v2-after-nifty-2026-11-18.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-19",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 22255.13,
+        "afterNet": 22255.13,
+        "difference": 0,
+        "beforePositions": 3,
+        "afterPositions": 3,
+        "winnersRetained": 3,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 1049.19,
+        "afterCosts": 1049.19,
+        "loadSeconds": 7.0531031,
+        "replaySeconds": 3.5764834,
+        "files": [
+          "v2-before-nifty-2026-11-19.json",
+          "v2-after-nifty-2026-11-19.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-20",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 10986.6015,
+        "afterNet": 10986.6015,
+        "difference": 0,
+        "beforePositions": 5,
+        "afterPositions": 5,
+        "winnersRetained": 3,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 1459.54,
+        "afterCosts": 1459.54,
+        "loadSeconds": 18.6137522,
+        "replaySeconds": 15.1912709,
+        "files": [
+          "v2-before-nifty-2026-11-20.json",
+          "v2-after-nifty-2026-11-20.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-23",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 10099.17,
+        "afterNet": 10099.17,
+        "difference": 0,
+        "beforePositions": 1,
+        "afterPositions": 1,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 502.2,
+        "afterCosts": 502.2,
+        "loadSeconds": 7.6417353,
+        "replaySeconds": 7.7325416,
+        "files": [
+          "v2-before-nifty-2026-11-23.json",
+          "v2-after-nifty-2026-11-23.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-25",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": 0,
+        "afterNet": 0,
+        "difference": 0,
+        "beforePositions": 0,
+        "afterPositions": 0,
+        "winnersRetained": 0,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 0,
+        "afterCosts": 0,
+        "loadSeconds": 17.1116975,
+        "replaySeconds": 5.8888183,
+        "files": [
+          "v2-before-nifty-2026-11-25.json",
+          "v2-after-nifty-2026-11-25.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-26",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": -9227.125,
+        "afterNet": -9227.125,
+        "difference": 0,
+        "beforePositions": 2,
+        "afterPositions": 2,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 755.61,
+        "afterCosts": 755.61,
+        "loadSeconds": 15.7349706,
+        "replaySeconds": 8.7825827,
+        "files": [
+          "v2-before-nifty-2026-11-26.json",
+          "v2-after-nifty-2026-11-26.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-27",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": -3643.03875,
+        "afterNet": -3643.03875,
+        "difference": 0,
+        "beforePositions": 2,
+        "afterPositions": 2,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 699.4,
+        "afterCosts": 699.4,
+        "loadSeconds": 15.4153578,
+        "replaySeconds": 8.4287121,
+        "files": [
+          "v2-before-nifty-2026-11-27.json",
+          "v2-after-nifty-2026-11-27.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-11-30",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": -61.6075,
+        "afterNet": 3158.165,
+        "difference": 3219.7725,
+        "beforePositions": 4,
+        "afterPositions": 3,
+        "winnersRetained": 2,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [
+          {
+            "key": "NIFTY26D0125800CE|2026-11-30T05:45:00.0000000+00:00",
+            "symbol": "NIFTY26D0125800CE",
+            "at": "2026-11-30T05:45:00.0000000+00:00",
+            "net": -3219.7725,
+            "exit": "FailedSetup"
+          }
+        ],
+        "replacementPositions": [],
+        "beforeCosts": 1013.89,
+        "afterCosts": 747.49,
+        "loadSeconds": 3.4682042,
+        "replaySeconds": 1.9334744,
+        "files": [
+          "corrected-nifty-baseline-2026-11-30.json",
+          "corrected-nifty-candidate-2026-11-30.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-12-01",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": -1943.7075,
+        "afterNet": -1943.7075,
+        "difference": 0,
+        "beforePositions": 2,
+        "afterPositions": 2,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 800.52,
+        "afterCosts": 800.52,
+        "loadSeconds": 3.6895806,
+        "replaySeconds": 1.8454344,
+        "files": [
+          "corrected-nifty-baseline-2026-12-01.json",
+          "corrected-nifty-candidate-2026-12-01.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-12-02",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": -19690.8775,
+        "afterNet": -19690.8775,
+        "difference": 0,
+        "beforePositions": 3,
+        "afterPositions": 3,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [],
+        "replacementPositions": [],
+        "beforeCosts": 1178,
+        "afterCosts": 1178,
+        "loadSeconds": 4.3054043,
+        "replaySeconds": 3.3484868,
+        "files": [
+          "corrected-nifty-baseline-2026-12-02.json",
+          "corrected-nifty-candidate-2026-12-02.json"
+        ]
+      },
+      {
+        "market": "nifty",
+        "date": "2026-12-03",
+        "beforeStatus": "ModeledWindowCompleted",
+        "afterStatus": "ModeledWindowCompleted",
+        "beforeNet": -11363.5175,
+        "afterNet": -5039.50625,
+        "difference": 6324.01125,
+        "beforePositions": 4,
+        "afterPositions": 3,
+        "winnersRetained": 1,
+        "winnersChanged": [],
+        "losersEnlarged": [],
+        "removedPositions": [
+          {
+            "key": "NIFTY26D0825600PE|2026-12-03T09:24:00.0000000+00:00",
+            "symbol": "NIFTY26D0825600PE",
+            "at": "2026-12-03T09:24:00.0000000+00:00",
+            "net": -6324.01125,
+            "exit": "FailedSetup"
+          }
+        ],
+        "replacementPositions": [],
+        "beforeCosts": 1280.1,
+        "afterCosts": 1002.6,
+        "loadSeconds": 4.2073784,
+        "replaySeconds": 2.2356361,
+        "files": [
+          "corrected-nifty-baseline-2026-12-03.json",
+          "corrected-nifty-candidate-2026-12-03.json"
+        ]
+      }
+    ],
+    "previousValidatedBankStage": {
+      "completedWindows": 5,
+      "supportedPrefixes": 10,
+      "unsupportedOpeningWindows": 1,
+      "baselineWinnersRetained": 45,
+      "baselineWinnersCut": 0,
+      "retainedLosersEnlarged": 0,
+      "afterCostDifference": 32718.07375,
+      "today": {
+        "before": -58036.678,
+        "after": -25318.60425,
+        "removed": "12:51 62900PE −17687.51 and 14:54 63100PE −8557.11125",
+        "replacement": "13:02 63000CE +6473.4525",
+        "baselineWinners": "09:36 and 11:46 unchanged",
+        "remaining": "Five modeled losing positions remain. This is not a claim that every Bank entry is fixed."
+      }
+    },
+    "bankRemainingLossFollowup": {
+      "status": "Local only; no deployment",
+      "beforeNet": -25318.60425,
+      "afterNet": 3628.583,
+      "incrementalAfterCostDifference": 28947.18725,
+      "winnersRetained": 46,
+      "winnersChanged": 0,
+      "retainedLosersChanged": 0,
+      "counts": {
+        "completed": 5,
+        "supportedPrefixes": 10,
+        "unsupported": 1
+      },
+      "fiveLosses": [
+        {
+          "atIST": "10:46",
+          "beforeNet": -15162.3025,
+          "afterNet": -15162.3025,
+          "outcome": "unchanged"
+        },
+        {
+          "atIST": "12:06",
+          "beforeNet": -10294.295,
+          "afterNet": -10294.295,
+          "outcome": "unchanged"
+        },
+        {
+          "atIST": "12:35",
+          "beforeNet": -6057.75,
+          "afterNet": -6057.75,
+          "outcome": "unchanged"
+        },
+        {
+          "atIST": "13:35",
+          "beforeNet": -14575.7375,
+          "afterNet": null,
+          "outcome": "stretched CE retry avoided, no later higher-price substitute"
+        },
+        {
+          "atIST": "14:21",
+          "beforeNet": -6285.0875,
+          "afterNet": null,
+          "outcome": "not taken; portfolio remains in13:47 PE instead"
+        }
+      ],
+      "replacement": {
+        "atIST": "13:47",
+        "contract": "BANKNIFTY26DEC63200PE",
+        "net": 8086.36225,
+        "partialExitIST": "14:57:43",
+        "finalExitIST": "15:03:50",
+        "initialStop": 858.3
+      },
+      "dailyResults": [
+        {
+          "date": "2026-11-09",
+          "beforeStatus": "UnsupportedOpeningUniverse",
+          "afterStatus": "UnsupportedOpeningUniverse",
+          "beforeNet": 0,
+          "afterNet": 0,
+          "difference": 0,
+          "winnersRetained": 0,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 0,
+          "afterPositions": 0,
+          "beforeCosts": 0,
+          "afterCosts": 0,
+          "loadSeconds": 0.0617432,
+          "replaySeconds": 0.298299,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-09.json",
+            "final-opportunity-2026-11-09.json"
+          ]
+        },
+        {
+          "date": "2026-11-11",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": 19216.448,
+          "afterNet": 19216.448,
+          "difference": 0,
+          "winnersRetained": 2,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 2,
+          "afterPositions": 2,
+          "beforeCosts": 716.32,
+          "afterCosts": 716.32,
+          "loadSeconds": 1.9002759,
+          "replaySeconds": 1.0520067,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-11.json",
+            "final-opportunity-2026-11-11.json"
+          ]
+        },
+        {
+          "date": "2026-11-12",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": 0,
+          "afterNet": 0,
+          "difference": 0,
+          "winnersRetained": 0,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 0,
+          "afterPositions": 0,
+          "beforeCosts": 0,
+          "afterCosts": 0,
+          "loadSeconds": 1.3557684,
+          "replaySeconds": 0.5815683,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-12.json",
+            "final-opportunity-2026-11-12.json"
+          ]
+        },
+        {
+          "date": "2026-11-13",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": 0,
+          "afterNet": 0,
+          "difference": 0,
+          "winnersRetained": 0,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 0,
+          "afterPositions": 0,
+          "beforeCosts": 0,
+          "afterCosts": 0,
+          "loadSeconds": 1.2030233,
+          "replaySeconds": 0.2333804,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-13.json",
+            "final-opportunity-2026-11-13.json"
+          ]
+        },
+        {
+          "date": "2026-11-17",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": 35846.06525,
+          "afterNet": 35846.06525,
+          "difference": 0,
+          "winnersRetained": 9,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 10,
+          "afterPositions": 10,
+          "beforeCosts": 2485.69,
+          "afterCosts": 2485.69,
+          "loadSeconds": 3.6564607,
+          "replaySeconds": 2.6154145,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-17.json",
+            "final-opportunity-2026-11-17.json"
+          ]
+        },
+        {
+          "date": "2026-11-18",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": 20198.3045,
+          "afterNet": 20198.3045,
+          "difference": 0,
+          "winnersRetained": 2,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 2,
+          "afterPositions": 2,
+          "beforeCosts": 540.76,
+          "afterCosts": 540.76,
+          "loadSeconds": 6.5472686,
+          "replaySeconds": 1.7537829,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-18.json",
+            "final-opportunity-2026-11-18.json"
+          ]
+        },
+        {
+          "date": "2026-11-19",
+          "beforeStatus": "ModeledWindowCompleted",
+          "afterStatus": "ModeledWindowCompleted",
+          "beforeNet": 11626.6315,
+          "afterNet": 11626.6315,
+          "difference": 0,
+          "winnersRetained": 8,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 14,
+          "afterPositions": 14,
+          "beforeCosts": 2861.36,
+          "afterCosts": 2861.36,
+          "loadSeconds": 4.7648294,
+          "replaySeconds": 5.4204165,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-19.json",
+            "final-opportunity-2026-11-19.json"
+          ]
+        },
+        {
+          "date": "2026-11-20",
+          "beforeStatus": "ModeledWindowCompleted",
+          "afterStatus": "ModeledWindowCompleted",
+          "beforeNet": 9816.7315,
+          "afterNet": 9816.7315,
+          "difference": 0,
+          "winnersRetained": 13,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 20,
+          "afterPositions": 20,
+          "beforeCosts": 4024.76,
+          "afterCosts": 4024.76,
+          "loadSeconds": 5.7265624,
+          "replaySeconds": 2.9496584,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-20.json",
+            "final-opportunity-2026-11-20.json"
+          ]
+        },
+        {
+          "date": "2026-11-23",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": 0,
+          "afterNet": 0,
+          "difference": 0,
+          "winnersRetained": 0,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 0,
+          "afterPositions": 0,
+          "beforeCosts": 0,
+          "afterCosts": 0,
+          "loadSeconds": 1.8220429,
+          "replaySeconds": 0.3419415,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-23.json",
+            "final-opportunity-2026-11-23.json"
+          ]
+        },
+        {
+          "date": "2026-11-25",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": -23947.17475,
+          "afterNet": -23947.17475,
+          "difference": 0,
+          "winnersRetained": 3,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 8,
+          "afterPositions": 8,
+          "beforeCosts": 4321.9,
+          "afterCosts": 4321.9,
+          "loadSeconds": 3.376496,
+          "replaySeconds": 2.4837709,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-25.json",
+            "final-opportunity-2026-11-25.json"
+          ]
+        },
+        {
+          "date": "2026-11-26",
+          "beforeStatus": "ModeledWindowCompleted",
+          "afterStatus": "ModeledWindowCompleted",
+          "beforeNet": 6044.82275,
+          "afterNet": 6044.82275,
+          "difference": 0,
+          "winnersRetained": 3,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 6,
+          "afterPositions": 6,
+          "beforeCosts": 3363.34,
+          "afterCosts": 3363.34,
+          "loadSeconds": 2.8686063,
+          "replaySeconds": 2.6121182,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-26.json",
+            "final-opportunity-2026-11-26.json"
+          ]
+        },
+        {
+          "date": "2026-11-27",
+          "beforeStatus": "ModeledWindowCompleted",
+          "afterStatus": "ModeledWindowCompleted",
+          "beforeNet": -9090.8645,
+          "afterNet": -9090.8645,
+          "difference": 0,
+          "winnersRetained": 2,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 6,
+          "afterPositions": 6,
+          "beforeCosts": 3131.54,
+          "afterCosts": 3131.54,
+          "loadSeconds": 3.0026586,
+          "replaySeconds": 2.6366251,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "deep-bank-deployed-2026-11-27.json",
+            "final-opportunity-2026-11-27.json"
+          ]
+        },
+        {
+          "date": "2026-11-30",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": -10070.65,
+          "afterNet": -10070.65,
+          "difference": 0,
+          "winnersRetained": 1,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 4,
+          "afterPositions": 4,
+          "beforeCosts": 1988.89,
+          "afterCosts": 1988.89,
+          "loadSeconds": 3.2294381,
+          "replaySeconds": 1.9145795,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "drift-baseline-2026-11-30.json",
+            "final-opportunity-2026-11-30.json"
+          ]
+        },
+        {
+          "date": "2026-12-01",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": 0,
+          "afterNet": 0,
+          "difference": 0,
+          "winnersRetained": 0,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 0,
+          "afterPositions": 0,
+          "beforeCosts": 0,
+          "afterCosts": 0,
+          "loadSeconds": 3.1164725,
+          "replaySeconds": 0.5989076,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "drift-baseline-2026-12-01.json",
+            "final-opportunity-2026-12-01.json"
+          ]
+        },
+        {
+          "date": "2026-12-02",
+          "beforeStatus": "IncompleteExecution",
+          "afterStatus": "IncompleteExecution",
+          "beforeNet": -16679.655,
+          "afterNet": -16679.655,
+          "difference": 0,
+          "winnersRetained": 0,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [],
+          "replacement": [],
+          "beforePositions": 2,
+          "afterPositions": 2,
+          "beforeCosts": 836.67,
+          "afterCosts": 836.67,
+          "loadSeconds": 3.2087419,
+          "replaySeconds": 1.0698517,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "drift-baseline-2026-12-02.json",
+            "final-opportunity-2026-12-02.json"
+          ]
+        },
+        {
+          "date": "2026-12-03",
+          "beforeStatus": "ModeledWindowCompleted",
+          "afterStatus": "ModeledWindowCompleted",
+          "beforeNet": -25318.60425,
+          "afterNet": 3628.583,
+          "difference": 28947.18725,
+          "winnersRetained": 3,
+          "winnersChanged": [],
+          "retainedLosersChanged": [],
+          "removed": [
+            {
+              "key": "BANKNIFTY26DEC63100PE|2026-12-03T08:51:00.0000000+00:00",
+              "symbol": "BANKNIFTY26DEC63100PE",
+              "at": "2026-12-03T08:51:00.0000000+00:00",
+              "net": -6285.0875,
+              "exit": "FailedSetupExit"
+            },
+            {
+              "key": "BANKNIFTY26DEC63300CE|2026-12-03T08:05:00.0000000+00:00",
+              "symbol": "BANKNIFTY26DEC63300CE",
+              "at": "2026-12-03T08:05:00.0000000+00:00",
+              "net": -14575.7375,
+              "exit": "UnderlyingTrendInvalidated"
+            }
+          ],
+          "replacement": [
+            {
+              "key": "BANKNIFTY26DEC63200PE|2026-12-03T08:17:00.0000000+00:00",
+              "symbol": "BANKNIFTY26DEC63200PE",
+              "at": "2026-12-03T08:17:00.0000000+00:00",
+              "net": 8086.36225,
+              "exit": "BankNiftyConfirmedTrail"
+            }
+          ],
+          "beforePositions": 8,
+          "afterPositions": 7,
+          "beforeCosts": 3424.95,
+          "afterCosts": 3000.97,
+          "loadSeconds": 2.779586,
+          "replaySeconds": 2.926239,
+          "applicationSha256": "A13C3D582DED222E493B03CC55D3FE1D894A9CFBF317377F57BB31C7DB7E67E1",
+          "files": [
+            "bank-final-pullback.json",
+            "remaining-reset-lifecycle.json"
+          ]
+        }
+      ]
+    },
+    "actualBaselineParityAudit": {
+      "date": "2026-12-03",
+      "market": "NIFTY",
+      "status": "Failed actual trade/exit reproduction",
+      "actualNet": 4403.87,
+      "originalReplayNet": -11363.5175,
+      "candidateReplayNet": -5039.50625,
+      "rows": [
+        {
+          "timeIST": "09:43",
+          "actualNet": 6346.84,
+          "replayNet": 9816.02125
+        },
+        {
+          "timeIST": "10:08",
+          "actualNet": null,
+          "replayNet": -13566.025,
+          "note": "Replay-only entry; no actual trade"
+        },
+        {
+          "timeIST": "11:57",
+          "actualNet": 4349.97,
+          "replayNet": null,
+          "note": "Actual winner absent from replay"
+        },
+        {
+          "timeIST": "12:45",
+          "actualNet": 4667.25,
+          "replayNet": -1289.5025,
+          "note": "Actual winner becomes replay loser"
+        },
+        {
+          "timeIST": "14:54",
+          "actualNet": -10960.19,
+          "replayNet": -6324.01125
+        }
+      ],
+      "consequence": "6324.01125 Nifty,61665.261 Bank,71209.04475 combined are internal model differences, not validated improvements over actual trades. The38287.99675 mixed-basis scenario must not be treated as a verified replay outcome. Hold candidate deployment pending original-policy actual-ledger reconciliation.",
+      "sourceFiles": [
+        "daily-dec3.json",
+        "corrected-nifty-baseline-2026-12-03.json",
+        "corrected-nifty-candidate-2026-12-03.json"
+      ]
+    }
+  }
+}

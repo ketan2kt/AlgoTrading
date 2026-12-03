@@ -16,8 +16,7 @@ public sealed class HistoricalBankNiftySignalPolicy(
 {
     private static readonly TimeSpan IndiaOffset = TimeSpan.FromHours(5.5);
     public bool ProductionPolicyParityVerified => candleIntervalSeconds is 60 or 300;
-    public string CodeVersion => "bank-nifty-deferred-admission-v10/" + EarlyContinuationEntryPolicy.Version +
-        "/" + BankNiftyEntryStructurePolicy.Version +
+    public string CodeVersion => "bank-nifty-deferred-admission-v12/" + BankNiftyEntrySelectionPolicy.Version + "/" + BankNiftyPullbackOpportunityPolicy.Version + "/" + BankNiftyEntryStructurePolicy.Version +
         "/" + OptionRiskBudgetPolicy.Version + "/" + IndexMomentumBreakoutPolicy.BankVersion +
         "/" + MorningOpeningContextPolicy.Version;
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
@@ -56,23 +55,8 @@ public sealed class HistoricalBankNiftySignalPolicy(
             underlyingInstrumentId, value.OpenTimeUtc, value.IntervalSeconds,
             value.Open, value.High, value.Low, value.Close, value.Volume,
             "HistoricalReplay", value.OpenInterest)).ToArray();
-        var decision = IndexMomentumBreakoutPolicy.EvaluateBankNifty(candles);
+        var decision = BankNiftyEntrySelectionPolicy.Evaluate(candles);
         var current = session.Select(ToPriceBar).ToArray();
-        if (decision.Direction is null)
-        {
-            var early = EarlyContinuationEntryPolicy.Evaluate(current);
-            if (early.Direction is { } earlyDirection &&
-                BankNiftyFailedAuctionPolicy.Rejection(current, earlyDirection,
-                    candleIntervalSeconds) is null)
-            {
-                var context = SharedMarketContextPolicy.Analyze(current, candleIntervalSeconds);
-                var admission = SharedMarketContextPolicy.Select(context, current,
-                    earlyDirection, EntryStrategyFamily.Continuation, candleIntervalSeconds);
-                if (admission.Permitted)
-                    decision = new(earlyDirection, early.Confidence,
-                        [.. early.Reasons, .. admission.Reasons]);
-            }
-        }
         if (decision.Direction is null) return [];
         var direction = decision.Direction.Value;
         var previous = frame.Market.CompletedBars.Where(value =>
@@ -117,7 +101,7 @@ public sealed class HistoricalBankNiftySignalPolicy(
             { ExitReason: BankNiftyFailedSetupCooldownPolicy.FailedExit, NetPnl: < 0m }
             ? (DateTimeOffset?)lastSameSide.ExitAtUtc : null;
         if (!BankNiftyEntryStructurePolicy.Evaluate(current, direction, atr,
-                candleIntervalSeconds, asOf, oppositeFailedExit, sameSideFailedExit).Permitted) return [];
+                candleIntervalSeconds, asOf, oppositeFailedExit, sameSideFailedExit, decision.EntryRoute, previousExit).Permitted) return [];
         if (!OptionOpenInterestEntryPolicy.Evaluate(direction, session[^1].Close,
                 atr, frame.LatestOptionChain?.Strikes ?? [],
                 frame.PreviousOptionChain?.Strikes ?? []).Permitted) return [];

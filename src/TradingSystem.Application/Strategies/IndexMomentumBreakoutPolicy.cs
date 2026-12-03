@@ -7,7 +7,10 @@ namespace TradingSystem.Application.Strategies;
 public sealed record IndexMomentumDecision(
     Direction? Direction,
     decimal Confidence,
-    IReadOnlyList<string> Reasons);
+    IReadOnlyList<string> Reasons)
+{
+    public string EntryRoute { get; init; } = "momentum-breakout";
+}
 
 /// <summary>
 /// Applies the same completed-candle momentum quality rules to cash indices.
@@ -17,7 +20,7 @@ public static class IndexMomentumBreakoutPolicy
 {
     public const decimal MinimumImpulseAtr = .45m;
     public const string BankVersion = "bank-momentum-session-ema-v3/" + SharedMarketContextPolicy.Version +
-        "/completed-retest-v1/" + BankNiftyFailedAuctionPolicy.Version;
+        "/completed-retest-v1/" + BankNiftyEntryFreshnessPolicy.Version + "/" + BankNiftyFailedAuctionPolicy.Version;
     public static IndexMomentumDecision Evaluate(IReadOnlyList<Candle> candles) => EvaluateCore(candles, false);
     public static IndexMomentumDecision EvaluateBankNifty(IReadOnlyList<Candle> candles)
     {
@@ -28,6 +31,9 @@ public static class IndexMomentumBreakoutPolicy
         if (BankNiftyFailedAuctionPolicy.Rejection(bars, direction, interval) is { } rejection)
             return candidate with { Direction = null, Reasons = [.. candidate.Reasons, rejection] };
         var context = SharedMarketContextPolicy.Analyze(bars, interval);
+        var freshness = BankNiftyEntryFreshnessPolicy.Evaluate(context,bars,direction,interval);
+        if (!freshness.Permitted)
+            return candidate with { Direction = null, Reasons = [..candidate.Reasons,..context.Evidence,..freshness.Reasons] };
         var admission = SharedMarketContextPolicy.Select(context,
             bars, direction, EntryStrategyFamily.Breakout, interval);
         var retest = !admission.Permitted && SharedMarketContextPolicy.HasCompletedBreakoutRetest(bars,direction,interval);
