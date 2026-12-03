@@ -92,6 +92,7 @@ public interface IHistoricalReplayPortfolioPolicy
     // An adapter that shares only selected production gates must never be
     // treated as a full-policy replay, even when its market data is complete.
     bool ProductionPolicyParityVerified => false;
+    string? ObservedInputClockVersion => null;
     // Canonical non-secret settings/contract-selection manifest. A code version
     // alone cannot distinguish two runs with different policy configuration.
     string ConfigurationManifest => string.Empty;
@@ -122,7 +123,7 @@ public interface IHistoricalReplayPortfolioPolicy
 
 public static class HistoricalPortfolioReplay
 {
-    public const string EngineVersion = "portfolio-replay-v13";
+    public const string EngineVersion = "portfolio-replay-v14-observed-clock";
     private static readonly TimeSpan MaximumQuoteAge = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan MaximumBookAge = TimeSpan.FromSeconds(30);
 
@@ -141,12 +142,29 @@ public static class HistoricalPortfolioReplay
         HistoricalReplayTiming? timing = null,
         bool stopOnExecutionUncertainty = false,
         HistoricalReplayRecordedEntry? recordedEntry = null,
+        IReadOnlyList<HistoricalObservedEvaluation>? observedEvaluations = null,
+        bool observedPaperExecution = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sourceBars);
         ArgumentNullException.ThrowIfNull(sourceQuotes);
         ArgumentNullException.ThrowIfNull(policy);
         parameters.Validate();
+        observedPaperExecution |= parameters.ObservedPaperExecution;
+        var observed = observedEvaluations?.OrderBy(x => x.AvailableAtUtc).ThenBy(x => x.Market, StringComparer.Ordinal)
+            .ThenBy(x => x.Engine, StringComparer.Ordinal).ToArray();
+        if (observed is not null && policy.ObservedInputClockVersion != HistoricalObservedEvaluation.ClockVersion)
+            throw new InvalidOperationException("This archived policy build does not support observed input clocks; no final-bar fallback was used.");
+        if (observed is not null && (observed.Length == 0 || sourceBars.Count != 0))
+            throw new ArgumentException("Observed replay requires nonempty clock snapshots and no separate final-bar array.", nameof(observedEvaluations));
+        if (observedPaperExecution && (observed is null || parameters.EntrySlippagePercent != 0m ||
+                parameters.ExitSlippagePercent != 0m || parameters.RequireDisplayedFillSize))
+            throw new ArgumentException("Observed paper execution requires observed clocks, zero simulated slippage and paper-sized fills.", nameof(observedPaperExecution));
+        if (observed is not null && (recordedEntry is not null || observed.Any(x =>
+                x.CycleStartedAtUtc > x.AvailableAtUtc || x.AvailableAtUtc < sessionStartUtc || x.AvailableAtUtc > sessionEndUtc ||
+                x.Market is not ("NIFTY" or "SENSEX" or "BANKNIFTY") || x.Engine is not ("regular" or "positions") ||
+                x.CompletedBars.Any(b => b.AvailableAtUtc > x.AvailableAtUtc || !OwnsMarket(x.Market, b.Symbol)))))
+            throw new ArgumentException("Observed evaluations need causal, dated native snapshots and cannot use seeded entries.", nameof(observedEvaluations));
         if (recordedEntry is { } seed && (seed.FilledAtUtc < sessionStartUtc || seed.FilledAtUtc >= sessionEndUtc ||
             seed.Candidate.DecidedAtUtc > seed.FilledAtUtc || seed.Price <= 0m || seed.Candidate.Quantity <= 0 ||
             seed.Candidate.LotSize is not > 0 || seed.Candidate.Quantity % seed.Candidate.LotSize.Value != 0 ||
@@ -170,7 +188,12 @@ public static class HistoricalPortfolioReplay
             sessionStartUtc >= sessionEndUtc)
             throw new ArgumentException("A versioned policy and valid session are required.");
         using (timing?.Measure("input-validation"))
+        {
             ValidateInputs(sourceBars, sourceQuotes, sourceChains ?? [], cancellationToken);
+            if (observed is not null)
+                foreach (var tick in observed)
+                    ValidateInputs(tick.CompletedBars, tick.ObservedQuotes, [], cancellationToken);
+        }
         var controls = HistoricalReplayControls.Validate(sourceControls ?? []);
         var consumedBook = new Dictionary<(string Symbol, bool Buy), (DateTimeOffset At, long Units)>();
         var backupBooks = new Dictionary<string, HistoricalReplayQuote>(StringComparer.Ordinal);
@@ -210,6 +233,7 @@ public static class HistoricalPortfolioReplay
                 value.AvailableAtUtc <= sessionEndUtc)
             .OrderBy(value => value.AvailableAtUtc).ToArray();
         var times = bars.Select(value => value.AvailableAtUtc)
+            .Concat(observed?.Select(x => x.AvailableAtUtc) ?? [])
             .Concat(recordedEntry is null ? [] : new[] { recordedEntry.FilledAtUtc })
             .Concat(chains.Select(value => value.AvailableAtUtc))
             .Concat(controls.Where(value => value.AvailableAtUtc <= sessionEndUtc).Select(value => value.AvailableAtUtc))
@@ -242,6 +266,9 @@ public static class HistoricalPortfolioReplay
         var eventIndex = 0;
         var chainIndex = 0;
         var controlIndex = 0;
+        var observedIndex = 0;
+        var observedMarketBars = new Dictionary<string, IReadOnlyList<HistoricalReplayBar>>(StringComparer.Ordinal);
+        HistoricalObservedEvaluationContext? observedContext = null;
         var activeControls = HistoricalReplayControlState.Empty;
         void RecordEntry(HistoricalReplayCandidate entry, DateTimeOffset at, string stage, string? reason = null,
             decimal? modeledPrice = null, Position? expiredExit = null) =>
@@ -269,7 +296,7 @@ public static class HistoricalPortfolioReplay
                 .ToDictionary(value => value.Key, value => value.Value,
                     StringComparer.Ordinal);
             if (frameBars.Length != completedBars.Count) frameBars = completedBars.ToArray();
-            var market = new HistoricalReplayFrame(atUtc, frameBars, visibleQuotes);
+            var market = new HistoricalReplayFrame(atUtc, frameBars, visibleQuotes) { ObservedEvaluation = observedContext };
             var (visibleChain, priorChain) = VisibleChains(chains,
                 chainIndex, atUtc);
             var latestByUnderlying = new Dictionary<string,
@@ -518,6 +545,35 @@ public static class HistoricalPortfolioReplay
             }
         }
 
+        void FillEntry(HistoricalReplayCandidate entry, HistoricalReplayQuote quote, DateTimeOffset at)
+        {
+            if (!CanFill(quote, entry.Quantity, buy: true)) return;
+            var price = BuyReferencePrice(quote) * (1m + parameters.EntrySlippagePercent);
+            var deadline = entry.PlannedExitAtUtc ?? entry.DecidedAtUtc.AddMinutes(parameters.MaximumHoldMinutes);
+            if (entry.PlannedStopPrice is { } stop && (stop <= 0m || stop >= price) ||
+                entry.PlannedTargetPrice is { } target && (target <= price || target <= 0m) || deadline <= at)
+            {
+                pendingEntries.Remove(entry.Symbol);
+                missingEntry++;
+                RecordEntry(entry, at, "Entry rejected", "The observed fill would invalidate its plan or holding deadline.");
+                return;
+            }
+            openPositions.Add(entry.Symbol, new Position(entry, at, price,
+                entry.PlannedStopPrice ?? price * (1m - parameters.StopPercent),
+                entry.PlannedTargetPrice ?? price * (1m + parameters.TargetPercent),
+                deadline < sessionEndUtc ? deadline : sessionEndUtc,
+                SellReferencePrice(quote), ExchangeFor(entry.Symbol),
+                quote.OfferPrice is > 0m ? "ObservedOffer" : quote.Source == "GrowwChainReceiptLtp"
+                    ? "ObservedChainLtpNonExecutable" : "ModeledLastPrice"));
+            Consume(quote, entry.Quantity, buy: true);
+            RecordEntry(entry, at, "Entry filled", modeledPrice: price);
+            peakEntryCapitalExposure = Math.Max(peakEntryCapitalExposure,
+                openPositions.Values.Sum(x => x.EntryPrice * x.RemainingQuantity));
+            peakConcurrentPositions = Math.Max(peakConcurrentPositions, openPositions.Count);
+            lastEntryAt = at;
+            pendingEntries.Remove(entry.Symbol);
+        }
+
         var timeIndex = 0;
         while (timeIndex < times.Length || hasQuote)
         {
@@ -606,6 +662,41 @@ public static class HistoricalPortfolioReplay
                 else if (bar.High >= open.TargetPrice)
                     barTargets.Add(bar.Symbol);
             }
+            var firstObservedIndex = observedIndex;
+            var observedClocks = new List<HistoricalObservedEvaluationClock>();
+            while (observed is not null && observedIndex < observed.Length && observed[observedIndex].AvailableAtUtc == time)
+            {
+                var tick = observed[observedIndex++];
+                // Replace this market's visible native versions, including
+                // revisions with the same candle key. Never append duplicates.
+                if (!observedMarketBars.TryGetValue(tick.Market, out var previousBars) ||
+                    !ReferenceEquals(previousBars, tick.CompletedBars) && !previousBars.SequenceEqual(tick.CompletedBars))
+                {
+                    completedBars.RemoveAll(x => OwnsMarket(tick.Market, x.Symbol));
+                    completedBars.AddRange(tick.CompletedBars);
+                    observedMarketBars[tick.Market] = tick.CompletedBars;
+                    frameBars = [];
+                }
+                observedClocks.Add(new(tick.Market, tick.Engine, tick.CycleStartedAtUtc, tick.CycleId));
+            }
+            if (observed is not null) observedContext = new(observedClocks);
+            if (observedPaperExecution)
+            {
+                while (hasQuote && quoteCursor.Current.AvailableAtUtc <= time)
+                {
+                    var received = quoteCursor.Current;
+                    if (received.IsFreshAsOf(time, MaximumQuoteAge)) latest[received.Symbol] = received;
+                    quoteIndex++;
+                    hasQuote = quoteCursor.MoveNext();
+                }
+                for (var i = firstObservedIndex; i < observedIndex; i++)
+                    foreach (var capturedQuote in observed![i].ObservedQuotes)
+                    {
+                        if (!capturedQuote.IsFreshAsOf(time, MaximumQuoteAge))
+                            throw new InvalidDataException("The captured paper input quote is stale or from the future.");
+                        latest[capturedQuote.Symbol] = capturedQuote;
+                    }
+            }
             foreach (var pending in pendingEntries.Values.ToArray())
             {
                 if (time - pending.DecidedAtUtc <= MaximumQuoteAge) continue;
@@ -636,7 +727,7 @@ public static class HistoricalPortfolioReplay
                 }
             }
             if (stopOnExecutionUncertainty && firstUncertainty is not null) { stoppedAt = time; break; }
-            if (barIndex != firstBarIndex && time >= sessionStartUtc &&
+            if ((observed is null ? barIndex != firstBarIndex : observedIndex != firstObservedIndex) && time >= sessionStartUtc &&
                 time < sessionEndUtc)
             {
                 // A completed bar and quote with the same receipt timestamp
@@ -659,7 +750,8 @@ public static class HistoricalPortfolioReplay
                 if (decisions.Any(value => value.DecidedAtUtc != time))
                     throw new InvalidOperationException(
                         "A replay policy emitted an off-frame decision.");
-                QueuePolicyExits(ApplyStopUpdates(snapshot) ? Snapshot(time) : snapshot);
+                if (!observedPaperExecution)
+                    QueuePolicyExits(ApplyStopUpdates(snapshot) ? Snapshot(time) : snapshot);
                 candidateCount += decisions.Length;
                 if (entryEvidence is not null)
                     foreach (var decision in decisions) RecordEntry(decision, time, "Candidate");
@@ -717,6 +809,9 @@ public static class HistoricalPortfolioReplay
             using (timing?.Measure("quote-execution"))
             foreach (var quote in quoteBatch)
             {
+                // Paper engines act on their polling clock, not every broker
+                // tick. Keep ticks visible without adding position evaluations.
+                if (observedPaperExecution) continue;
                 // A recorded withdrawn/one-sided book must invalidate the latest
                 // liquidity, not silently fill at LTP. Keep it in the as-of frame.
                 if (quote.Source == "GrowwFeedSample" && !quote.HasExecutableBook() &&
@@ -880,51 +975,7 @@ public static class HistoricalPortfolioReplay
                         quoteAdmissions.Add(quote.Symbol);
                         continue;
                     }
-                    if (!CanFill(quote, pendingEntry.Quantity, buy: true)) continue;
-                    var entryPrice = BuyReferencePrice(quote) *
-                        (1m + parameters.EntrySlippagePercent);
-                    if (pendingEntry.PlannedStopPrice is { } plannedStop &&
-                        (plannedStop <= 0m || plannedStop >= entryPrice) ||
-                        pendingEntry.PlannedTargetPrice is { } plannedTarget &&
-                        (plannedTarget <= entryPrice || plannedTarget <= 0m))
-                    {
-                        // The as-of plan is no longer valid at the later fill.
-                        // Do not silently reprice it using future information.
-                        pendingEntries.Remove(quote.Symbol);
-                        missingEntry++;
-                        RecordEntry(pendingEntry, time, "Entry rejected", "The observed fill would invalidate the planned stop or target.");
-                        continue;
-                    }
-                    var plannedDeadline = pendingEntry.PlannedExitAtUtc ??
-                        pendingEntry.DecidedAtUtc.AddMinutes(
-                            parameters.MaximumHoldMinutes);
-                    if (plannedDeadline <= quote.AvailableAtUtc)
-                    {
-                        pendingEntries.Remove(quote.Symbol);
-                        missingEntry++;
-                        RecordEntry(pendingEntry, time, "Entry rejected", "The holding deadline passed before the fill.");
-                        continue;
-                    }
-                    openPositions.Add(quote.Symbol, new Position(pendingEntry,
-                        quote.AvailableAtUtc, entryPrice,
-                        pendingEntry.PlannedStopPrice ??
-                            entryPrice * (1m - parameters.StopPercent),
-                        pendingEntry.PlannedTargetPrice ??
-                            entryPrice * (1m + parameters.TargetPercent),
-                        plannedDeadline < sessionEndUtc ? plannedDeadline : sessionEndUtc,
-                        SellReferencePrice(quote), ExchangeFor(quote.Symbol),
-                        quote.OfferPrice is > 0m
-                            ? "ObservedOffer" : quote.Source == "GrowwChainReceiptLtp"
-                                ? "ObservedChainLtpNonExecutable" : "ModeledLastPrice"));
-                    Consume(quote, pendingEntry.Quantity, buy: true);
-                    RecordEntry(pendingEntry, time, "Entry filled", modeledPrice: entryPrice);
-                    peakEntryCapitalExposure = Math.Max(peakEntryCapitalExposure,
-                        openPositions.Values.Sum(value => value.EntryPrice *
-                            value.RemainingQuantity));
-                    peakConcurrentPositions = Math.Max(peakConcurrentPositions,
-                        openPositions.Count);
-                    lastEntryAt = quote.AvailableAtUtc;
-                    pendingEntries.Remove(quote.Symbol);
+                    FillEntry(pendingEntry, quote, time);
                 }
             }
             if (stopOnExecutionUncertainty && firstUncertainty is not null) { stoppedAt = time; break; }
@@ -972,7 +1023,7 @@ public static class HistoricalPortfolioReplay
             // without waiting for another completed index bar. The quote is
             // visible only after its entire timestamp batch is processed; a
             // resulting stop can fill no earlier than a subsequent quote.
-            if (quoteIndex != firstQuoteIndex && openPositions.Count > 0 &&
+            if (!observedPaperExecution && quoteIndex != firstQuoteIndex && openPositions.Count > 0 &&
                 time >= sessionStartUtc && time < sessionEndUtc)
             {
                 var snapshot = Snapshot(time);
@@ -991,6 +1042,86 @@ public static class HistoricalPortfolioReplay
                 QueuePolicyExits(snapshot);
                 QueueAddOns(snapshot);
                 QueuePartialExits(snapshot, filledAddOnsThisTime);
+            }
+            if (observedPaperExecution && observedContext is { Clocks.Count: > 0 })
+            {
+                // Independent policy decisions, never recorded accepted trades.
+                foreach (var open in openPositions.Values)
+                {
+                    var market = PaperMarket(open.Candidate.Symbol);
+                    if (!observedContext.AllowsManagement(market) ||
+                        !latest.TryGetValue(open.Candidate.Symbol, out var quote) ||
+                        !quote.IsFreshAsOf(time, MaximumQuoteAge)) continue;
+                    var price = market == "NIFTY" ? SellReferencePrice(quote) : quote.LastPrice;
+                    open.LatestPrice = price; open.LastQuoteAtUtc = time;
+                    open.HighestObservedPrice = Math.Max(open.HighestObservedPrice, price);
+                    open.LowestObservedPrice = Math.Min(open.LowestObservedPrice, price);
+                    open.HighestDecisionPrice = Math.Max(open.HighestDecisionPrice, price);
+                }
+                ApplyStopUpdates(Snapshot(time), recomputeBeforeQuotes: true);
+                foreach (var open in openPositions.Values)
+                {
+                    if (!observedContext.AllowsManagement(PaperMarket(open.Candidate.Symbol)) || open.LastQuoteAtUtc != time) continue;
+                    if (open.ExitTriggeredAtUtc is null && open.LatestPrice <= open.StopPrice)
+                    { open.ExitTriggeredAtUtc = time; open.ExitReason = "ObservedStop"; }
+                    if (open.ExitTriggeredAtUtc is null && time >= open.DeadlineUtc)
+                    { open.ExitTriggeredAtUtc = time; open.ExitReason = "TimeExit"; }
+                    if (open.ExitTriggeredAtUtc is null && open.LatestPrice >= open.TargetPrice &&
+                        !ExtendTarget(Snapshot(time), Snapshot(time).OpenPositions.Single(x => x.Symbol == open.Candidate.Symbol)))
+                    { open.ExitTriggeredAtUtc = time; open.ExitReason = "ObservedTarget"; }
+                }
+                var paperSnapshot = Snapshot(time);
+                if (ApplyStopUpdates(paperSnapshot)) paperSnapshot = Snapshot(time);
+                QueuePolicyExits(paperSnapshot);
+                QueueAddOns(paperSnapshot);
+                QueuePartialExits(paperSnapshot, filledAddOnsThisTime);
+                foreach (var open in openPositions.Values.ToArray())
+                {
+                    var symbol = open.Candidate.Symbol;
+                    if (!observedContext.AllowsManagement(PaperMarket(symbol)) || !latest.TryGetValue(symbol, out var quote) ||
+                        !quote.IsFreshAsOf(time, MaximumQuoteAge)) continue;
+                    var receipt = quote with { AvailableAtUtc = time };
+                    if (open.ExitTriggeredAtUtc is not null)
+                    {
+                        closed.Add(Close(open, receipt, parameters, open.RemainingQuantity, open.ExitReason, paperExecution: true));
+                        openPositions.Remove(symbol); pendingPartials.Remove(symbol); pendingAddOns.Remove(symbol);
+                        continue;
+                    }
+                    if (pendingAddOns.Remove(symbol, out var addOn))
+                    {
+                        var price = BuyReferencePrice(quote);
+                        if (price > open.StopPrice && (price - open.StopPrice) * addOn.Quantity <= addOn.MaximumAdditionalRisk)
+                        {
+                            open.AddOnQuantity = addOn.Quantity; open.AddOnPrice = price; open.AddOnAt = time;
+                            open.RemainingQuantity += addOn.Quantity;
+                            peakEntryCapitalExposure = Math.Max(peakEntryCapitalExposure,
+                                openPositions.Values.Sum(x => x.EntryPrice * x.RemainingQuantity));
+                        }
+                        else { missingAddOn++; FlagUncertainty(open.EntryAtUtc); }
+                    }
+                    if (pendingPartials.Remove(symbol, out var partial))
+                    {
+                        closed.Add(Close(open, receipt, parameters, partial.Quantity, partial.Reason, paperExecution: true));
+                        open.RemainingQuantity -= partial.Quantity;
+                    }
+                }
+                foreach (var pending in pendingEntries.Values.ToArray())
+                {
+                    if (!observedContext.AllowsEntry(PaperMarket(pending.Symbol)) || !latest.TryGetValue(pending.Symbol, out var quote) ||
+                        !quote.IsFreshAsOf(time, MaximumQuoteAge)) continue;
+                    var admitted = pending;
+                    if (pending.DeferredNiftyAdmission is not null || pending.RequiresDeferredQuoteAdmission)
+                    {
+                        admitted = policy.AssessDeferredEntry(Snapshot(time), pending, quote);
+                        pendingEntries.Remove(pending.Symbol);
+                        if (admitted is null) { RecordEntry(pending, time, "Admission rejected"); continue; }
+                        if (admitted.Symbol != pending.Symbol || admitted.Quantity <= 0 || admitted.DecidedAtUtc != time ||
+                            admitted.DeferredNiftyAdmission is not null || admitted.RequiresDeferredQuoteAdmission)
+                            throw new InvalidOperationException("Observed paper admission emitted an invalid entry plan.");
+                        RecordEntry(admitted, time, "Admitted");
+                    }
+                    FillEntry(admitted, quote, time);
+                }
             }
             // Same-timestamp leg quotes have unknown internal ordering. Mark
             // the combined portfolio once after the entire timestamp batch;
@@ -1034,6 +1165,8 @@ public static class HistoricalPortfolioReplay
         var equity = closed.Sum(value => value.NetPnl);
         return new(closed, candidateCount, missingEntry, missingExit, stale,
             equity, markToMarketDrawdown,
+            (observedPaperExecution ?
+            "Observed-clock PAPER semantics: independent policy decisions use captured input versions; offer entries and same-observation paper exits, not live liquidity guarantees. " :
             "Portfolio-aware completed-bar replay. Entry and stop/target exit fills require " +
             "a later fresh option quote; time exits use the first fresh post-deadline quote. " +
             (parameters.RequireDisplayedFillSize
@@ -1045,7 +1178,7 @@ public static class HistoricalPortfolioReplay
             "across exit tranches. Same-contract winner add-ons use a later " +
             "fresh buy quote and separately charged entry; their pre-add-on " +
             "marks cannot establish a whole-size profit peak. Production portfolio " +
-            "risk and specialty-strategy decisions are not reproduced.")
+            "risk and specialty-strategy decisions are not reproduced."))
         {
             PeakEntryCapitalExposure = peakEntryCapitalExposure,
             PeakConcurrentPositions = peakConcurrentPositions,
@@ -1058,9 +1191,11 @@ public static class HistoricalPortfolioReplay
 
     private static HistoricalReplayFill Close(Position open, HistoricalReplayQuote exit,
         HistoricalReplayParameters parameters,
-        int quantity, string reason)
+        int quantity, string reason, bool paperExecution = false)
     {
-        var exitPrice = Math.Max(0.01m, SellReferencePrice(exit) *
+        var paperLtp = paperExecution && PaperMarket(open.Candidate.Symbol) != "NIFTY" &&
+            reason != BankNiftyConfirmedTrail.ExitReason;
+        var exitPrice = Math.Max(0.01m, (paperLtp ? exit.LastPrice : SellReferencePrice(exit)) *
             (1m - parameters.ExitSlippagePercent));
         var gross = (exitPrice - open.EntryPrice) * quantity;
         var costs = EstimatedCosts(open, exitPrice, quantity, open.ExchangeCode);
@@ -1095,7 +1230,7 @@ public static class HistoricalPortfolioReplay
             EntryUnits = open.Candidate.Quantity, OriginalEntryPremium = open.BaseEntryPrice,
             AddOnAt = open.AddOnAt, AddOnUnits = open.AddOnQuantity, AddOnPremium = open.AddOnPrice,
             EntryPriceSource = open.EntryPriceSource,
-            ExitPriceSource = exit.BidPrice is > 0m
+            ExitPriceSource = paperLtp ? "ObservedPaperLtp" : exit.BidPrice is > 0m
                 ? "ObservedBid" : exit.Source == "GrowwChainReceiptLtp"
                     ? "ObservedChainLtpNonExecutable" : "ModeledLastPrice",
             InitialStopPrice = open.InitialStopPrice,
@@ -1151,6 +1286,17 @@ public static class HistoricalPortfolioReplay
 
     private static decimal SellReferencePrice(HistoricalReplayQuote quote) =>
         quote.BidPrice is > 0m ? quote.BidPrice.Value : quote.LastPrice;
+
+    private static string PaperMarket(string symbol)
+    {
+        if (symbol.StartsWith("BANKNIFTY", StringComparison.Ordinal) || symbol.StartsWith("NSE-BANKNIFTY-", StringComparison.Ordinal)) return "BANKNIFTY";
+        if (symbol.StartsWith("NIFTY", StringComparison.Ordinal) || symbol.StartsWith("NSE-NIFTY-", StringComparison.Ordinal)) return "NIFTY";
+        if (symbol.StartsWith("SENSEX", StringComparison.Ordinal) || symbol.StartsWith("BSE-SENSEX-", StringComparison.Ordinal)) return "SENSEX";
+        throw new InvalidOperationException("Observed paper execution requires an identified index contract.");
+    }
+
+    private static bool OwnsMarket(string market, string symbol) => symbol.StartsWith(market, StringComparison.Ordinal) ||
+        symbol.StartsWith("NSE-" + market + "-", StringComparison.Ordinal) || symbol.StartsWith("BSE-" + market + "-", StringComparison.Ordinal);
 
     private static (HistoricalOptionChainFrame? Latest,
         HistoricalOptionChainFrame? Previous) VisibleChains(

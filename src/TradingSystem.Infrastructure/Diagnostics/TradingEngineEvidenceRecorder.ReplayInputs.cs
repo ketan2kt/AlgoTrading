@@ -39,7 +39,7 @@ internal sealed partial class TradingEngineEvidenceRecorder
     public Task RecordCurrentReplayCandlesAsync(string series, IReadOnlyList<Candle> candles, CancellationToken token) =>
         replayCycle.Value is { } cycle ? RecordReplayCandlesAsync(cycle.Market, cycle.Engine, series, candles, token) : Task.CompletedTask;
 
-    private async Task RecordReplayInputAsync(string market, string engine, string series,
+    private async Task<bool> RecordReplayInputAsync(string market, string engine, string series,
         string source, IReadOnlyList<ReplayInputValue> inputs, CancellationToken token, bool linkToCycle = true,
         bool appendOnly = false)
     {
@@ -47,7 +47,7 @@ internal sealed partial class TradingEngineEvidenceRecorder
         var local = at.ToOffset(TimeSpan.FromHours(5.5));
         if (local.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
             TimeOnly.FromDateTime(local.DateTime) < new TimeOnly(9, 0) ||
-            TimeOnly.FromDateTime(local.DateTime) > new TimeOnly(15, 35)) return;
+            TimeOnly.FromDateTime(local.DateTime) > new TimeOnly(15, 35)) return false;
         var key = string.Create(CultureInfo.InvariantCulture, $"{local:yyyy-MM-dd}/{market}/{engine}/{series}");
         await gate.WaitAsync(token);
         try
@@ -73,7 +73,7 @@ internal sealed partial class TradingEngineEvidenceRecorder
                 at - prior < TimeSpan.FromMinutes(1))
             {
                 if (linkToCycle) LinkReplayInput(market, engine, tape.Head!);
-                return;
+                return true;
             }
             var record = new AnalysisEvidenceRecord(Guid.NewGuid(), "Information",
                 $"ReplayInput.{market}.{engine}", $"Observed replay input: {series}", at,
@@ -84,6 +84,7 @@ internal sealed partial class TradingEngineEvidenceRecorder
             tape.Apply(frame);
             replayInputs[key] = tape;
             if (linkToCycle) LinkReplayInput(market, engine, frame);
+            return true;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -92,6 +93,7 @@ internal sealed partial class TradingEngineEvidenceRecorder
             LogReplayInputFailure(logger, market, series, exception);
             // Recording failure must not alter orders/risk. Next observation
             // starts a new checkpoint; replay cannot silently bridge the break.
+            return false;
         }
         finally { gate.Release(); }
     }

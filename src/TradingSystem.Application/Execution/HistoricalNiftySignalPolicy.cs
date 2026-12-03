@@ -28,9 +28,11 @@ public sealed class HistoricalNiftySignalPolicy(
     NiftyOptionAdmissionSettings? admissionSettings = null) : IHistoricalReplayPortfolioPolicy
 {
     private static readonly TimeSpan IndiaOffset = TimeSpan.FromHours(5.5);
+    private (DateTimeOffset Candle, string Source)? observedLastEvaluated;
     // Entry decisions use the production-shared feature, timing, structural,
     // quote and risk policies. The discovery-only constructor is not certified.
     public bool ProductionPolicyParityVerified => admissionSettings is not null;
+    public string? ObservedInputClockVersion => HistoricalObservedEvaluation.ClockVersion;
 
     public string CodeVersion => $"nifty-signal-adapter-v23:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{NiftyOpeningBreakFreshnessPolicy.Version}/entry-quality-context-v1/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
@@ -66,6 +68,7 @@ public sealed class HistoricalNiftySignalPolicy(
     {
         ArgumentNullException.ThrowIfNull(frame);
         var asOf = frame.Market.AvailableAtUtc;
+        if (frame.Market.ObservedEvaluation?.AllowsEntry("NIFTY") == false) return [];
         if (DateOnly.FromDateTime(asOf.ToOffset(IndiaOffset).DateTime) != tradingDate ||
             previousClose <= 0m || lots <= 0 || candleIntervalSeconds <= 0)
             return [];
@@ -85,7 +88,8 @@ public sealed class HistoricalNiftySignalPolicy(
         if (spot.Length < Math.Max(2, minimumSpotCandles) ||
             futures.Length < Math.Max(2, minimumFuturesCandles)) return [];
         var latest = spot[^1];
-        if (latest.AvailableAtUtc != asOf) return [];
+        if (frame.Market.ObservedEvaluation is null ? latest.AvailableAtUtc != asOf :
+            asOf < latest.AvailableAtUtc || asOf - latest.AvailableAtUtc >= TimeSpan.FromSeconds(candleIntervalSeconds)) return [];
         var alignedFuture = futures.Where(value => value.OpenTimeUtc <= latest.OpenTimeUtc)
             .ToArray();
         // The production paper path requires two aligned futures candles but
@@ -94,6 +98,12 @@ public sealed class HistoricalNiftySignalPolicy(
         // incomplete sessions before comparison instead of inventing a
         // stricter replay-only trading rule.
         if (alignedFuture.Length < 2) return [];
+        if (frame.Market.ObservedEvaluation is not null)
+        {
+            var identity = (latest.OpenTimeUtc, latest.Source);
+            if (observedLastEvaluated == identity) return [];
+            observedLastEvaluated = identity;
+        }
         var features = NiftySignalFeaturePolicy.Calculate(
             spot.Select(ToStrategyBar).ToArray(),
             alignedFuture.Select(value => new StrategyPriceBar(
@@ -125,7 +135,7 @@ public sealed class HistoricalNiftySignalPolicy(
             .ToDictionary(value => value.Key, value => value.Count(),
                 StringComparer.Ordinal);
         var context = new StrategyEvaluationContext(underlyingInstrumentId,
-            asOf, latest.Close, openingHigh, openingLow, relativeVolume,
+            latest.AvailableAtUtc, latest.Close, openingHigh, openingLow, relativeVolume,
             regime.Regime, regime.DirectionalBias, regime.Confidence,
             regime.TradingPermitted, true, lastCompletedSignal,
             frame.ClosedTrades.Count + frame.OpenPositions.Count)
@@ -304,7 +314,7 @@ public sealed class HistoricalNiftySignalPolicy(
                     IndiaOffset).ToUniversalTime(),
                 DeferredNiftyAdmission = admissionInput,
                 MaximumAdmissionQuoteDelaySeconds = admissionSettings.MaximumOptionQuoteAgeSeconds,
-                StrategyDecisionAtUtc = asOf
+                StrategyDecisionAtUtc = latest.AvailableAtUtc
             }];
         }
         return [new HistoricalReplayCandidate(contract.TradingSymbol, asOf,
@@ -327,7 +337,7 @@ public sealed class HistoricalNiftySignalPolicy(
             !optionQuote.IsFreshAsOf(frame.Market.AvailableAtUtc, TimeSpan.FromSeconds(admissionSettings.MaximumOptionQuoteAgeSeconds)) ||
             pending.DeferredNiftyAdmission is not { } frozen ||
             pending.Symbol != optionQuote.Symbol ||
-            optionQuote.AvailableAtUtc <= pending.DecidedAtUtc ||
+            frame.Market.ObservedEvaluation is null && optionQuote.AvailableAtUtc <= pending.DecidedAtUtc ||
             optionQuote.AvailableAtUtc - pending.DecidedAtUtc >
                 TimeSpan.FromSeconds(admissionSettings.MaximumOptionQuoteAgeSeconds))
             return null;

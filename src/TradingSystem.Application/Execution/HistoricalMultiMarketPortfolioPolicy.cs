@@ -42,9 +42,11 @@ public sealed class HistoricalMultiMarketPortfolioPolicy :
     // Preserve actual production scopes: Nifty book limits and cross-market
     // correlation evidence, not an invented aggregate capital gate.
     public bool ProductionPolicyParityVerified => markets.All(value => value.Policy.ProductionPolicyParityVerified);
+    public string? ObservedInputClockVersion => markets.All(x => x.Policy.ObservedInputClockVersion == HistoricalObservedEvaluation.ClockVersion)
+        ? HistoricalObservedEvaluation.ClockVersion : null;
 
     public IReadOnlyList<HistoricalReplayCandidate> Evaluate(
-        HistoricalReplayPortfolioFrame frame) => markets.SelectMany(value =>
+        HistoricalReplayPortfolioFrame frame) => markets.Where(value => frame.Market.ObservedEvaluation?.AllowsEntry(value.Market) != false).SelectMany(value =>
         {
             var decisions = value.Policy.Evaluate(Project(frame, value.Market));
             if (decisions.Any(item => !Owns(value.Market, item.Symbol)))
@@ -54,7 +56,7 @@ public sealed class HistoricalMultiMarketPortfolioPolicy :
         }).ToArray();
 
     public IReadOnlyList<HistoricalReplayStopUpdate> EvaluateStopUpdates(
-        HistoricalReplayPortfolioFrame frame) => markets.SelectMany(value =>
+        HistoricalReplayPortfolioFrame frame) => markets.Where(value => frame.Market.ObservedEvaluation?.AllowsManagement(value.Market) != false).SelectMany(value =>
         {
             var decisions = value.Policy.EvaluateStopUpdates(
                 Project(frame, value.Market));
@@ -65,7 +67,7 @@ public sealed class HistoricalMultiMarketPortfolioPolicy :
         }).ToArray();
 
     public IReadOnlyList<HistoricalReplayPartialExit> EvaluatePartialExits(
-        HistoricalReplayPortfolioFrame frame) => markets.SelectMany(value =>
+        HistoricalReplayPortfolioFrame frame) => markets.Where(value => frame.Market.ObservedEvaluation?.AllowsManagement(value.Market) != false).SelectMany(value =>
         {
             var decisions = value.Policy.EvaluatePartialExits(
                 Project(frame, value.Market));
@@ -76,7 +78,7 @@ public sealed class HistoricalMultiMarketPortfolioPolicy :
         }).ToArray();
 
     public IReadOnlyList<HistoricalReplayAddOn> EvaluateAddOns(
-        HistoricalReplayPortfolioFrame frame) => markets.SelectMany(value =>
+        HistoricalReplayPortfolioFrame frame) => markets.Where(value => frame.Market.ObservedEvaluation?.AllowsManagement(value.Market) != false).SelectMany(value =>
         {
             var decisions = value.Policy.EvaluateAddOns(
                 Project(frame, value.Market));
@@ -87,7 +89,7 @@ public sealed class HistoricalMultiMarketPortfolioPolicy :
         }).ToArray();
 
     public IReadOnlyList<HistoricalReplayExitRequest> EvaluateExits(
-        HistoricalReplayPortfolioFrame frame) => markets.SelectMany(value =>
+        HistoricalReplayPortfolioFrame frame) => markets.Where(value => frame.Market.ObservedEvaluation?.AllowsManagement(value.Market) != false).SelectMany(value =>
         {
             var decisions = value.Policy.EvaluateExits(
                 Project(frame, value.Market));
@@ -102,6 +104,7 @@ public sealed class HistoricalMultiMarketPortfolioPolicy :
     {
         var owner = markets.SingleOrDefault(value => Owns(value.Market,
             position.Symbol));
+        if (frame.Market.ObservedEvaluation?.AllowsManagement(owner.Market) == false) return false;
         return owner.Policy?.ShouldExtendTarget(Project(frame, owner.Market),
             position) ?? false;
     }

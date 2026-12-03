@@ -38,6 +38,7 @@ public sealed class HistoricalNiftyPositionPolicy(
     private UnderlyingTrendInvalidationResult? invalidationResult;
     public string CodeVersion => entryPolicy.CodeVersion + "/nifty-exit-v14/" + DifferentiatedRunnerPolicy.Version;
     public bool ProductionPolicyParityVerified => entryPolicy.ProductionPolicyParityVerified && settings.CandleIntervalSeconds is 60 or 300;
+    public string? ObservedInputClockVersion => entryPolicy.ObservedInputClockVersion;
     public string ConfigurationManifest => entryPolicy.ConfigurationManifest +
         "|niftyExit=" + JsonSerializer.Serialize(settings);
 

@@ -19,7 +19,7 @@ public sealed partial class HistoricalGapReplayWorker(HistoricalGapReplayJobs jo
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5), clock);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            try { await RunNextAsync(stoppingToken); }
+            try { await QueueDailyVerificationAsync(stoppingToken); await RunNextAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
             catch (Exception exception) { WorkerError(logger, exception); }
         }

@@ -25,14 +25,15 @@ public sealed class ReplayInputTape
     private const int MaximumValues = 6000;
     private Dictionary<string, string> values = new(StringComparer.Ordinal);
     private ReplayInputFrame? last;
+    private IReadOnlyList<ReplayInputValue>? snapshot;
 
     public DateTimeOffset? LastObservedAtUtc => last?.ObservedAtUtc;
     public string? LastSource => last?.Source;
     public ReplayInputFrame? Head => last;
     public static bool HasValidIntegrity(ReplayInputFrame frame) => frame.Hash == Hash(frame);
 
-    public IReadOnlyList<ReplayInputValue> Snapshot => values.OrderBy(x => x.Key, StringComparer.Ordinal)
-        .Select(x => new ReplayInputValue(x.Key, x.Value)).ToArray();
+    public IReadOnlyList<ReplayInputValue> Snapshot => snapshot ??= Array.AsReadOnly(values.OrderBy(x => x.Key, StringComparer.Ordinal)
+        .Select(x => new ReplayInputValue(x.Key, x.Value)).ToArray());
 
     public ReplayInputFrame Prepare(string market, string engine, string series,
         string source, DateTimeOffset observedAtUtc, IReadOnlyList<ReplayInputValue> observed)
@@ -66,6 +67,7 @@ public sealed class ReplayInputTape
         if (next.Count > MaximumValues || Digest(next) != frame.StateHash)
             throw new InvalidDataException("Replay input state integrity failed.");
         values = next;
+        if (frame.Checkpoint || frame.Upserts.Count != 0 || frame.Removed.Count != 0) snapshot = null;
         last = frame;
     }
 

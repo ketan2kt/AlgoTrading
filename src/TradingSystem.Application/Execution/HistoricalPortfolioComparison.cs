@@ -12,6 +12,9 @@ public sealed record HistoricalReplaySessionData(DateOnly Date, string IndexSymb
     // Canonical, non-secret policy inputs outside the bar/quote arrays (e.g.
     // lot sizes, expiry, prior close). Included in the data fingerprint.
     public string PolicyInputManifest { get; init; } = string.Empty;
+    public string? FrontFutureSymbol { get; init; }
+    // Delta frames, not expanded per-poll candle copies, belong in frozen runs.
+    public IReadOnlyList<ReplayInputFrame> ObservedInputFrames { get; init; } = [];
     public bool RequiredInputsComplete { get; init; }
     // These must be independently attested by the archive builder. Complete
     // underlying candles do not prove the eligible option universe or the
@@ -360,6 +363,9 @@ public static class HistoricalPortfolioComparison
                 text.Write(JsonSerializer.Serialize(control));
                 text.Write('\n');
             }
+            text.Write("OF|" + session.FrontFutureSymbol + "\n");
+            foreach (var frame in session.ObservedInputFrames.OrderBy(x => x.ObservedAtUtc).ThenBy(x => x.Hash, StringComparer.Ordinal))
+                text.Write("OI|" + frame.Hash + "\n");
             foreach (var bar in session.Bars.OrderBy(value => value.AvailableAtUtc)
                          .ThenBy(value => value.Symbol, StringComparer.Ordinal)
                          .ThenBy(value => value.OpenTimeUtc)

@@ -95,6 +95,10 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
             slices[key] = slice with { Session = slice.Session with { UnsupportedContractCoverage = coverage } };
         }
         var execution = request.Execution with { RequireDisplayedFillSize = true };
+        if (request.PaperSessionPolicyFingerprint is not null && slices.Count > 0 &&
+            slices.Values.All(x => x.Session.ObservedInputFrames.Count > 0))
+            execution = execution with { ObservedPaperExecution = true, RequireDisplayedFillSize = false,
+                EntrySlippagePercent = 0m, ExitSlippagePercent = 0m };
         if (progress is not null) await progress("Simulating baseline and proposal", cancellationToken);
         var result = HistoricalSharedPortfolioComparison.RunEligible(
             slices.Values.Select(value => value.Session).ToArray(), ["NIFTY", "SENSEX", "BANKNIFTY"],
@@ -133,6 +137,7 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
                 // Read paper outcomes only after both simulations finish. Never seed entries with them.
                 var actual=await recorded.ReadTradesAsync(request.From,cancellationToken);
                 var replay=result.Days[0].Baseline;
+                actual = actual with { Gaps = actual.Gaps.Concat(result.Days[0].ObservedInputIssues).Distinct(StringComparer.Ordinal).ToArray() };
                 if(replay.MissingEntryQuoteCount+replay.MissingExitQuoteCount+replay.MissingAddOnQuoteCount+
                     replay.StaleQuoteCount+replay.UnsupportedPartialCount>0 || !experiment.VerifiedControlWithFills && replay.Trades.Count>0)
                     actual=actual with {Gaps=actual.Gaps.Append("Replay execution evidence or identical-build control is incomplete.").ToArray()};

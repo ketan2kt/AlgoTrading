@@ -9,6 +9,7 @@ public sealed record HistoricalSharedPortfolioDay(DateOnly Date,
 {
     public decimal NetDifference => Proposal.NetPnl - Baseline.NetPnl;
     public string DescriptiveRegime { get; init; } = "Unknown";
+    public IReadOnlyList<string> ObservedInputIssues { get; init; } = [];
 }
 
 public sealed record HistoricalSharedPortfolioRegimeComparison(string Regime,
@@ -185,7 +186,23 @@ public static class HistoricalSharedPortfolioComparison
             allPoliciesVerified &= baselineParity && proposalParity;
             var bars = marketSessions.SelectMany(value => value.Bars).ToArray();
             var quotes = HistoricalQuotePaths.Merge(marketSessions.Select(value => value.Quotes));
-            var chains = marketSessions.SelectMany(value => value.OptionChains)
+            IReadOnlyList<HistoricalObservedEvaluation>? observed = null;
+            var observedIssues = new List<string>();
+            var observedChains = new List<HistoricalOptionChainFrame>();
+            if (marketSessions.Any(x => x.ObservedInputFrames.Count > 0))
+            {
+                if (marketSessions.Any(x => x.ObservedInputFrames.Count == 0))
+                    throw new InvalidDataException("A shared observed-clock replay needs inputs for every included market; no mixed final-bar fallback was used.");
+                var timelines = marketSessions.Select(x => HistoricalObservedInputTimeline.Build(
+                    x.ObservedInputFrames, x.IndexSymbol, x.FrontFutureSymbol, cancellationToken)).ToArray();
+                observedIssues.AddRange(timelines.SelectMany(x => x.Integrity.Issues));
+                observedChains.AddRange(timelines.SelectMany(x => x.OptionChains));
+                observed = timelines.SelectMany(x => x.Evaluations).Where(x => x.AvailableAtUtc >= start && x.AvailableAtUtc <= end).ToArray();
+                quotes = HistoricalQuotePaths.Merge([quotes, .. timelines.Select(x => x.Quotes)]);
+                bars = [];
+            }
+            var chains = observedChains.Concat(marketSessions.SelectMany(value => value.OptionChains))
+                .DistinctBy(x => (x.UnderlyingSymbol, x.ExpiryDate, x.AvailableAtUtc))
                 .ToArray();
             if (marketSessions.Any(value => value.OptionChains.Any(chain =>
                     chain.UnderlyingSymbol != value.IndexSymbol)))
@@ -200,11 +217,11 @@ public static class HistoricalSharedPortfolioComparison
             var original = HistoricalPortfolioReplay.Run(bars, quotes,
                 baseline, baselineParameters, start, end, chains,
                 contractExchanges: exchanges, cancellationToken: cancellationToken,
-                sourceControls: marketSessions.SelectMany(value => value.ControlEvents).ToArray());
+                sourceControls: marketSessions.SelectMany(value => value.ControlEvents).ToArray(), observedEvaluations: observed);
             var changed = HistoricalPortfolioReplay.Run(bars, quotes,
                 proposal, proposalParameters, start, end, chains,
                 contractExchanges: exchanges, cancellationToken: cancellationToken,
-                sourceControls: marketSessions.SelectMany(value => value.ControlEvents).ToArray());
+                sourceControls: marketSessions.SelectMany(value => value.ControlEvents).ToArray(), observedEvaluations: observed);
             if (baselineVersion != baseline.CodeVersion ||
                 proposalVersion != proposal.CodeVersion ||
                 baselineSettings != baseline.ConfigurationManifest ||
@@ -220,7 +237,7 @@ public static class HistoricalSharedPortfolioComparison
                             bar.IntervalSeconds == 60)
                             .Select(bar => bar.OpenTimeUtc)))));
             days.Add(new(group.Key, original, changed)
-            { DescriptiveRegime = regime });
+            { DescriptiveRegime = regime, ObservedInputIssues = observedIssues } );
             policyManifest.Add(new
             {
                 Date = group.Key,
@@ -247,6 +264,7 @@ public static class HistoricalSharedPortfolioComparison
         var trainCount = days.Count < 2 ? days.Count :
             Math.Clamp((int)Math.Floor(days.Count * .70m), 1, days.Count - 1);
         var gaps = new List<string>();
+        gaps.AddRange(days.SelectMany(x => x.ObservedInputIssues));
         if (days.Count == 0) gaps.Add("No eligible completed sessions were captured.");
         if (days.Count < 10) gaps.Add("Fewer than ten eligible trading dates.");
         if (!allPoliciesVerified)

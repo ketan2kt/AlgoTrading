@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-03T21:35:33.6176129+05:30",
+  "market": "bank-nifty",
+  "from": "2026-12-03",
+  "to": "2026-12-03",
+  "removeStrategies": [
+    "__no_removed_route__"
+  ],
+  "historicalRegularEntries": 9,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 9,
+  "sessions": [
+    {
+      "Date": "2026-12-03",
+      "RegularEntries": 9
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Bank index directional breakout",
+      "count": 9,
+      "removed": false
+    }
+  ],
+  "limitation": "Reused the dated read-only Dec3 route receipt from replay-inputs-*; no new production read. This release changes replay adapters and input capture only, not production entry routes. Counts establish recorded route usage, not winner retention, strategy benefit or full-session financial parity."
+}

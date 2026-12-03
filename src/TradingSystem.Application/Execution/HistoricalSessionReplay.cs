@@ -48,7 +48,10 @@ public sealed record HistoricalReplayBar(DateTimeOffset OpenTimeUtc, int Interva
 
 public sealed record HistoricalReplayFrame(DateTimeOffset AvailableAtUtc,
     IReadOnlyList<HistoricalReplayBar> CompletedBars,
-    IReadOnlyDictionary<string, HistoricalReplayQuote> LatestQuotes);
+    IReadOnlyDictionary<string, HistoricalReplayQuote> LatestQuotes)
+{
+    public HistoricalObservedEvaluationContext? ObservedEvaluation { get; init; }
+}
 
 // Strategy versions implement this pure contract. Live entry policies can be
 // extracted behind it without giving the historical runner a broker or database.
@@ -103,6 +106,8 @@ public sealed record HistoricalReplayParameters(decimal StopPercent, decimal Tar
     // Portfolio replay can wait for recorded top-of-book liquidity instead of
     // assuming the displayed price is executable for the entire order.
     public bool RequireDisplayedFillSize { get; init; }
+    // Only the separately labelled paper-baseline verification profile sets this.
+    public bool ObservedPaperExecution { get; init; }
     // Only set by the separately labeled Upstox-assisted scenario.
     internal bool AllowObservedBackupBooks { get; init; }
     public static HistoricalReplayParameters Default { get; } =
@@ -110,6 +115,8 @@ public sealed record HistoricalReplayParameters(decimal StopPercent, decimal Tar
 
     public void Validate()
     {
+        if (ObservedPaperExecution && (EntrySlippagePercent != 0m || ExitSlippagePercent != 0m || RequireDisplayedFillSize))
+            throw new ArgumentException("Observed paper semantics cannot include simulated slippage or live-sized liquidity assumptions.");
         if (StopPercent is <= 0m or > 0.75m || TargetPercent is <= 0m or > 2m ||
             EntrySlippagePercent is < 0m or > 0.05m || ExitSlippagePercent is < 0m or > 0.05m ||
             MaximumHoldMinutes is < 1 or > 375 || MinimumMinutesBetweenEntries is < 0 or > 120 ||

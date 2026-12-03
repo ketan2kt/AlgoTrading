@@ -65,7 +65,10 @@ public sealed class ReplayCycleCaptureContractTests
                 InstrumentType.Index, clock.GetUtcNow());
             Candle Make(int minute) => new(Guid.NewGuid(), instrument.Id, clock.GetUtcNow().AddMinutes(minute),
                 60, 100, 102, 99, 101, 1000, "Upstox");
-            await recorder.RecordNativeCandlesAsync(instrument, [Make(-2)], CancellationToken.None);
+            Assert.True(recorder.RequiresNativeCheckpoint(instrument, "Upstox", 60));
+            await recorder.RecordNativeCheckpointAsync(instrument, [Make(-2)], CancellationToken.None);
+            Assert.False(recorder.RequiresNativeCheckpoint(instrument, "Upstox", 60));
+            Assert.True(recorder.RequiresNativeCheckpoint(instrument, "Groww", 60));
             await recorder.RecordNativeCandlesAsync(instrument, [Make(-1)], CancellationToken.None);
             var frames = new List<ReplayInputFrame>();
             await spool.FlushAsync((row, _) =>

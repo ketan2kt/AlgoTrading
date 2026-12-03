@@ -63,6 +63,7 @@ public sealed class HistoricalNormalControlPolicy(IHistoricalReplayPortfolioPoli
     public string CodeVersion => policy.CodeVersion + "/normal-controls-v1";
     public string ConfigurationManifest => policy.ConfigurationManifest + "|controls=" + market + ":" + maximumQuoteAgeSeconds;
     public bool ProductionPolicyParityVerified => policy.ProductionPolicyParityVerified;
+    public string? ObservedInputClockVersion => policy.ObservedInputClockVersion;
     private bool Blocked(HistoricalReplayPortfolioFrame frame) => market == "NIFTY" && frame.Controls.BlocksNiftyEntries;
     public IReadOnlyList<HistoricalReplayCandidate> Evaluate(HistoricalReplayPortfolioFrame frame) => Blocked(frame) ? [] : policy.Evaluate(frame);
     public HistoricalReplayCandidate? AssessDeferredEntry(HistoricalReplayPortfolioFrame frame,

@@ -9,6 +9,7 @@ internal sealed class HistoricalCompiledPolicyVersion(IHistoricalReplayPortfolio
         typeof(HistoricalCompiledPolicyVersion).Module.ModuleVersionId.ToString("D");
     public string ConfigurationManifest => policy.ConfigurationManifest;
     public bool ProductionPolicyParityVerified => policy.ProductionPolicyParityVerified;
+    public string? ObservedInputClockVersion => policy.ObservedInputClockVersion;
     public IReadOnlyList<HistoricalReplayCandidate> Evaluate(HistoricalReplayPortfolioFrame frame) => policy.Evaluate(frame);
     public IReadOnlyList<HistoricalReplayStopUpdate> EvaluateStopUpdates(HistoricalReplayPortfolioFrame frame) => policy.EvaluateStopUpdates(frame);
     public IReadOnlyList<HistoricalReplayPartialExit> EvaluatePartialExits(HistoricalReplayPortfolioFrame frame) => policy.EvaluatePartialExits(frame);

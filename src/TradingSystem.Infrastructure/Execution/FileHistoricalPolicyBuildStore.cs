@@ -202,6 +202,7 @@ internal sealed class FileHistoricalPolicyBuildStore(TimeProvider clock, string?
         public string CodeVersion => (string)type.GetProperty("CodeVersion")!.GetValue(instance)!;
         public string ConfigurationManifest => (string)type.GetProperty("ConfigurationManifest")!.GetValue(instance)!;
         public bool ProductionPolicyParityVerified => (bool)type.GetProperty("ProductionPolicyParityVerified")!.GetValue(instance)!;
+        public string? ObservedInputClockVersion => type.GetProperty("ObservedInputClockVersion")?.GetValue(instance) as string;
         public IReadOnlyList<HistoricalReplayCandidate> Evaluate(HistoricalReplayPortfolioFrame frame) => Value<HistoricalReplayCandidate[]>("entries", frame);
         public IReadOnlyList<HistoricalReplayStopUpdate> EvaluateStopUpdates(HistoricalReplayPortfolioFrame frame) => Value<HistoricalReplayStopUpdate[]>("stops", frame);
         public IReadOnlyList<HistoricalReplayPartialExit> EvaluatePartialExits(HistoricalReplayPortfolioFrame frame) => Value<HistoricalReplayPartialExit[]>("partials", frame);

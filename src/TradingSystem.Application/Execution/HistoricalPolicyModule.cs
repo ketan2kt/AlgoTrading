@@ -25,6 +25,7 @@ public sealed class HistoricalPolicyModule
     public string CodeVersion => policy.CodeVersion;
     public string ConfigurationManifest => policy.ConfigurationManifest;
     public bool ProductionPolicyParityVerified => policy.ProductionPolicyParityVerified;
+    public string? ObservedInputClockVersion => policy.ObservedInputClockVersion;
 
     public string Query(string operation, string frameJson, string? subjectJson)
     {

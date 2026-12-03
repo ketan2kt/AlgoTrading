@@ -55,8 +55,23 @@ Input integrity is NOT strategy/fill parity. The normal comparison's existing
 paper fidelity now checks per-trade gross, charges and net as well as actions;
 `VerifiedFinancialParity`/`VerifiedActualBaseline` remain false for missing or
 different financial evidence. Never seed outcomes into an independent policy.
-Observed-clock/paper-execution integration and a complete new-session ledger
-match remain required before claiming full replay fixed or a strategy benefit.
+The normal shared comparison now loads available observed journals, reconstructs
+native revisions/provider identity on recorded evaluation clocks, and fingerprints
+the delta frames in frozen inputs. Mixed observed/final-bar markets and archived
+policy builds without clock support reject explicitly. Unchanged polls share
+immutable candle arrays. Normal research retains its strict liquidity model;
+Verify against paper selects a separately labelled zero-slippage, same-observation
+paper model when all three journals exist. Nifty paper sells use bid; Sensex/Bank
+paper sells use LTP except the existing Bank confirmed-trail bid exit. No accepted
+trades, quantities or recorded outcomes seed either simulation. Per-trade action
+and financial mismatches still prevent a verified actual baseline.
+
+The existing website replay worker queues one all-index paper-verification job
+after16:05 on trading weekdays for a valid same-build pre-open receipt. The stable
+date/receipt job ID prevents duplicate submissions across restarts. An after-hours
+release does not substitute new code for an older receipt. This is system-owned,
+not a Codex schedule. Full new-session ledger parity remains an operational check,
+not something established by fixture tests or a deployment dispatch.
 
 ### Recorded-source inputs for offline entry comparisons
 

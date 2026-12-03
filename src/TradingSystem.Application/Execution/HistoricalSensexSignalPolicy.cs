@@ -27,6 +27,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     private SensexFutureVolumeBar[] cachedThesisVolumes = [];
     private PersistentDirectionalThesisV1? cachedThesis;
     public bool ProductionPolicyParityVerified => settings.IntervalSeconds is 60 or 300;
+    public string? ObservedInputClockVersion => HistoricalObservedEvaluation.ClockVersion;
     public string CodeVersion => "sensex-normal-entry-v9-confirmation-ready/" + SensexStalledTrendEntryPolicy.Version +
         "/" + SensexWeakRetryEntryPolicy.Version + "/" + SensexMaturePullbackConfirmationPolicy.Version +
         "/" + OptionRiskBudgetPolicy.Version + "/" + SensexEntrySelectionPolicy.Version +
@@ -43,6 +44,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     public HistoricalSensexSignalDecision EvaluateDetailed(HistoricalReplayPortfolioFrame frame)
     {
         var now = frame.Market.AvailableAtUtc;
+        if (frame.Market.ObservedEvaluation?.AllowsEntry("SENSEX") == false) return new([], "OtherEngineClock");
         var local = now.ToOffset(IndiaOffset);
         var time = TimeOnly.FromDateTime(local.DateTime);
         if (DateOnly.FromDateTime(local.DateTime) != tradingDate || settings.Lots <= 0 ||
@@ -51,7 +53,8 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
                 value.IntervalSeconds == settings.IntervalSeconds && value.AvailableAtUtc <= now &&
                 DateOnly.FromDateTime(value.OpenTimeUtc.ToOffset(IndiaOffset).DateTime) == tradingDate)
             .OrderBy(value => value.OpenTimeUtc).ToArray();
-        if (session.Length < 12 || session[^1].AvailableAtUtc != now) return new([], "CompletedCandles");
+        if (session.Length < 12 || (frame.Market.ObservedEvaluation is null ? session[^1].AvailableAtUtc != now :
+            now < session[^1].AvailableAtUtc || now - session[^1].AvailableAtUtc >= TimeSpan.FromSeconds(settings.IntervalSeconds))) return new([], "CompletedCandles");
         var bars = session.Select(ToBar).ToArray();
         var futures = frame.Market.CompletedBars.Where(value => value.Symbol == futuresSymbol &&
                 value.IntervalSeconds == settings.IntervalSeconds && value.AvailableAtUtc <= now &&
@@ -59,6 +62,11 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
             .OrderBy(value => value.OpenTimeUtc).ToArray();
         var confirmation = Confirmation(session, futures);
         if (!confirmation.Ready) return new([], "FuturesConfirmation");
+        if (frame.Market.ObservedEvaluation is not null)
+        {
+            if (observedLastEvaluated == session[^1].OpenTimeUtc) return new([], "AlreadyEvaluated");
+            observedLastEvaluated = session[^1].OpenTimeUtc;
+        }
         var fast = TechnicalIndicators.ExponentialMovingAverage(bars.Select(value => value.Close).ToArray(), 9);
         var slow = TechnicalIndicators.ExponentialMovingAverage(bars.Select(value => value.Close).ToArray(),
             Math.Min(21, bars.Length));
@@ -153,12 +161,13 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
         }], "Candidate");
     }
 
+    private DateTimeOffset? observedLastEvaluated;
     public HistoricalReplayCandidate? AssessDeferredEntry(HistoricalReplayPortfolioFrame frame,
         HistoricalReplayCandidate pending, HistoricalReplayQuote optionQuote)
     {
         if (!pending.RequiresDeferredQuoteAdmission || pending.DeferredSensexProfessionalContext is not { } context ||
             !optionQuote.IsFreshAsOf(frame.Market.AvailableAtUtc, TimeSpan.FromSeconds(settings.MaximumOptionAgeSeconds)) ||
-            pending.Symbol != optionQuote.Symbol || optionQuote.AvailableAtUtc <= pending.DecidedAtUtc ||
+            pending.Symbol != optionQuote.Symbol || frame.Market.ObservedEvaluation is null && optionQuote.AvailableAtUtc <= pending.DecidedAtUtc ||
             optionQuote.AvailableAtUtc - pending.DecidedAtUtc > TimeSpan.FromSeconds(settings.MaximumOptionAgeSeconds) ||
             optionQuote.BidPrice is not > 0m || optionQuote.OfferPrice is not > 0m ||
             optionQuote.BidPrice > optionQuote.OfferPrice || frame.OpenPositions.Any(value => value.Symbol == pending.Symbol))

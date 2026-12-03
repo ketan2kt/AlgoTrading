@@ -13,7 +13,8 @@ namespace TradingSystem.Infrastructure.Execution;
 // Read-only historical input assembly. It never falls back to the original
 // day's decisions or orders when a required market series is absent.
 internal sealed class EfHistoricalReplayArchiveReader(TradingDbContext db, IHistoricalQuoteArchive? quoteArchive = null,
-    FileHistoricalFeedManifestReader? feedManifests = null, ILogger<EfHistoricalReplayArchiveReader>? logger = null)
+    FileHistoricalFeedManifestReader? feedManifests = null, ILogger<EfHistoricalReplayArchiveReader>? logger = null,
+    IReplayObservedInputStore? observedInputs = null)
     : IHistoricalReplayArchiveReader
 {
     private static readonly TimeSpan IndiaOffset = TimeSpan.FromHours(5.5);
@@ -353,6 +354,9 @@ internal sealed class EfHistoricalReplayArchiveReader(TradingDbContext db, IHist
             index.TradingSymbol, bars, quotes, start, end)
         {
             ExchangeCode = exchange,
+            FrontFutureSymbol = frontFutureSymbol,
+            ObservedInputFrames = !gapAware && observedInputs is not null
+                ? await observedInputs.ReadAsync(tradingDate, market, cancellationToken) : [],
             ControlEvents = controls.Events,
             ExecutionOptionSymbols = optionSymbols.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
             EligibleOptionUniverseComplete = streamingUniverse,

@@ -10,6 +10,7 @@ public sealed class HistoricalContractCoveragePolicy(IHistoricalReplayPortfolioP
     public string CodeVersion => policy.CodeVersion;
     public string ConfigurationManifest => policy.ConfigurationManifest;
     public bool ProductionPolicyParityVerified => policy.ProductionPolicyParityVerified;
+    public string? ObservedInputClockVersion => policy.ObservedInputClockVersion;
     public IReadOnlyList<HistoricalReplayCandidate> Evaluate(HistoricalReplayPortfolioFrame frame)
     {
         var candidates = policy.Evaluate(frame);

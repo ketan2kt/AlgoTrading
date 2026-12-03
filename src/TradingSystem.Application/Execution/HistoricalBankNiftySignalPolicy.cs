@@ -16,6 +16,7 @@ public sealed class HistoricalBankNiftySignalPolicy(
 {
     private static readonly TimeSpan IndiaOffset = TimeSpan.FromHours(5.5);
     public bool ProductionPolicyParityVerified => candleIntervalSeconds is 60 or 300;
+    public string? ObservedInputClockVersion => HistoricalObservedEvaluation.ClockVersion;
     public string CodeVersion => "bank-nifty-deferred-admission-v12/" + BankNiftyEntrySelectionPolicy.Version + "/" + BankNiftyPullbackOpportunityPolicy.Version + "/" + BankNiftyEntryStructurePolicy.Version +
         "/" + OptionRiskBudgetPolicy.Version + "/" + IndexMomentumBreakoutPolicy.BankVersion +
         "/" + MorningOpeningContextPolicy.Version;
@@ -32,11 +33,13 @@ public sealed class HistoricalBankNiftySignalPolicy(
         }).ToArray()
     });
 
+    private DateTimeOffset? observedLastEvaluated;
     public IReadOnlyList<HistoricalReplayCandidate> Evaluate(
         HistoricalReplayPortfolioFrame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
         var asOf = frame.Market.AvailableAtUtc;
+        if (frame.Market.ObservedEvaluation?.AllowsEntry("BANKNIFTY") == false) return [];
         var local = asOf.ToOffset(IndiaOffset);
         if (DateOnly.FromDateTime(local.DateTime) != tradingDate ||
             !IndexEntryWindowPolicy.AllowsEntry(TimeOnly.FromDateTime(local.DateTime),
@@ -50,7 +53,13 @@ public sealed class HistoricalBankNiftySignalPolicy(
             .OrderBy(value => value.OpenTimeUtc).ToArray();
         // Production uses the available completed candles and does not add a
         // contiguous-tail strategy gate. Archive completeness is checked separately.
-        if (session.Length < 12 || session[^1].AvailableAtUtc != asOf) return [];
+        if (session.Length < 12 || (frame.Market.ObservedEvaluation is null ? session[^1].AvailableAtUtc != asOf :
+            asOf < session[^1].AvailableAtUtc || asOf - session[^1].AvailableAtUtc >= TimeSpan.FromSeconds(candleIntervalSeconds))) return [];
+        if (frame.Market.ObservedEvaluation is not null)
+        {
+            if (observedLastEvaluated == session[^1].OpenTimeUtc) return [];
+            observedLastEvaluated = session[^1].OpenTimeUtc;
+        }
         var candles = session.Select(value => new Candle(CandleId(value.OpenTimeUtc),
             underlyingInstrumentId, value.OpenTimeUtc, value.IntervalSeconds,
             value.Open, value.High, value.Low, value.Close, value.Volume,
@@ -135,7 +144,7 @@ public sealed class HistoricalBankNiftySignalPolicy(
         if (!pending.RequiresDeferredQuoteAdmission ||
             !optionQuote.IsFreshAsOf(frame.Market.AvailableAtUtc, TimeSpan.FromSeconds(maximumOptionQuoteAgeSeconds)) ||
             pending.Symbol != optionQuote.Symbol ||
-            optionQuote.AvailableAtUtc <= pending.DecidedAtUtc ||
+            frame.Market.ObservedEvaluation is null && optionQuote.AvailableAtUtc <= pending.DecidedAtUtc ||
             optionQuote.AvailableAtUtc - pending.DecidedAtUtc >
                 TimeSpan.FromSeconds(maximumOptionQuoteAgeSeconds) ||
             BankNiftyFailedSetupCooldownPolicy.BlocksReplay(pending.Symbol, frame.Market.AvailableAtUtc, frame.ClosedTrades) ||
