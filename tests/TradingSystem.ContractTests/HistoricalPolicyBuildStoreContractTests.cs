@@ -24,6 +24,42 @@ public sealed class HistoricalPolicyBuildStoreContractTests(Xunit.Abstractions.I
         Assert.Empty(policy.Evaluate(frame));
         Assert.Empty(policy.EvaluateStopUpdates(frame));
         Assert.Equal(2, legacy.Calls);
+        Assert.Empty(policy.EvaluatePartialExits(frame));
+        Assert.Empty(policy.EvaluateAddOns(frame));
+        Assert.Empty(policy.EvaluateExits(frame));
+        Assert.Equal(5, legacy.Calls);
+    }
+
+    [Fact]
+    public void CompactModuleSkipsOnlyEmptyPositionManagementAndStillReceivesEntryBars()
+    {
+        var compact = new CompactModule();
+        var adapter = typeof(FileHistoricalPolicyBuildStore).GetNestedType("JsonPolicy", System.Reflection.BindingFlags.NonPublic)!;
+        var policy = (IHistoricalReplayPortfolioPolicy)Activator.CreateInstance(adapter, typeof(CompactModule), compact)!;
+        var at = DateTimeOffset.UnixEpoch.AddHours(4);
+        var frame = new HistoricalReplayPortfolioFrame(new(at,
+            new HistoricalReplayBar[] { new(at.AddMinutes(-1), 60, 100, 101, 99, 100) { Symbol = "NIFTY" } },
+            new Dictionary<string, HistoricalReplayQuote>()), null, []);
+        Assert.Empty(policy.EvaluateStopUpdates(frame));
+        Assert.Empty(policy.EvaluatePartialExits(frame));
+        Assert.Empty(policy.EvaluateAddOns(frame));
+        Assert.Empty(policy.EvaluateExits(frame));
+        Assert.Equal(0, compact.Calls);
+        Assert.Empty(policy.Evaluate(frame));
+        Assert.Equal(1, compact.Calls);
+    }
+
+    public sealed class CompactModule
+    {
+        public int Calls { get; private set; }
+        public string Query(string operation, string json, string? subject) => throw new InvalidOperationException($"Expected compact transport after {Calls} calls.");
+        public string QueryWithBars(string operation, string json, string? subject, string bars)
+        {
+            Calls++;
+            Assert.Empty(JsonSerializer.Deserialize<HistoricalReplayPortfolioFrame>(json)!.Market.CompletedBars);
+            Assert.Single(JsonSerializer.Deserialize<HistoricalReplayBar[]>(bars)!);
+            return "[]";
+        }
     }
 
     public sealed class LegacyModule
