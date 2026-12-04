@@ -9,6 +9,14 @@ namespace TradingSystem.Api.Controllers;
 [Route("api/trading-workspace")]
 public sealed class TradingWorkspaceController(ITradingWorkspaceReader reader) : ControllerBase
 {
+    [HttpGet("{market}/valuation")]
+    public async Task<ActionResult<WorkspaceValuationSnapshot>> GetValuation(string market,
+        [FromServices] IWorkspaceValuationReader valuations, CancellationToken token)
+    {
+        if (market is not ("nifty" or "sensex" or "bank-nifty")) return NotFound();
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await valuations.GetAsync(market, token));
+    }
     [HttpGet("nifty")]
     public async Task<ActionResult<TradingWorkspaceSnapshot>> GetNifty(
         [FromQuery] int candleCount = 180,

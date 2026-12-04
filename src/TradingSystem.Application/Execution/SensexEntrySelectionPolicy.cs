@@ -16,7 +16,7 @@ public sealed record SensexEntrySelection(SensexEntryCandidate Candidate,
 
 public static class SensexEntrySelectionPolicy
 {
-    public const string Version = "sensex-entry-selection-v4-early-resumption";
+    public const string Version = "sensex-entry-selection-v5-rejection-reclaim";
     public const decimal MaximumPersistentEntryExtensionAtr = 1.50m;
     public static SensexEntrySelection Evaluate(
         SensexEntryCandidate primary,
@@ -119,6 +119,10 @@ public static class SensexEntrySelectionPolicy
                 supplemental = true;
             }
         }
+        if (candidate.Strategy == "Sensex controlled early pullback" &&
+            candidate.Direction is { } controlledDirection &&
+            SensexFailedBreakoutEntryPolicy.LocalRejection(bars, controlledDirection) is { } localRejection)
+            candidate = candidate with { Direction = null, Reasons = [.. candidate.Reasons, localRejection] };
         if (candidate.Strategy == "Sensex controlled early pullback" &&
             candidate.Direction is { } earlyDirection &&
             SensexFailedBreakoutEntryPolicy.Rejection(bars, earlyDirection, marketState) is { } rejection)

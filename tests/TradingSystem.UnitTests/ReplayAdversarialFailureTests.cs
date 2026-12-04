@@ -149,6 +149,7 @@ public sealed class ReplayAdversarialFailureTests
         var available = policyAt.AddSeconds(120);
         var quote = new ReplayInputTape().Prepare(Code(index), "regular", "entry-option-quote", "Groww", receivedAt,
             [new("snapshot", JsonSerializer.Serialize(new { TradingSymbol = symbol,
+                receivedAtUtc = receivedAt.AddSeconds(index == "NIFTY" && stale ? -6 : 0),
                 quote = new TradingSystem.Application.Broker.GrowwQuote(100, receivedAt.ToUnixTimeMilliseconds(), 99, 150, 101, 150, null, null, null)
                     { ObservedAtUtc = receivedAt } }))]);
         var execution = new ReplayInputTape().Prepare(Code(index), "regular", "execution-clock-Entry", "SystemClock", checkedAt,
@@ -161,8 +162,8 @@ public sealed class ReplayAdversarialFailureTests
         var scoped = Assert.Single(Assert.Single(timeline.Evaluations).ObservedQuotes);
         Assert.Equal(!stale, scoped.IsFreshAsOf(available, TimeSpan.FromSeconds(5)));
         Assert.False(scoped.IsFreshAsOf(available.AddTicks(1), TimeSpan.FromSeconds(5)));
-        Assert.Equal(receivedAt, scoped.SourceReceivedAtUtc);
-        Assert.Equal(checkedAt, scoped.FreshnessCheckedAtUtc);
+        Assert.Equal(receivedAt.AddSeconds(index == "NIFTY" && stale ? -6 : 0), scoped.SourceReceivedAtUtc);
+        Assert.Equal(index == "NIFTY" ? receivedAt : checkedAt, scoped.FreshnessCheckedAtUtc);
     }
 
     [Theory]
@@ -188,6 +189,27 @@ public sealed class ReplayAdversarialFailureTests
         var invalid = tick with { FailedSetupClock = new(at.AddSeconds(1), Open) };
         Assert.Throws<InvalidDataException>(() => HistoricalPortfolioReplay.Run([], [], new WindowPolicy(index + "100CE"), Paper,
             Open, Open.AddMinutes(375), observedEvaluations: [invalid]));
+    }
+
+    [Fact]
+    public void LegacyFinalPhaseCompletesAcquisitionWithoutConsumingIntermediateEntryInputs()
+    {
+        var tape = new ReplayInputTape(); var cycle = Guid.NewGuid();
+        var frames = new List<ReplayInputFrame>();
+        foreach (var phase in new[] { "EntryDecision", "FinalEntryTiming" })
+        {
+            var at = Open.AddSeconds(frames.Count + 1);
+            var observation = new ReplayDecisionObservation(cycle, "nifty", "regular", "entry", Open, at, at,
+                phase, "Not an instruction to enter", "{}", [], []) { PolicyAtUtc = Open };
+            var frame = tape.Prepare("nifty", "regular", "decision-events", "System", at,
+                [new("observation", JsonSerializer.Serialize(observation))]);
+            tape.Apply(frame); frames.Add(frame);
+        }
+        var timeline = HistoricalObservedInputTimeline.Build(frames, "NIFTY", null);
+        Assert.False(timeline.Evaluations[0].EvaluateEntry);
+        Assert.False(timeline.Evaluations[0].CompletesAcquisitionCycle);
+        Assert.True(timeline.Evaluations[1].EvaluateEntry);
+        Assert.True(timeline.Evaluations[1].CompletesAcquisitionCycle);
     }
 
     private sealed class WindowPolicy(string symbol) : IHistoricalReplayPortfolioPolicy

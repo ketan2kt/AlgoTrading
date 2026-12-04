@@ -108,6 +108,27 @@ public sealed class HistoricalMultiMarketPortfolioPolicyTests
     }
 
     [Fact]
+    public void ExactQueriedEntryRowsOverrideLaterNativeRevisionsAndKeepStableIdentity()
+    {
+        var observer = new FutureObserver();
+        var policy = new HistoricalMultiMarketPortfolioPolicy(new Dictionary<string, IHistoricalReplayPortfolioPolicy>
+            { ["NIFTY"] = observer });
+        HistoricalReplayBar[] queried = [Bar("NIFTY", 0)];
+        HistoricalReplayPortfolioFrame Frame(IReadOnlyList<HistoricalReplayBar> rows) => new(new(Start.AddMinutes(2),
+            [Bar("NIFTY", 0) with { Close = 999 }], new Dictionary<string, HistoricalReplayQuote>())
+            { ObservedEvaluation = new([new("NIFTY", "regular", Start, Guid.NewGuid())
+                { ExactInputBars = new Dictionary<string, IReadOnlyList<HistoricalReplayBar>> { ["spot-session"] = rows } }]) }, null, []);
+        policy.Evaluate(Frame(queried));
+        var first = observer.SeenBars;
+        Assert.Equal(100, Assert.Single(first).Close);
+        policy.Evaluate(Frame(queried));
+        Assert.Same(first, observer.SeenBars);
+        policy.Evaluate(Frame([queried[0] with { Close = 101 }]));
+        Assert.Equal(101, Assert.Single(observer.SeenBars).Close);
+        Assert.NotSame(first, observer.SeenBars);
+    }
+
+    [Fact]
     public void MarketPolicyCannotEmitAnotherMarketsContract()
     {
         var combined = new HistoricalMultiMarketPortfolioPolicy(

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Diagnostics;
 using TradingSystem.Application.Broker;
 
 namespace TradingSystem.Application.Execution;
@@ -15,7 +16,30 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
     // accepted signals, fill quantities/prices and recorded P&L are never used.
     public static HistoricalObservedInputTimeline Build(IReadOnlyList<ReplayInputFrame> frames,
         string indexSymbol, string? futureSymbol, CancellationToken token = default)
+        => BuildWithProgress(frames, indexSymbol, futureSymbol, null, token);
+
+    public static HistoricalObservedInputTimeline BuildWithProgress(IReadOnlyList<ReplayInputFrame> frames,
+        string indexSymbol, string? futureSymbol, Action<string, int, long>? progress,
+        CancellationToken token = default)
     {
+        var timer = Stopwatch.StartNew();
+        var parsed = new Dictionary<Type, Dictionary<string, object>>();
+        var nativeDecodes = 0;
+        T Parse<T>(string json) where T : class
+        {
+            if (!parsed.TryGetValue(typeof(T), out var cache))
+                parsed[typeof(T)] = cache = new(ReferenceEqualityComparer.Instance);
+            if (cache.TryGetValue(json, out var value)) return (T)value;
+            // Bound the per-build memo, especially large OI snapshots. The
+            // immutable input string identity is the key, never its series name.
+            var limit = typeof(T) == typeof(InterestInput) ? 64 : typeof(T) == typeof(NativeCandle) ? 65536 : 8192;
+            if (cache.Count >= limit) cache.Clear();
+            var result = JsonSerializer.Deserialize<T>(json, Options)
+                ?? throw new InvalidDataException("Observed input is empty.");
+            cache[json] = result;
+            if (typeof(T) == typeof(NativeCandle)) nativeDecodes++;
+            return result;
+        }
         var market = indexSymbol switch { "NIFTY" => "nifty", "BANKNIFTY" => "bank-nifty", "SENSEX" => "sensex",
             _ => throw new ArgumentOutOfRangeException(nameof(indexSymbol)) };
         if (frames.Any(x => x.Market != market)) throw new InvalidDataException("Observed timeline contains another market.");
@@ -40,7 +64,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             CaptureQuotes(value);
             if (value.Inputs.TryGetValue("option-interest", out var oi))
             {
-                var input = JsonSerializer.Deserialize<InterestInput>(oi.Single().Json, Options)!;
+                var input = Parse<InterestInput>(oi.Single().Json);
                 var head = value.Observation.Inputs.Single(x => x.Series == "option-interest");
                 foreach (var snapshot in input.Snapshots)
                 {
@@ -51,6 +75,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 }
             }
         }, token);
+        progress?.Invoke("input-resolution", integrity.VerifiedObservations, timer.ElapsedMilliseconds);
         if (integrity.UnsupportedObservations > 0)
             throw new InvalidDataException("Observed timeline contains unresolved input references; no final-candle fallback was used.");
         var native = frames.Select((frame, index) => (Frame: frame, Index: index))
@@ -79,10 +104,10 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             var executionClocks = new List<ReplayExecutionClock>();
             foreach (var input in cycle.Inputs.Where(x => x.Key.StartsWith("execution-clock-", StringComparison.Ordinal)))
             {
-                var sampled = JsonSerializer.Deserialize<ReplayExecutionClock>(input.Value.Single().Json, Options)!;
+                var sampled = Parse<ReplayExecutionClock>(input.Value.Single().Json);
                 var series = sampled.Kind == "Entry" ? "entry-option-quote" : "management-option-quote";
                 if (!cycle.Inputs.TryGetValue(series, out var quoteInput)) continue;
-                var symbol = sampled.Symbol ?? JsonSerializer.Deserialize<QuoteInput>(quoteInput.Single().Json, Options)!.TradingSymbol;
+                var symbol = sampled.Symbol ?? Parse<QuoteInput>(quoteInput.Single().Json).TradingSymbol;
                 if (sampled.AtUtc > observation.ObservedAtUtc || sampled.AtUtc < observation.CycleStartedAtUtc)
                     throw new InvalidDataException("Execution clock is outside its causal phase.");
                 executionClocks.Add(sampled with { Symbol = symbol });
@@ -101,10 +126,10 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 snapshots[frame.Series] = tape.Snapshot;
             }
             if (cycle.Inputs.TryGetValue("spot-session", out var spot) && spot.Count > 0)
-                provider = JsonSerializer.Deserialize<NativeCandle>(spot[0].Json, Options)!.Source;
+                provider = Parse<NativeCandle>(spot[0].Json).Source;
             if (cycle.Inputs.TryGetValue("underlying-observation", out var underlying))
             {
-                var spotQuote = JsonSerializer.Deserialize<UnderlyingInput>(underlying.Single().Json, Options);
+                var spotQuote = Parse<UnderlyingInput>(underlying.Single().Json);
                 var head = observation.Inputs.Single(x => x.Series == "underlying-observation");
                 if (spotQuote is { Fresh: true, Price: > 0, ReceivedAtUtc: { } received } && received <= head.ObservedAtUtc)
                 {
@@ -116,7 +141,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             }
             if (observation.Phase == "PositionDecision" && cycle.Inputs.TryGetValue("failed-setup-underlying", out var failedUnderlying))
             {
-                var input = JsonSerializer.Deserialize<UnderlyingInput>(failedUnderlying.Single().Json, Options);
+                var input = Parse<UnderlyingInput>(failedUnderlying.Single().Json);
                 var head = observation.Inputs.Single(x => x.Series == "failed-setup-underlying");
                 if (input is { Price: > 0, ReceivedAtUtc: { } received } && received <= head.ObservedAtUtc)
                     quotes[(indexSymbol, head.ObservedAtUtc)] = new(indexSymbol, head.ObservedAtUtc, input.Price.Value)
@@ -136,7 +161,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 {
                     var symbol = series == "future-confirmation" ? futureSymbol : indexSymbol;
                     if (symbol is null) throw new InvalidDataException("Observed futures identity is unavailable.");
-                    inputBars = values.Select(value => ToBar(JsonSerializer.Deserialize<NativeCandle>(value.Json, Options)!, symbol)).ToArray();
+                    inputBars = values.Select(value => ToBar(Parse<NativeCandle>(value.Json), symbol)).ToArray();
                     exactBarsCache[values] = inputBars;
                 }
                 exactBars[series] = inputBars;
@@ -147,7 +172,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 foreach (var values in snapshots.Values)
                 foreach (var value in values)
                 {
-                    var candle = JsonSerializer.Deserialize<NativeCandle>(value.Json, Options)!;
+                    var candle = Parse<NativeCandle>(value.Json);
                     if (candle.Source == provider && (candle.Symbol == indexSymbol || candle.Symbol == futureSymbol))
                         Add(candle, candle.Symbol!);
                 }
@@ -182,24 +207,30 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             evaluations.Add(new(observation.ObservedAtUtc, observation.CycleStartedAtUtc, indexSymbol,
                 positionDecision ? "positions" : observation.Engine, bars)
             {
-                CycleId = observation.CycleId, ProcessInstanceId = observation.ProcessInstanceId, ObservedQuotes = exactQuotes,
+                CycleId = observation.CycleId, Phase = observation.Phase,
+                CompletesAcquisitionCycle = ReferenceEquals(cycles[observation.CycleId].Observation, observation),
+                ProcessInstanceId = observation.ProcessInstanceId, ObservedQuotes = exactQuotes,
                 PolicyAtUtc = policyAt, ExecutionClocks = executionClocks,
                 RequireExecutionClocks = observation.PolicyAtUtc is not null,
                 EntryQuoteSymbols = cycle.Inputs.TryGetValue("entry-option-quote", out var entryQuote)
-                    ? [JsonSerializer.Deserialize<QuoteInput>(entryQuote.Single().Json, Options)!.TradingSymbol] : [],
+                    ? [Parse<QuoteInput>(entryQuote.Single().Json).TradingSymbol] : [],
                 UnavailableQuoteSymbols = cycle.Inputs.TryGetValue("underlying-observation", out var underlyingValues) &&
-                    JsonSerializer.Deserialize<UnderlyingInput>(underlyingValues.Single().Json, Options) is not { Fresh: true, Price: > 0, ReceivedAtUtc: not null }
+                    Parse<UnderlyingInput>(underlyingValues.Single().Json) is not { Fresh: true, Price: > 0, ReceivedAtUtc: not null }
                     ? [indexSymbol] : [],
-                EvaluateEntry = !positionDecision,
+                // Entry acquisition is synchronous in the real engines. An
+                // intermediate candle/OI receipt is not the completed input
+                // bundle; deciding there can consume a bar before later OI or
+                // quote inputs arrive and suppress the actual attempt.
+                EvaluateEntry = !positionDecision && ReferenceEquals(cycles[observation.CycleId].Observation, observation),
                 ManagedSymbols = positionDecision ? exactQuotes.Select(x => x.Symbol).ToArray() : null,
                 ExcludedManagedSymbols = positionDecision ? [] : managedInCycle.GetValueOrDefault(observation.CycleId) ?? [],
                 ExactInputBars = exactBars,
                 BankTrailInputs = cycle.Inputs.TryGetValue("bank-trail-inputs", out var trail)
-                    ? JsonSerializer.Deserialize<ReplayBankTrailInputs>(trail.Single().Json, Options) : null,
+                    ? Parse<ReplayBankTrailInputs>(trail.Single().Json) : null,
                 InvalidationClock = invalidationClock, ContinuationClock = continuationClock,
                 FailedSetupClock = failedSetupClock,
                 EntryRevalidation = cycle.Inputs.TryGetValue("entry-revalidation", out var revalidation)
-                    ? JsonSerializer.Deserialize<ReplayEntryRevalidation>(revalidation.Single().Json, Options) : null
+                    ? Parse<ReplayEntryRevalidation>(revalidation.Single().Json) : null
             });
 
             HistoricalReplayBar ToBar(NativeCandle candle, string symbol)
@@ -210,6 +241,8 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 { Symbol = symbol, Source = candle.Source, Volume = candle.Volume, OpenInterest = candle.OpenInterest };
             }
         }
+        progress?.Invoke("native-timeline-completed", evaluations.Count, timer.ElapsedMilliseconds);
+        progress?.Invoke("native-json-decodes", nativeDecodes, timer.ElapsedMilliseconds);
         return new(evaluations, quotes.Values.OrderBy(x => x.AvailableAtUtc).ThenBy(x => x.Symbol, StringComparer.Ordinal).ToArray(), integrity)
         { OptionChains = chains.Values.OrderBy(x => x.AvailableAtUtc).ToArray() };
 
@@ -218,7 +251,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             foreach (var series in QuoteSeries)
             {
                 if (!cycle.Inputs.TryGetValue(series, out var values)) continue;
-                var input = JsonSerializer.Deserialize<QuoteInput>(values.Single().Json, Options);
+                var input = Parse<QuoteInput>(values.Single().Json);
                 var reference = cycle.Observation.Inputs.Single(x => x.Series == series);
                 if (input?.Quote is not { LastPrice: > 0 } quote || string.IsNullOrWhiteSpace(input.TradingSymbol)) continue;
                 var projected = new HistoricalReplayQuote(input.TradingSymbol, reference.ObservedAtUtc, quote.LastPrice)
@@ -238,17 +271,20 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             // read for another contract or after another decision in the cycle.
             foreach (var reference in cycle.Observation.Inputs.Where(x => QuoteSeries.Contains(x.Series, StringComparer.Ordinal)))
             {
-                var input = JsonSerializer.Deserialize<QuoteInput>(cycle.Inputs[reference.Series].Single().Json, Options);
+                var input = Parse<QuoteInput>(cycle.Inputs[reference.Series].Single().Json);
                 if (input is not null && quotes.TryGetValue((input.TradingSymbol, reference.ObservedAtUtc), out var quote))
                 {
-                    DateTimeOffset? checkedAt = cycle.Observation.Phase == "PositionDecision" && indexSymbol != "NIFTY"
-                        ? cycle.Observation.EngineAtUtc : null;
+                    // Nifty acquires the option quote before awaiting risk,
+                    // revalidation and paper submission. Its gateway freshness
+                    // check belongs to that receipt, not the later fill clock.
+                    DateTimeOffset? checkedAt = indexSymbol == "NIFTY" ? reference.ObservedAtUtc :
+                        cycle.Observation.Phase == "PositionDecision" ? cycle.Observation.EngineAtUtc : null;
                     foreach (var clock in cycle.Inputs.Where(x => x.Key.StartsWith("execution-clock-", StringComparison.Ordinal)))
                     {
-                        var sampled = JsonSerializer.Deserialize<ReplayExecutionClock>(clock.Value.Single().Json, Options)!;
+                        var sampled = Parse<ReplayExecutionClock>(clock.Value.Single().Json);
                         if (sampled.Symbol == input.TradingSymbol || sampled.Symbol is null &&
                             (sampled.Kind == "Entry") == (reference.Series == "entry-option-quote"))
-                            checkedAt = sampled.AtUtc;
+                            if (indexSymbol != "NIFTY") checkedAt = sampled.AtUtc;
                     }
                     if (checkedAt is { } check)
                     {
@@ -273,10 +309,10 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             }
         }
 
-        static ReplayUnderlyingInputClock? ReadClock(ReplayResolvedDecision cycle, string series)
+        ReplayUnderlyingInputClock? ReadClock(ReplayResolvedDecision cycle, string series)
         {
             if (!cycle.Inputs.TryGetValue(series, out var values)) return null;
-            var input = JsonSerializer.Deserialize<ClockInput>(values.Single().Json, Options)!;
+            var input = Parse<ClockInput>(values.Single().Json);
             return new(input.ObservedAtUtc ?? input.ObservedAt ?? cycle.Observation.EngineAtUtc,
                 input.LatestUnderlyingAtUtc ?? input.LatestUnderlyingAt);
         }

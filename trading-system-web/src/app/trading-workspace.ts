@@ -16,6 +16,8 @@ export interface WorkspaceVolumeBar {
 }
 
 export interface WorkspaceTradeOverlay {
+  quoteMark?: import('./workspace-valuation').WorkspaceQuoteMark | null;
+  positionAtUtc?:string|null;
   signalId: string;
   strategy: string;
   direction: string;

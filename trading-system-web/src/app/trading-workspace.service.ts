@@ -1,14 +1,20 @@
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { HubConnection, HubConnectionBuilder, HubConnectionState } from '@microsoft/signalr';
-import { Observable, Subject, switchMap } from 'rxjs';
+import { Observable, Subject, switchMap, timeout } from 'rxjs';
 import { TradingWorkspaceSnapshot } from './trading-workspace';
+import { WorkspaceValuationSnapshot } from './workspace-valuation';
 
 @Injectable({ providedIn: 'root' })
 export class TradingWorkspaceService {
   private static readonly markets = ['nifty', 'sensex', 'bank-nifty'];
   private readonly http = inject(HttpClient);
   private readonly updates = new Subject<TradingWorkspaceSnapshot>();
+  private readonly valuations = new Subject<WorkspaceValuationSnapshot>();
+  valuations$():Observable<WorkspaceValuationSnapshot>{return this.valuations.asObservable();}
+  getValuation(market:string):Observable<WorkspaceValuationSnapshot>{
+    return this.http.get<WorkspaceValuationSnapshot>(`/api/trading-workspace/${market}/valuation`).pipe(timeout(3500));
+  }
   private connection: HubConnection | null = null;
   private connectionStart: Promise<void> | null = null;
   private groupsReady = false;
@@ -38,6 +44,7 @@ export class TradingWorkspaceService {
       this.connection.on('marketWorkspaceUpdated', (updatedMarket, snapshot) => {
         this.updates.next({ ...(snapshot as TradingWorkspaceSnapshot), marketCode: updatedMarket });
       });
+      this.connection.on('marketValuationUpdated', value => this.valuations.next(value as WorkspaceValuationSnapshot));
       this.connection.onreconnecting(() => { this.groupsReady = false; });
       this.connection.onclose(() => { this.groupsReady = false; });
       this.connection.onreconnected(() => this.connect(_market));

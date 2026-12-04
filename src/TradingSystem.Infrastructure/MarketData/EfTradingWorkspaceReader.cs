@@ -312,7 +312,10 @@ internal sealed class EfTradingWorkspaceReader(
                 OpenPnlEstimate: isActive && positionMark!.QuoteAvailable
                     // The thesis can be Sell (PE), but Nifty buys both option types.
                     ? WorkspaceOpenPnl.FromJournal(value.Id, Direction.Buy, positionMark.CurrentPrice, exitOrders)
-                    : null);
+                    : null,
+                PositionAtUtc: brokerEvents.Where(e => e.EventType == "OrderFilled" &&
+                    e.ClientReference.StartsWith(value.Id.ToString("N"), StringComparison.Ordinal))
+                    .Select(e => e.OccurredAtUtc).DefaultIfEmpty(value.MarketDataTimestampUtc).Max());
         }).ToArray();
         var positionHistoryStartUtc = PositionHistoryStartUtc(definition, sessionStartUtc);
         var marketPositionRows = await dbContext.MarketPaperPositions.AsNoTracking()
@@ -350,7 +353,8 @@ internal sealed class EfTradingWorkspaceReader(
                 RealisedCosts: isActive ? null : value.CostsPaid,
                 ExitBreakdown: isActive ? null : WorkspaceExitBreakdownBuilder.FromPosition(value),
                 OpenPnlEstimate: isActive && definition.InstrumentType == InstrumentType.Index
-                    ? WorkspaceOpenPnl.FromPosition(value, definition.Exchange) : null);
+                    ? WorkspaceOpenPnl.FromPosition(value, definition.Exchange) : null,
+                PositionAtUtc: value.UpdatedAtUtc);
         }).ToArray();
         var overlays = market == "nifty"
             ? legacyOverlays.Concat(marketOverlays.Where(value =>
@@ -424,7 +428,7 @@ internal sealed class EfTradingWorkspaceReader(
                 activePosition?.CurrentPrice,
                 todaysPositions.Where(value => value.Status == "Active").Select(value => new PaperPositionMark(
                     value.Id, value.CurrentPrice, value.CurrentPrice,
-                    value.CurrentPnlAt(value.CurrentPrice) - value.RealisedPnl, now, true)).ToArray());
+                    value.CurrentPnlAt(value.CurrentPrice) - value.RealisedPnl, value.UpdatedAtUtc, false)).ToArray());
 
             Instrument? ActiveExecutionInstrument(MarketPaperPosition? position) =>
                 position is not null && marketExecutionInstruments.TryGetValue(position.ExecutionInstrumentId,

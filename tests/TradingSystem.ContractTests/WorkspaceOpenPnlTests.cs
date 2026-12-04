@@ -8,6 +8,21 @@ public sealed class WorkspaceOpenPnlTests
 {
     [Theory]
     [InlineData("nifty", "NSE")]
+    [InlineData("sensex", "BSE")]
+    [InlineData("bank-nifty", "NSE")]
+    public void FreshDisplayQuoteDoesNotWaitForOrModifyThePersistedManagementMark(string market, string exchange)
+    {
+        var at=DateTimeOffset.UtcNow;
+        var p=new MarketPaperPosition(Guid.NewGuid(),market,Guid.NewGuid(),Guid.NewGuid(),"test",Direction.Buy,150,100,90,120,at);
+        p.TakePartial(120,60,100,at);p.Mark(95,90,at);
+        var before=(p.CurrentPrice,p.StopLoss,p.RealisedPnl,p.CostsPaid,p.RemainingQuantity,p.UpdatedAtUtc);
+        var value=WorkspaceOpenPnl.FromPosition(p,exchange,110)!;
+        Assert.Equal(2100m,value.Gross);
+        Assert.Equal(value.Gross-value.Costs,value.Net);
+        Assert.Equal(before,(p.CurrentPrice,p.StopLoss,p.RealisedPnl,p.CostsPaid,p.RemainingQuantity,p.UpdatedAtUtc));
+    }
+    [Theory]
+    [InlineData("nifty", "NSE")]
     [InlineData("bank-nifty", "NSE")]
     [InlineData("sensex", "BSE")]
     public void OpenPositionIncludesBookedPartialsAndCostsWithoutMutatingLedger(string market, string exchange)

@@ -127,7 +127,12 @@ internal static class BankSessionReplayStudy
             while(reader.ReadLine() is {} line)
             {
                 if(string.IsNullOrWhiteSpace(line))continue;
-                if(selectedSymbols is not null && !selectedSymbols.Any(s=>line.Contains(s,StringComparison.Ordinal)))continue;
+                // The parsed trading symbol below has an O(1) set lookup.
+                // Scanning hundreds of selected symbols against every raw row
+                // makes a full-universe, three-market comparison quadratic.
+                // This cheap market prefilter cannot exclude a row accepted by
+                // the existing prefix/underlying contract check below.
+                if(!line.Contains(prefix,StringComparison.Ordinal) && !line.Contains(underlying,StringComparison.Ordinal))continue;
                 using var doc=JsonDocument.Parse(line);
                 if(!doc.RootElement.TryGetProperty("Observation",out var o)||o.ValueKind!=JsonValueKind.Object)continue;
                 var symbol=o.GetProperty("Request").GetProperty("TradingSymbol").GetString()!;

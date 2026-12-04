@@ -93,6 +93,25 @@ public sealed class PaperEntryQualityPolicyTests
         Assert.True(decision.Permitted);
     }
 
+    [Fact]
+    public void MatureEmaCannotLaunderAnUnresetImpulseButFreshRetestAndEstablishedRegimeKeepTheirRoutes()
+    {
+        var bars = Enumerable.Range(0, 20).Select(i => new StrategyPriceBar(
+            DateTimeOffset.UnixEpoch.AddMinutes(i), 100m, 101m, 99m, 100m)).ToArray();
+        bars[^3] = bars[^3] with { High = 106m, Close = 106m };
+        bars[^2] = bars[^2] with { Open = 106m, High = 107m, Low = 106m, Close = 107m };
+        bars[^1] = bars[^1] with { Open = 107m, High = 107.5m, Low = 107m, Close = 107.5m };
+        var mature = Snapshot(MarketStructureQualityState.MatureTrend, false) with { MoveMaturityAtr = 5m };
+        PaperEntryQualityDecision Check(string strategy, bool strong = false, IReadOnlyList<StrategyPriceBar>? source = null) =>
+            PaperEntryQualityPolicy.Evaluate(mature, Direction.Buy, strategy, strong,
+                .8m, 3m, true, source ?? bars);
+        Assert.False(Check("exploration-ema-pullback-continuation").Permitted);
+        Assert.True(Check("intraday-range-breakout-retest").Permitted);
+        Assert.True(Check("exploration-ema-pullback-continuation", true).Permitted);
+        bars[^2] = bars[^2] with { Close = 105.9m, Low = 105.9m };
+        Assert.True(Check("exploration-ema-pullback-continuation").Permitted);
+    }
+
     private static MarketStructureQualitySnapshot Snapshot(
         MarketStructureQualityState state, bool permit) => new(
         state, Direction.Buy, 0.5m, 0.3m, 0.6m, 1.5m, 2m, 0.6m, permit,

@@ -36,8 +36,10 @@ public static class HistoricalActualTradeParity
             var a = group.Single(); var b = found.Single();
             void Different(bool changed,string field) { if(changed) differences.Add(group.Key + ": " + field + " differs."); }
             Different(a.Quantity != b.Quantity,"quantity");
-            Different(a.EntryAtUtc != b.EntryAtUtc,"entry timestamp");
-            Different(a.ExitAtUtc != b.ExitAtUtc,"exit timestamp");
+            // PostgreSQL timestamps store microseconds; the raw .NET capture
+            // clock can retain a final 100ns digit that was never persisted.
+            Different(a.EntryAtUtc.UtcTicks / 10 != b.EntryAtUtc.UtcTicks / 10,"entry timestamp");
+            Different(a.ExitAtUtc.UtcTicks / 10 != b.ExitAtUtc.UtcTicks / 10,"exit timestamp");
             Different(a.EntryPrice != b.EntryPrice,"entry price");
             Different(a.ExitPrice != b.ExitPrice,"exit price");
             Different(decimal.Round(a.GrossPnl,2) != decimal.Round(b.GrossPnl,2),"gross P&L");

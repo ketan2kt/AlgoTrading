@@ -12,6 +12,7 @@ import { AdminPanelComponent } from './admin-panel.component';
 import { GrowwTokenService, GrowwTokenStatus } from './groww-token.service';
 import { SystemStatusService } from './system-status.service';
 import { mergeChartEntries, mergeWorkspaceSnapshot, OperationalAutomationReport, TradingWorkspaceSnapshot, WorkspaceTradeOverlay } from './trading-workspace';
+import {applyWorkspaceValuation, quoteFresh, quoteLabel, WorkspaceValuationSnapshot} from './workspace-valuation';
 import { compactContractName } from './contract-name';
 import { indexChange } from './index-change';
 import { activeTradeCount, CompletedDeskPortfolio } from './desk-portfolio';
@@ -45,6 +46,22 @@ import {
   styleUrls: ['./app.scss', './trading-desk.scss', './chart-terminal.scss'],
 })
 export class App implements OnInit, OnDestroy {
+  private readonly valuations=new Map<string,WorkspaceValuationSnapshot>();
+  private readonly valuationRequests=new Set<string>();
+  private readonly valuationAttempts=new Map<string,number>();
+  protected readonly quoteFresh=quoteFresh;
+  protected readonly quoteLabel=quoteLabel;
+  protected tradeNet(t:WorkspaceTradeOverlay):number|null {
+    return t.exitTimeUtc ? t.realisedPnl : quoteFresh(t,this.marketClockNow) ? t.openPnlEstimate?.net ?? null : null;
+  }
+  protected openViewNet(view:TradingWorkspaceSnapshot):number|null {
+    const open=view.overlays.filter(t=>t.entryTimeUtc&&!t.exitTimeUtc);
+    return open.some(t=>this.tradeNet(t)==null) ? null : open.reduce((sum,t)=>sum+this.tradeNet(t)!,0);
+  }
+  protected displaySessionNet(view:TradingWorkspaceSnapshot):number|null {
+    const open=this.openViewNet(view);
+    return open==null || !view.completedTradePnl ? null : view.completedTradePnl.netPnl+open;
+  }
   protected readonly indexChange = indexChange;
   protected readonly deskMarketTabs: {code:TradingMarketCode; label:string}[] = [
     {code:'nifty',label:'Nifty'}, {code:'bank-nifty',label:'Bank Nifty'}, {code:'sensex',label:'Sensex'}
@@ -263,6 +280,7 @@ export class App implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.marketClockTimer = setInterval(() => {
       this.marketClockNow = Date.now();
+      if(this.user)this.loadValuations();
       this.refreshView();
     }, 1000);
     this.ensureTradeAlertsReady();
@@ -830,6 +848,8 @@ export class App implements OnInit, OnDestroy {
   }
 
   private startWorkspace(): void {
+    this.subscriptions.add(this.workspaceService.valuations$().subscribe(value=>this.acceptValuation(value)));
+    this.loadValuations();
     this.loadTokenStatus();
     this.loadKillSwitch();
     this.loadDailyLossOverride();
@@ -903,7 +923,7 @@ export class App implements OnInit, OnDestroy {
     const prior=this.marketViews.get(market);
     // A slower HTTP response must not roll back a later push (including position status).
     const older=!!prior && Date.parse(snapshot.observedAtUtc)<Date.parse(prior.observedAtUtc);
-    const view=older ? prior : mergeWorkspaceSnapshot(prior??null,snapshot);
+    const view=applyWorkspaceValuation(older ? prior : mergeWorkspaceSnapshot(prior??null,snapshot),this.valuations.get(market));
     this.marketViews.set(market,view);
     if (!older) this.completedPortfolio.update(market,snapshot);
     if(notify && !older){this.processMarketNarrator(market,view);this.detectTradeAlerts(market,view);}
@@ -914,6 +934,27 @@ export class App implements OnInit, OnDestroy {
     this.refreshView();
   }
 
+  private acceptValuation(value:WorkspaceValuationSnapshot):void {
+    if(!this.user || !['nifty','sensex','bank-nifty'].includes(value.market))return;
+    const prior=this.valuations.get(value.market);
+    if(prior && Date.parse(prior.readAtUtc)>Date.parse(value.readAtUtc))return;
+    this.valuations.set(value.market,value);
+    const market=value.market as TradingMarketCode, view=this.marketViews.get(market);
+    if(view){const next=applyWorkspaceValuation(view,value);this.marketViews.set(market,next);
+      if(this.selectedMarket===market)this.workspace=this.withHistory(next);}
+    this.refreshView();
+  }
+  private loadValuations():void {
+    if(!this.user)return;
+    for(const market of ['nifty','sensex','bank-nifty']){
+      const now=Date.now(), last=this.valuations.get(market);
+      if(this.valuationRequests.has(market) || now-(this.valuationAttempts.get(market)??0)<3000 ||
+        last && now-Date.parse(last.observedAtUtc)<3000)continue;
+      this.valuationAttempts.set(market,now);this.valuationRequests.add(market);
+      this.subscriptions.add(this.workspaceService.getValuation(market).pipe(finalize(()=>this.valuationRequests.delete(market)))
+        .subscribe({next:value=>this.acceptValuation(value),error:()=>{/* Original quote clocks expire on the existing UI timer. */}}));
+    }
+  }
   private loadWorkspace(requestedMarket:TradingMarketCode|null=this.selectedMarket): void {
     if(!requestedMarket || !this.user || this.pendingViews.has(requestedMarket))return;
     this.pendingViews.add(requestedMarket);
@@ -932,6 +973,8 @@ export class App implements OnInit, OnDestroy {
           if (error?.status === 401) {
             this.user = null;
             this.marketViews.clear();
+            this.valuations.clear();
+            this.valuationAttempts.clear();
             this.completedPortfolio.clear();
             this.workspace = null;
             this.cachedPreview = false;

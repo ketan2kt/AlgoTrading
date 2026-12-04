@@ -9,10 +9,10 @@ internal sealed partial class TradingEngineEvidenceRecorder
     private readonly Guid replayProcessInstanceId = Guid.NewGuid();
 
     public IDisposable BeginReplayCycle(string market, string engine, string kind,
-        DateTimeOffset startedAtUtc)
+        DateTimeOffset startedAtUtc, bool deferExecutionClocks = false)
     {
         var prior = replayCycle.Value;
-        replayCycle.Value = new ReplayCycle(market, engine, kind, startedAtUtc);
+        replayCycle.Value = new ReplayCycle(market, engine, kind, startedAtUtc) { DeferExecutionClocks = deferExecutionClocks };
         return new ReplayCycleScope(() => replayCycle.Value = prior);
     }
 
@@ -33,6 +33,8 @@ internal sealed partial class TradingEngineEvidenceRecorder
         public List<string> Failures { get; } = [];
         public DateTimeOffset? PolicyAtUtc { get; set; }
         public Dictionary<string, string> QuoteSymbols { get; } = new(StringComparer.Ordinal);
+        public bool DeferExecutionClocks { get; set; }
+        public List<(string Kind, DateTimeOffset At)> PendingExecutionClocks { get; } = [];
     }
 
     private void LinkReplayInput(string market, string engine, ReplayInputFrame frame)
@@ -70,9 +72,24 @@ internal sealed partial class TradingEngineEvidenceRecorder
     public async Task RecordCurrentReplayExecutionClockAsync(string kind, DateTimeOffset at, CancellationToken token)
     {
         if (replayCycle.Value is not { } cycle) return;
+        if (cycle.DeferExecutionClocks) { cycle.PendingExecutionClocks.Add((kind, at)); return; }
         var series = kind == "Entry" ? "entry-option-quote" : "management-option-quote";
         await RecordCurrentReplaySnapshotAsync("execution-clock-" + kind, "SystemClock",
             new ReplayExecutionClock(kind, at, cycle.QuoteSymbols.GetValueOrDefault(series)), token);
         await RecordReplayEventAsync(cycle.Market, cycle.Engine, "ExecutionClock", kind, at, new { }, token);
+    }
+
+    public async Task FlushDeferredExecutionClocksAsync(CancellationToken token)
+    {
+        if (replayCycle.Value is not { } cycle) return;
+        cycle.DeferExecutionClocks = false;
+        foreach (var sample in cycle.PendingExecutionClocks)
+            await RecordCurrentReplayExecutionClockAsync(sample.Kind, sample.At, token);
+        cycle.PendingExecutionClocks.Clear();
+    }
+
+    public void DeferCurrentExecutionClocks()
+    {
+        if (replayCycle.Value is { } cycle) cycle.DeferExecutionClocks = true;
     }
 }

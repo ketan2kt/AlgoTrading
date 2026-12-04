@@ -1,0 +1,379 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-04T13:45:33.2837026+00:00",
+  "market": "sensex",
+  "from": "2026-12-04",
+  "to": "2026-12-04",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 7,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 7,
+  "sessions": [
+    {
+      "Date": "2026-12-04",
+      "RegularEntries": 7
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 4,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex controlled early pullback",
+      "count": 1,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex directional pullback participation",
+      "count": 1,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex persistent directional thesis",
+      "count": 1,
+      "removed": false
+    }
+  ],
+  "limitation": "Historical path use is not proof of future signals, executable fills, or profitability.",
+  "entryPathGateScope": "Root gate metadata is Sensex's read-only historical strategy-path usage; the study also includes Nifty. Conditional trade differences remain in the dated replay evidence.",
+  "date": "2026-12-04",
+  "status": "Local; not deployed",
+  "scope": "Chronological modeled entry comparisons using the same explicit settings, native final candle history and original-timestamp primary/backup option books in both arms. This is NOT actual-ledger parity or a full-month/full-day verified P&L claim. Replacement and delayed entries included. Unresolved executions have null comparable P&L.",
+  "retained": {
+    "nifty": "Restored on explicit user instruction after full-day Dec4 replay. Mature non-strong-regime EMA candidates cannot become fresh by waiting one/two smaller same-direction candles after an oversized impulse without a completed pullback. Nifty net improvement13057.45 after costs; user explicitly accepts the missed4075.36 winner and replacement Nifty net2818.52. See full-day-replay-20261204.json; no deployment.",
+    "sensex": "Only controlled early-pullback entries directly after a rejection at a new five-bar local extreme require a completed reclaim. Other strategies, stops, sizing, partials, runner and risk controls unchanged.",
+    "engineering": "Previously tested independent committed-stop protection, display valuation, per-market entry scheduling and durable input-journal isolation retained."
+  },
+  "rejected": {
+    "broadMatureVeto": "Removed. Nov11 Nifty modeled net -4449.095 -> -16894.92125; cut a 12445.82625 winner.",
+    "sensexEarlierAndTighter": "Removed. Combined .40R BE/.45R lock/.75R partial/70% nonrunner retention worsened several historical sessions. Earlier arming alone still reduced Nov11 by289.305 and Nov20 by2044.3775. Original Sensex exit plan restored."
+  },
+  "comparisons": [
+    {
+      "market": "nifty",
+      "date": "2026-11-11",
+      "status": "ModeledWindowCompleted",
+      "before": -4449.095,
+      "after": -4449.095,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-11-12",
+      "status": "ModeledWindowCompleted",
+      "before": 7937.5775,
+      "after": 7937.5775,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-11-13",
+      "status": "ModeledWindowCompleted",
+      "before": 2311.06,
+      "after": 11990.438125,
+      "difference": 9679.378125000001,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-11-17",
+      "status": "IncompleteExecution",
+      "before": null,
+      "after": null,
+      "difference": null,
+      "missedWinners": null,
+      "reducedWinners": null,
+      "enlargedExistingLosers": null,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-11-18",
+      "status": "ModeledWindowCompleted",
+      "before": -35342.0525,
+      "after": -35342.0525,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-11-19",
+      "status": "ModeledWindowCompleted",
+      "before": 35398.135,
+      "after": 35398.135,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-11-20",
+      "status": "ModeledWindowCompleted",
+      "before": 8475.26525,
+      "after": 8475.26525,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-11-25",
+      "status": "ModeledWindowCompleted",
+      "before": 8231.35875,
+      "after": 8231.35875,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-11-26",
+      "status": "ModeledWindowCompleted",
+      "before": -28627.66375,
+      "after": -28627.66375,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-11-27",
+      "status": "ModeledWindowCompleted",
+      "before": -7430.73,
+      "after": -7430.73,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "nifty",
+      "date": "2026-12-03",
+      "status": "ModeledWindowCompleted",
+      "before": -18048.11,
+      "after": -18048.11,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-11",
+      "status": "ModeledWindowCompleted",
+      "before": 9646.2175,
+      "after": 9646.2175,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-12",
+      "status": "IncompleteExecution",
+      "before": null,
+      "after": null,
+      "difference": null,
+      "missedWinners": null,
+      "reducedWinners": null,
+      "enlargedExistingLosers": null,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-13",
+      "status": "IncompleteExecution",
+      "before": null,
+      "after": null,
+      "difference": null,
+      "missedWinners": null,
+      "reducedWinners": null,
+      "enlargedExistingLosers": null,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-17",
+      "status": "ModeledWindowCompleted",
+      "before": -8269.3495,
+      "after": -8269.3495,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-18",
+      "status": "ModeledWindowCompleted",
+      "before": 9560.5205,
+      "after": 9560.5205,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-19",
+      "status": "ModeledWindowCompleted",
+      "before": -10127.7125,
+      "after": -10127.7125,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-20",
+      "status": "ModeledWindowCompleted",
+      "before": 25096.576,
+      "after": 25096.576,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-25",
+      "status": "ModeledWindowCompleted",
+      "before": -823.835,
+      "after": -823.835,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-26",
+      "status": "ModeledWindowCompleted",
+      "before": 3387.095,
+      "after": 3387.095,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    },
+    {
+      "market": "sensex",
+      "date": "2026-11-27",
+      "status": "ModeledWindowCompleted",
+      "before": -33815.175,
+      "after": -33815.175,
+      "difference": 0,
+      "missedWinners": 0,
+      "reducedWinners": 0,
+      "enlargedExistingLosers": 0,
+      "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+      "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+    }
+  ],
+  "nov13NiftyDetail": {
+    "oldEntry": "11:54",
+    "oldNet": -1402.0975,
+    "newEntry": "11:55",
+    "newNet": 8277.280625,
+    "afterCostImprovement": 9679.378125,
+    "otherTwoTrades": "Unchanged: -3837.31125 and +7550.46875."
+  },
+  "currentSession": {
+    "actualNet": -8601.31,
+    "revisedWholeDayNet": null,
+    "reason": "Complete strict chronological simulations and several actual-entry modeled exits remain execution-incomplete. Afternoon Nifty comparison completed with identical +7989.815 modeled net, but is not the actual ledger. Do not subtract excluded actual losses or sum response scenarios into a verified new daily total.",
+    "bankResponseScenario": {
+      "actualNet": -1567.84,
+      "modeledSameEntryResponseNet": 3920.6,
+      "difference": 5488.44,
+      "scope": "Previously tested same-entry/partial/committed-stop response scenario only, not a chronological portfolio result."
+    }
+  },
+  "missingComparisons": "Do not call unsupported/zero-universe or execution-incomplete sessions unchanged. Nov9 and Nov23 separately use partial windows; results remain in ignored raw evidence. Corpus here is Nov9,11,12,13,17,18,19,20,23,25,26,27 plus Dec3 Nifty; not every session since Oct26.",
+  "additionalExecutionIncompleteComparisons": [
+  {
+    "market": "sensex",
+    "date": "2026-12-02",
+    "status": "IncompleteExecution",
+    "before": null,
+    "after": null,
+    "difference": null,
+    "missedWinners": null,
+    "reducedWinners": null,
+    "enlargedExistingLosers": null,
+    "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+    "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+  },
+  {
+    "market": "sensex",
+    "date": "2026-12-03",
+    "status": "IncompleteExecution",
+    "before": null,
+    "after": null,
+    "difference": null,
+    "missedWinners": null,
+    "reducedWinners": null,
+    "enlargedExistingLosers": null,
+    "baselineAssembly": "F1040BA6CFC8345F6CBB1F0E3BF42B829C85EB52B4CDA13CDEAF59C66631B00C",
+    "candidateAssembly": "2B4377D8A92C1DE481FB375A63AB1A0148200122E8A641E65757B3042783C5B7"
+  }
+],
+  "rawEvidence": ".local/dec4-strategy-comparison/"
+}

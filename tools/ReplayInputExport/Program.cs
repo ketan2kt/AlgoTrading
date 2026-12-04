@@ -25,22 +25,51 @@ try
     var start = new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(5.5)).ToUniversalTime();
     if (args[1] == "Observed")
     {
-        await using var query = new NpgsqlCommand("""
-            SELECT "DetailsJson" FROM trading.system_events
-            WHERE "OccurredAtUtc">=@start AND "OccurredAtUtc"<@end
-              AND "EventType" LIKE 'ReplayInput.%'
-            ORDER BY "OccurredAtUtc","Id" LIMIT 300001
-            """, db, tx);
-        query.Parameters.AddWithValue("start", start);
-        query.Parameters.AddWithValue("end", start.AddDays(1));
-        await using var rows = await query.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess);
         await using var journalFile = new FileStream(args[2], FileMode.CreateNew, FileAccess.Write, FileShare.None);
         await using var writer = new StreamWriter(journalFile);
         var count = 0;
-        while (await rows.ReadAsync())
+        long bytes = 0;
+        // Exact indexed stream keys + bounded keyset pages avoid sorting the
+        // entire expanded day under one statement timeout. Keep the same
+        // repeatable-read, read-only snapshot across all pages/markets.
+        foreach (var market in new[] { "nifty", "sensex", "bank-nifty" })
         {
-            if (++count > 300000) throw new InvalidDataException("Observed journal export bound reached; output is not complete.");
-            await writer.WriteLineAsync(rows.GetString(0));
+            var marketCount = 0;
+            foreach (var engine in new[] { "regular", "positions", "market-data" })
+            {
+                var cursorAt = start;
+                var cursorId = Guid.Empty;
+                while (true)
+                {
+                    await using var query = new NpgsqlCommand("""
+                        SELECT "Id", "OccurredAtUtc", "DetailsJson" FROM trading.system_events
+                        WHERE "EventType"=@type AND "OccurredAtUtc">=@start AND "OccurredAtUtc"<@end
+                          AND ("OccurredAtUtc", "Id") > (@cursorAt, @cursorId)
+                        ORDER BY "OccurredAtUtc", "Id" LIMIT 1000
+                        """, db, tx);
+                    query.Parameters.AddWithValue("type", $"ReplayInput.{market}.{engine}");
+                    query.Parameters.AddWithValue("start", start);
+                    query.Parameters.AddWithValue("end", start.AddDays(1));
+                    query.Parameters.AddWithValue("cursorAt", cursorAt);
+                    query.Parameters.AddWithValue("cursorId", cursorId);
+                    await using var rows = await query.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess);
+                    var pageCount = 0;
+                    while (await rows.ReadAsync())
+                    {
+                        cursorId = rows.GetGuid(0);
+                        cursorAt = rows.GetFieldValue<DateTimeOffset>(1);
+                        var line = rows.GetString(2);
+                        var lineBytes = System.Text.Encoding.UTF8.GetByteCount(line);
+                        if (++marketCount > 500000 || lineBytes > 8 * 1024 * 1024 ||
+                            (bytes += lineBytes + 1L) > 8L * 1024 * 1024 * 1024)
+                            throw new InvalidDataException("Observed journal export bound reached; output is not complete.");
+                        await writer.WriteLineAsync(line);
+                        pageCount++; count++;
+                    }
+                    if (pageCount < 1000) break;
+                }
+            }
+            Console.WriteLine($"Observed {market}: {marketCount} frames, keyset pages of at most 1000.");
         }
         Console.WriteLine($"Observed replay journal: {count} frames; bounded read-only export.");
         return;

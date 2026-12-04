@@ -87,6 +87,29 @@ public sealed class FirstEntryTimingPolicyTests
         Assert.False(FirstEntryTimingPolicy.Evaluate(bars, Direction.Buy).Permitted);
     }
 
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
+    public void OversizedImpulseCannotBecomeFreshJustByWaitingForSmallerSameDirectionCandles(Direction direction)
+    {
+        var bars = Enumerable.Range(0, 20).Select(i => new StrategyPriceBar(
+            DateTimeOffset.UnixEpoch.AddMinutes(i), 100m, 101m, 99m, 100m)).ToArray();
+        bars[^3] = bars[^3] with { Open = 100m, High = 106m, Low = 100m, Close = 106m };
+        bars[^2] = bars[^2] with { Open = 106m, High = 107m, Low = 105.8m, Close = 107m };
+        bars[^1] = bars[^1] with { Open = 107m, High = 107.5m, Low = 106.8m, Close = 107.5m };
+        if (direction == Direction.Sell) bars = bars.Select(b => b with
+            { Open = 200m-b.Open, High = 200m-b.Low, Low = 200m-b.High, Close = 200m-b.Close }).ToArray();
+        Assert.True(FirstEntryTimingPolicy.Evaluate(bars, direction).Permitted);
+        Assert.True(FirstEntryTimingPolicy.HasUnresetImpulse(bars, direction));
+        var sign = direction == Direction.Buy ? 1m : -1m;
+        var reset = bars.ToArray();
+        reset[^2] = reset[^2] with { Close = reset[^2].Open - sign * .2m };
+        Assert.False(FirstEntryTimingPolicy.HasUnresetImpulse(reset, direction));
+        reset = bars.ToArray();
+        reset[^1] = reset[^1] with { OpenTimeUtc = reset[^1].OpenTimeUtc.AddMinutes(1) };
+        Assert.False(FirstEntryTimingPolicy.HasUnresetImpulse(reset, direction));
+    }
+
     private static StrategyPriceBar[] FlatBarsWithLatest(decimal open, decimal high,
         decimal low, decimal close, Direction direction)
     {

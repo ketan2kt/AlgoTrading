@@ -30,7 +30,12 @@ try{
     $outputUri="$remoteRoot/api/vfs/data/$leaf/inputs.json";$uploaded+=$outputUri
     $result=Invoke-RestMethod "$remoteRoot/api/command" -Method Post -Headers $headers -ContentType 'application/json' -Body (@{command="dotnet $remote/ReplayInputExport.dll $Date $Source $remote/inputs.json";dir='/home/site/wwwroot'}|ConvertTo-Json -Compress) -TimeoutSec 100
     $result.Output
-    if($result.ExitCode -ne 0){throw 'Read-only export failed; no production settings or orders changed.'}
+    if($result.ExitCode -ne 0){
+        # Exporter stderr deliberately contains only exception types/SQLSTATE,
+        # never connection/configuration values. Retain that useful diagnosis.
+        $safe=[regex]::Match([string]$result.Error,'Replay input export failed: [A-Za-z]+ / [A-Za-z]*(?: / [0-9A-Z]+)?')
+        throw "Read-only export failed: $($safe.Value). No production settings or orders changed."
+    }
     Invoke-WebRequest $outputUri -Headers $headers -OutFile $target -TimeoutSec 45|Out-Null
 }finally{
     foreach($uri in $uploaded){

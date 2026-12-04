@@ -3,6 +3,8 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Data.Common;
+using System.Diagnostics;
+using Microsoft.Extensions.Logging;
 using Microsoft.EntityFrameworkCore;
 using TradingSystem.Application.Execution;
 using TradingSystem.Infrastructure.Persistence;
@@ -11,7 +13,8 @@ using TradingSystem.Infrastructure.Execution;
 
 namespace TradingSystem.Infrastructure.Diagnostics;
 
-internal sealed class EfReplayObservedInputStore(TradingDbContext db, TimeProvider clock, ReplayBlobStorage? cloud = null) : IReplayObservedInputStore
+internal sealed partial class EfReplayObservedInputStore(TradingDbContext db, TimeProvider clock, ReplayBlobStorage? cloud = null,
+    ILogger<EfReplayObservedInputStore>? logger = null) : IReplayObservedInputStore
 {
     private static string[] Markets(string market) => market.ToLowerInvariant() switch
     {
@@ -42,7 +45,7 @@ internal sealed class EfReplayObservedInputStore(TradingDbContext db, TimeProvid
         { frames = Array.Empty<ReplayInputFrame>(); }
         if (archiveAvailable)
         {
-            var integrity = ReplayObservedInputReader.Read(frames, _ => { }, token);
+            var integrity = ReplayObservedInputReader.Audit(frames, token);
             if (!integrity.CompleteInputJournal)
             {
                 // Read the independent private copy when DB rows are missing or
@@ -90,15 +93,20 @@ internal sealed class EfReplayObservedInputStore(TradingDbContext db, TimeProvid
         {
             DateTimeOffset? cursorAt = null;
             var cursorId = Guid.Empty;
+            var pageNumber = 0;
             while (true)
             {
                 // Keyset pages bound provider retry buffers too, unlike a single
                 // streaming query under EF's retrying execution strategy.
+                var timer = Stopwatch.StartNew();
                 var page = await db.SystemEvents.AsNoTracking().Where(x => x.OccurredAtUtc >= start && x.OccurredAtUtc < end &&
                         types.Contains(x.EventType) && (cursorAt == null || x.OccurredAtUtc > cursorAt ||
                         x.OccurredAtUtc == cursorAt && x.Id.CompareTo(cursorId) > 0))
                     .OrderBy(x => x.OccurredAtUtc).ThenBy(x => x.Id)
                     .Select(x => new { x.Id, x.OccurredAtUtc, x.DetailsJson }).Take(1000).ToArrayAsync(cancellation);
+                pageNumber++;
+                if (logger is not null && timer.ElapsedMilliseconds >= 1000)
+                    SlowPage(logger, selected[0], pageNumber, page.Length, timer.ElapsedMilliseconds);
                 foreach (var row in page)
                 {
                     cancellation.ThrowIfCancellationRequested();
@@ -118,10 +126,18 @@ internal sealed class EfReplayObservedInputStore(TradingDbContext db, TimeProvid
         var reports = new List<ReplayObservedMarketAudit>();
         foreach (var name in Markets(market))
         {
+            var timer = Stopwatch.StartNew();
             var frames = await ReadAsync(tradingDate, name, token);
-            var result = ReplayObservedInputReader.Read(frames, _ => { }, token);
+            var loadMs = timer.ElapsedMilliseconds;
+            var result = ReplayObservedInputReader.Audit(frames, token);
+            if (logger is not null) AuditTiming(logger, name, frames.Count, loadMs, timer.ElapsedMilliseconds - loadMs);
             reports.Add(new(name, frames.Count, result));
         }
         return new(tradingDate, clock.GetUtcNow(), reports);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Replay input {Market} database page {Page} loaded {Count} rows in {ElapsedMs} ms.")]
+    private static partial void SlowPage(ILogger logger, string market, int page, int count, long elapsedMs);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Replay audit {Market}: {Frames} frames, load/freeze {LoadMs} ms, integrity {AuditMs} ms.")]
+    private static partial void AuditTiming(ILogger logger, string market, int frames, long loadMs, long auditMs);
 }

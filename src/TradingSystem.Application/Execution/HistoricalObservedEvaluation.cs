@@ -12,6 +12,8 @@ public sealed record HistoricalObservedEvaluation(DateTimeOffset AvailableAtUtc,
     public IReadOnlyList<ReplayExecutionClock> ExecutionClocks { get; init; } = [];
     public IReadOnlyList<string>? EntryQuoteSymbols { get; init; }
     public Guid CycleId { get; init; }
+    public string Phase { get; init; } = "";
+    public bool CompletesAcquisitionCycle { get; init; }
     public Guid ProcessInstanceId { get; init; }
     public ReplayBankTrailInputs? BankTrailInputs { get; init; }
     public ReplayUnderlyingInputClock? InvalidationClock { get; init; }
@@ -25,6 +27,7 @@ public sealed record HistoricalObservedEvaluation(DateTimeOffset AvailableAtUtc,
     public IReadOnlyList<string> ExcludedManagedSymbols { get; init; } = [];
     public IReadOnlyDictionary<string, IReadOnlyList<HistoricalReplayBar>> ExactInputBars { get; init; } =
         new Dictionary<string, IReadOnlyList<HistoricalReplayBar>>(StringComparer.Ordinal);
+
 }
 
 public sealed record HistoricalObservedEvaluationClock(string Market, string Engine,

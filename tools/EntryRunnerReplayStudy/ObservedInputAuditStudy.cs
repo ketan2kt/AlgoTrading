@@ -29,9 +29,9 @@ internal static class ObservedInputAuditStudy
         foreach (var market in new[] { "nifty", "sensex", "bank-nifty" })
         {
             var selected = frames.Where(x => x.Market == market).ToArray();
-            var result = ReplayObservedInputReader.Read(selected, _ => { });
+            var result = ReplayObservedInputReader.Audit(selected);
             results.Add(new { market, frames = selected.Length, result });
-            Console.WriteLine($"{market}: {result.VerifiedObservations} linked observations; {result.UnsupportedObservations} unsupported; sealed={result.SealedInputTails}.");
+            Console.WriteLine($"{market}: {result.VerifiedObservations} linked observations; {result.UnsupportedObservations} unsupported; {result.ObservedClockGaps.Count} observed clock gaps; sealed={result.SealedInputTails}.");
         }
         var auditMs = watch.ElapsedMilliseconds - loadMs;
         using var target = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);

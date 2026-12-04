@@ -211,7 +211,7 @@ public sealed class HistoricalNiftySignalPolicy(
                 MarketRegime.StrongBullishTrend;
         var entryQuality = PaperEntryQualityPolicy.Evaluate(structure, signal.Direction,
                 signal.StrategyId, strongRegimeAligned, regime.Confidence,
-                relativeVolume, relaxedNiftyEntries: true);
+                relativeVolume, relaxedNiftyEntries: true, completedBars: sessionBars);
         var entryChain = EntryChainConsistencyPolicy.Evaluate(
             ProfessionalTradeFramework.Map(marketState), entryQuality);
         if (!entryChain.Permitted) return [];

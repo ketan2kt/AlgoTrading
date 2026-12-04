@@ -21,6 +21,16 @@ public sealed class HistoricalActualTradeParityTests
     }
 
     [Fact]
+    public void DatabaseMicrosecondPrecisionDoesNotHideRealTimingDrift()
+    {
+        var fill = Fill() with { EntryAtUtc = At.AddTicks(8), ExitAtUtc = At.AddMinutes(5).AddTicks(7) };
+        var persisted = Reference(fill) with { EntryAtUtc = At, ExitAtUtc = At.AddMinutes(5) };
+        Assert.True(HistoricalActualTradeParity.Evaluate([persisted], Replay(fill)).Passed);
+        Assert.False(HistoricalActualTradeParity.Evaluate([persisted], Replay(fill with
+            { ExitAtUtc = fill.ExitAtUtc.AddTicks(10) })).Passed);
+    }
+
+    [Fact]
     public void MatchingGrandTotalCannotHideCompensatingTradeErrors()
     {
         var actual=new[]{Fill("A",100,110),Fill("B",100,90)};

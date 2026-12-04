@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Diagnostics;
+using System.Collections.Concurrent;
 using TradingSystem.Application.Execution;
 using TradingSystem.Domain.Trading;
 
@@ -7,7 +9,7 @@ namespace TradingSystem.Infrastructure.Diagnostics;
 
 internal sealed partial class TradingEngineEvidenceRecorder
 {
-    private readonly Dictionary<string, ReplayInputTape> replayInputs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ReplayInputTape> replayInputs = new(StringComparer.Ordinal);
 
     public Task RecordReplayCandlesAsync(string market, string engine, string series,
         IReadOnlyList<Candle> candles, CancellationToken token)
@@ -64,13 +66,20 @@ internal sealed partial class TradingEngineEvidenceRecorder
             TimeOnly.FromDateTime(local.DateTime) < new TimeOnly(9, 0) ||
             TimeOnly.FromDateTime(local.DateTime) > new TimeOnly(15, 35)) return false;
         var key = string.Create(CultureInfo.InvariantCulture, $"{local:yyyy-MM-dd}/{market}/{engine}/{series}");
-        await gate.WaitAsync(token);
+        var timer = Stopwatch.StartNew();
+        long waitMs = 0, computeMs = 0, tailMs = 0, appendMs = 0;
+        await using var lane = await EnterCaptureLaneAsync(market, engine, token);
+        waitMs = timer.ElapsedMilliseconds;
         try
         {
+            // Availability is sampled after queue ownership, not before a
+            // competing producer can overtake us. Raw policy/execution/source
+            // clocks remain explicit payloads and are never retimed here.
+            at = clock.GetUtcNow();
             // Daily/restart checkpoints are explicit epochs, never inferred continuity.
             var prefix = local.ToString("yyyy-MM-dd/", CultureInfo.InvariantCulture);
             foreach (var stale in replayInputs.Keys.Where(x => !x.StartsWith(prefix, StringComparison.Ordinal)).ToArray())
-                replayInputs.Remove(stale);
+                replayInputs.TryRemove(stale, out _);
             if (!replayInputs.TryGetValue(key, out var tape)) tape = new ReplayInputTape();
             if (appendOnly)
             {
@@ -95,27 +104,56 @@ internal sealed partial class TradingEngineEvidenceRecorder
                 JsonSerializer.Serialize(frame));
             // Reuse the fsync/rename spool and idempotent database insert. No
             // database write or broker request is added to the decision loop.
+            computeMs = timer.ElapsedMilliseconds - waitMs;
+            var stageStart = timer.ElapsedMilliseconds;
             await new ReplayInputTailStore(Path.Combine(spool.Root, "input-tails")).SaveAsync(frame, token);
+            tailMs = timer.ElapsedMilliseconds - stageStart;
+            stageStart = timer.ElapsedMilliseconds;
             await spool.AppendAsync(record, token);
+            appendMs = timer.ElapsedMilliseconds - stageStart;
             tape.Apply(frame);
             replayInputs[key] = tape;
             if (linkToCycle) LinkReplayInput(market, engine, frame);
             return true;
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (OperationCanceledException)
         {
-            replayInputs.Remove(key);
+            // Cancellation during tail/frame I/O has an uncertain commit point.
+            // Do not reuse that epoch/sequence on a later deadline retry.
+            replayInputs.TryRemove(key, out _);
+            if (replayCycle.Value is { } cycle) cycle.Failures.Add(series + ": input persistence cancelled.");
+            throw;
+        }
+        catch (Exception exception)
+        {
+            replayInputs.TryRemove(key, out _);
             if (replayCycle.Value is { } cycle) cycle.Failures.Add(series + ": input persistence failed.");
             LogReplayInputFailure(logger, market, series, exception);
             // Recording failure must not alter orders/risk. Next observation
             // starts a new checkpoint; replay cannot silently bridge the break.
             return false;
         }
-        finally { gate.Release(); }
+        finally
+        {
+            var logKey = market + "/" + engine;
+            if (timer.ElapsedMilliseconds >= 500 &&
+                (!lastSlowReplayWrite.TryGetValue(logKey, out var logged) || at - logged >= TimeSpan.FromSeconds(20)))
+            {
+                lastSlowReplayWrite[logKey] = at;
+                LogReplayWriteLatency(logger, market, engine, series, timer.ElapsedMilliseconds, waitMs, computeMs, tailMs, appendMs);
+            }
+        }
     }
 
     [Microsoft.Extensions.Logging.LoggerMessage(Level = Microsoft.Extensions.Logging.LogLevel.Critical,
         Message = "Replay input capture failed for {Market}/{Series}; continuity is unverified and the next capture starts a new epoch.")]
     private static partial void LogReplayInputFailure(Microsoft.Extensions.Logging.ILogger logger,
         string market, string series, Exception exception);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> lastSlowReplayWrite = new();
+
+    [Microsoft.Extensions.Logging.LoggerMessage(Level = Microsoft.Extensions.Logging.LogLevel.Warning,
+        Message = "Slow replay evidence {Market}/{Engine}/{Series}: total {TotalMs} ms, queue {QueueMs} ms, compute {ComputeMs} ms, tail {TailMs} ms, append {AppendMs} ms.")]
+    private static partial void LogReplayWriteLatency(Microsoft.Extensions.Logging.ILogger logger,
+        string market, string engine, string series, long totalMs, long queueMs, long computeMs, long tailMs, long appendMs);
 }

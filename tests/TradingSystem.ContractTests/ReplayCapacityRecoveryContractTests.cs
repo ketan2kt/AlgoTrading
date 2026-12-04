@@ -121,6 +121,10 @@ public sealed class ReplayCapacityRecoveryContractTests(ITestOutputHelper output
         var path = await FileHistoricalObservedInputPath.FreezeAsync(root, frames, default);
         var actual = new List<string>();
         var after = ReplayObservedInputReader.Read(path, x => actual.Add(x.Inputs["quote"].Single().Json));
+        var audit = ReplayObservedInputReader.Audit(path);
+        Assert.Equal(after.VerifiedObservations, audit.VerifiedObservations);
+        Assert.Equal(after.UnsupportedObservations, audit.UnsupportedObservations);
+        Assert.Equal(after.Issues, audit.Issues);
         Assert.Equal(2400, after.VerifiedObservations);
         Assert.Equal(before.Issues, after.Issues);
         Assert.Equal(direct, actual);

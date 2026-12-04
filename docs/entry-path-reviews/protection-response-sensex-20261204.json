@@ -1,0 +1,37 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-03T21:35:28.3604293+05:30",
+  "market": "sensex",
+  "from": "2026-12-03",
+  "to": "2026-12-03",
+  "removeStrategies": [
+    "__no_removed_route__"
+  ],
+  "historicalRegularEntries": 7,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 7,
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 3,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex directional pullback participation",
+      "count": 2,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex controlled early pullback",
+      "count": 1,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex persistent directional thesis",
+      "count": 1,
+      "removed": false
+    }
+  ],
+  "limitation": "Reuses the explicitly dated Dec3 readonly receipt in replay-capacity-sensex-20261204.json, not a fresh query. Execution responsiveness only: independent fresh-quote committed-stop checks, optimistic concurrency and post-commit telemetry. No entry routes/thresholds, stop formulas, 70% arming rules, sizing, targets, broker selection or arming settings changed. Sensex retains existing LTP paper exits. Counts are route evidence, not a financial improvement claim or full historical replay.",
+  "schedulingFollowUp": "Entry scheduling only: Sensex and Bank Nifty now have independent awaited market lanes; Nifty and those lanes use coalescing cadence rather than adding a full delay after work. Strategy admission/duplicate checks, per-market selected lots, stop/profit-protection formulas and broker live-risk enforcement are unchanged. Blocked-market recovery and all-index replay-chain integrity are tested locally. The dated historical route receipt is not an after-cost replay of faster scheduling; no financial improvement is claimed."
+}

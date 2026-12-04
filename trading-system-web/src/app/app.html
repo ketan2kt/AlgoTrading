@@ -205,7 +205,7 @@
               <article><span>Last update</span><strong>{{ view.lastMarketTimestampUtc ? (view.lastMarketTimestampUtc | date:'HH:mm:ss':'Asia/Kolkata') + ' IST' : '—' }}</strong></article>
               <article><span>Automation</span><strong>{{ view.paperAutomation.status }}</strong></article>
               <article><span>Trades today</span><strong>{{ view.paperAutomation.tradesToday }}</strong></article>
-              <article><span>Realised / unrealised</span><strong>{{ view.paperAutomation.realisedPnl | number:'1.2-2' }} / {{ view.paperAutomation.unrealisedPnl | number:'1.2-2' }}</strong></article>
+              <article><span>Closed / open net</span><strong>{{ (view.completedTradePnl?.netPnl ?? view.paperAutomation.realisedPnl) | number:'1.2-2' }} / {{ openViewNet(view)==null ? 'Awaiting fresh quote' : (openViewNet(view) | number:'1.2-2') }}</strong></article>
             </section>
             @if (view.paperAutomation.portfolioRisk; as risk) {
               <section class="market-strip"><article><span>Capital exposure</span><strong>₹{{ risk.capitalExposure | number:'1.0-0' }}</strong></article><article><span>Risk at stops</span><strong>₹{{ risk.openRiskAtStops | number:'1.0-0' }}</strong></article><article><span>Daily loss</span><strong>₹{{ risk.dailyLossConsumed | number:'1.0-0' }} / ₹{{ risk.maximumDailyLoss | number:'1.0-0' }}</strong><button type="button" (click)="setDailyLossOverride(!dailyLossOverrideActive)">{{ dailyLossOverrideActive ? 'Restore limit' : 'Ignore today' }}</button></article></section>
@@ -330,7 +330,7 @@
                 <small>Peak observed: {{trade.maximumFavourablePnl != null ? '₹' + (trade.maximumFavourablePnl | number:'1.2-2') : 'Not recorded'}}</small>
                 <small>Strategy stop: {{trade.strategyPremiumStop != null ? '₹' + (trade.strategyPremiumStop | number:'1.2-2') : 'Not recorded'}}</small>
                 @if (trade.brokerAcknowledgedStop != null) { <small>Last broker-acknowledged stop: ₹{{trade.brokerAcknowledgedStop | number:'1.2-2'}}</small> }
-                <strong [class.good]="(trade.unrealisedPnl ?? 0) > 0" [class.bad]="(trade.unrealisedPnl ?? 0) < 0">Live P&amp;L: {{trade.unrealisedPnl != null ? '₹' + (trade.unrealisedPnl | number:'1.2-2') : 'Awaiting quote'}}</strong>
+                <strong [class.good]="(tradeNet(trade) ?? 0) > 0" [class.bad]="(tradeNet(trade) ?? 0) < 0">Net P&amp;L: {{tradeNet(trade) != null ? '₹' + (tradeNet(trade) | number:'1.2-2') : 'Awaiting fresh quote'}} · {{quoteLabel(trade)}}</strong>
               </div>
             }
           </section>
@@ -356,7 +356,7 @@
               }
             </div>
             <div class="desk-session-summary">
-              <span>Session P&amp;L <strong [class.good]="view.paperAutomation.realisedPnl + view.paperAutomation.unrealisedPnl > 0" [class.bad]="view.paperAutomation.realisedPnl + view.paperAutomation.unrealisedPnl < 0">₹{{ view.paperAutomation.realisedPnl + view.paperAutomation.unrealisedPnl | number:'1.0-0' }}</strong></span>
+              <span>Session P&amp;L <strong [class.good]="(displaySessionNet(view) ?? 0) > 0" [class.bad]="(displaySessionNet(view) ?? 0) < 0">{{displaySessionNet(view)==null ? 'Awaiting fresh quote' : '₹'+(displaySessionNet(view) | number:'1.0-0')}}</strong></span>
               <span>Updated <time>{{(view.chartDisplay ? view.chartDisplay.timestampUtc : view.lastMarketTimestampUtc) | date:'HH:mm:ss':'Asia/Kolkata'}} IST</time></span>
             </div>
             @if (selectedMarket === 'natural-gas') { <div class="desk-safety-tools"><ng-container [ngTemplateOutlet]="paperStop" /></div> }
@@ -384,9 +384,9 @@
                     <button type="button" class="terminal-position" (click)="openTerminalTrade(market.code,trade.signalId)" [title]="marketPositionHint(market.code) + ' · Open full trade details'">
                       <span><b>{{compactOptionName(trade)}}</b><small>{{trade.quantity}} units</small></span>
                       <span><small>E</small>{{trade.fillPrice | number:'1.2-2'}}</span>
-                      <span><small>LTP</small>{{trade.currentOptionPrice !== null ? (trade.currentOptionPrice | number:'1.2-2') : '—'}}</span>
+                      <span><small>LTP</small>{{quoteFresh(trade) && trade.currentOptionPrice !== null ? (trade.currentOptionPrice | number:'1.2-2') : '—'}}</span>
                       <span><small>SL</small>{{(trade.strategyPremiumStop ?? trade.executionStopLoss) | number:'1.2-2'}}</span>
-                      <span class="terminal-position-profit" [class.good]="(trade.unrealisedPnl ?? 0) > 0" [class.bad]="(trade.unrealisedPnl ?? 0) < 0"><small>{{marketSnapshotStale(market.code) ? 'Last P&L' : 'Open P&L'}}</small>{{trade.unrealisedPnl !== null ? '₹' + (trade.unrealisedPnl | number:'1.2-2') : '—'}}</span>
+                      <span class="terminal-position-profit" [class.good]="quoteFresh(trade) && (trade.openPnlEstimate?.net ?? 0) > 0" [class.bad]="quoteFresh(trade) && (trade.openPnlEstimate?.net ?? 0) < 0"><small>Net · {{quoteLabel(trade)}}</small>{{quoteFresh(trade) && trade.openPnlEstimate ? '₹' + (trade.openPnlEstimate.net | number:'1.2-2') : '—'}}</span>
                     </button>
                   }
                 </div>
@@ -421,7 +421,7 @@
                     <div><span>{{ selectedMarket === 'natural-gas' ? 'Objective' : 'Premium target' }}</span><strong class="good">{{ overlay.executionTarget | number: '1.2-2' }}</strong></div>
                   <div><span>Quantity</span><strong>{{ overlay.quantity }} units</strong></div>
                   <div><span>Expiry</span><strong>{{ overlay.executionExpiry | date: 'dd MMM' : 'Asia/Kolkata' }}</strong></div>
-                  <div><span>{{ overlay.realisedPnl !== null ? 'Net realised P&L' : 'Live P&L' }}</span><strong [class.good]="(overlay.realisedPnl ?? overlay.unrealisedPnl ?? 0) >= 0" [class.bad]="(overlay.realisedPnl ?? overlay.unrealisedPnl ?? 0) < 0">₹{{ (overlay.realisedPnl ?? overlay.unrealisedPnl ?? 0) | number: '1.2-2' }}</strong></div>
+                  <div><span>{{ overlay.exitTimeUtc ? 'Net realised P&L' : 'Open net P&L · '+quoteLabel(overlay) }}</span><strong [class.good]="(tradeNet(overlay) ?? 0) > 0" [class.bad]="(tradeNet(overlay) ?? 0) < 0">{{tradeNet(overlay)==null ? 'Awaiting fresh quote' : '₹'+(tradeNet(overlay) | number: '1.2-2')}}</strong></div>
                   @if (overlay.realisedPnl !== null && overlay.grossRealisedPnl != null && overlay.realisedCosts != null) {
                     <div><span>Gross P&L · costs</span><strong>₹{{ overlay.grossRealisedPnl | number: '1.2-2' }} · ₹{{ overlay.realisedCosts | number: '1.2-2' }}</strong></div>
                   }

@@ -12,7 +12,7 @@ public sealed class ObservedOriginalPolicyScopeTests
     [Fact]
     public void IntactOriginalInputJournalsAreNotRejectedByAnInterruptedRecorderBadge()
     {
-        var sessions = Markets.Select(Capture).ToArray();
+        var sessions = Markets.Select(x => Capture(x)).ToArray();
         var execution = SessionPolicyReceipt.ComparisonExecution with { EntrySlippagePercent = 0, ExitSlippagePercent = 0,
             ObservedPaperExecution = true, RequireDisplayedFillSize = false };
         var regular = HistoricalSharedPortfolioComparison.RunEligible(sessions, Markets, (_, _) => new Quiet(), (_, _) => new Quiet(), execution, execution);
@@ -27,11 +27,32 @@ public sealed class ObservedOriginalPolicyScopeTests
             (_, _) => new Quiet(), (_, _) => new Quiet(), execution));
     }
 
-    private static HistoricalReplaySessionData Capture(string symbol)
+    [Fact]
+    public void RecordedEnginePausesDoNotBlockOriginalAuditOrCertifyChangedStrategies()
+    {
+        var sessions = Markets.Select(x => Capture(x, 60)).ToArray();
+        Assert.All(sessions, x =>
+        {
+            var integrity = ReplayObservedInputReader.Audit(x.ObservedInputFrames);
+            Assert.True(integrity.SealedRecordedInputsIntact);
+            Assert.False(integrity.CompleteInputJournal);
+        });
+        var execution = SessionPolicyReceipt.ComparisonExecution with { ObservedPaperExecution = true,
+            EntrySlippagePercent = 0, ExitSlippagePercent = 0, RequireDisplayedFillSize = false };
+        var scoped = HistoricalSharedPortfolioComparison.RunObservedOriginalPolicy(sessions, (_, _) => new Quiet(), (_, _) => new Quiet(), execution);
+        Assert.Single(scoped.Days);
+        Assert.NotEmpty(scoped.Days[0].ObservedInputIssues);
+        Assert.Throws<InvalidDataException>(() => HistoricalSharedPortfolioComparison.RunObservedOriginalPolicy(sessions,
+            (_, _) => new Quiet(), (_, _) => new Quiet("changed"), execution));
+        Assert.Empty(HistoricalSharedPortfolioComparison.RunEligible(sessions, Markets, (_, _) => new Quiet(), (_, _) => new Quiet(), execution, execution).Days);
+    }
+
+    private static HistoricalReplaySessionData Capture(string symbol) => Capture(symbol, 5);
+    private static HistoricalReplaySessionData Capture(string symbol, int cadence)
     {
         var market = symbol switch { "NIFTY" => "nifty", "SENSEX" => "sensex", _ => "bank-nifty" };
         var tape = new ReplayInputTape(); var frames = new List<ReplayInputFrame>();
-        for (var seconds = 0; seconds <= 6 * 60 * 60; seconds += 5)
+        for (var seconds = 0; seconds <= 6 * 60 * 60; seconds += cadence)
         {
             var at = Open.AddSeconds(seconds);
             var observation = new ReplayDecisionObservation(Guid.NewGuid(), market, "regular", "scope-test", at, at, at,

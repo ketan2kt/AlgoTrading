@@ -18,7 +18,8 @@ namespace TradingSystem.Infrastructure.MarketData;
 // requested-contract quotes do not imply a complete counterfactual universe.
 internal sealed class HistoricalQuoteArchive(TimeProvider clock, ILogger<HistoricalQuoteArchive> logger,
     string? directory = null, int capacity = 12500, int maximumReadObservations = 1_000_000,
-    long maximumArchiveBytes = 5L * 1024 * 1024 * 1024, IReplayArchiveCache? cloud = null) : BackgroundService, IHistoricalQuoteArchive
+    long maximumArchiveBytes = 5L * 1024 * 1024 * 1024, IReplayArchiveCache? cloud = null,
+    ProtectionQuoteCache? protectionQuotes = null) : BackgroundService, IHistoricalQuoteArchive
 {
     private readonly string root = directory ?? Path.Combine(
         Environment.GetEnvironmentVariable("HOME") ?? AppContext.BaseDirectory,
@@ -62,6 +63,7 @@ internal sealed class HistoricalQuoteArchive(TimeProvider clock, ILogger<Histori
 
     public void TryRecord(HistoricalQuoteObservation observation)
     {
+        protectionQuotes?.Observe(observation);
         if (observation.Request.Exchange is not ("NSE" or "BSE") ||
             !SupportedSymbol(observation.Request.TradingSymbol)) return;
         var date = LocalDate(observation.ReceivedAtUtc);
@@ -83,6 +85,7 @@ internal sealed class HistoricalQuoteArchive(TimeProvider clock, ILogger<Histori
 
     public bool TryRecordBackup(HistoricalQuoteObservation observation)
     {
+        protectionQuotes?.Observe(observation);
         if (!HistoricalQuoteProjection.IsValidBackup(observation) ||
             observation.Request.Exchange is not ("NSE" or "BSE") || !SupportedSymbol(observation.Request.TradingSymbol) ||
             queue.Reader.Count >= Math.Max(1, capacity / 4) ||

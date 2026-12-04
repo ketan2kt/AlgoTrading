@@ -1,6 +1,7 @@
 import {Component, Input} from '@angular/core';
 import {DecimalPipe} from '@angular/common';
 import {WorkspaceTradeOverlay} from './trading-workspace';
+import {quoteFresh} from './workspace-valuation';
 
 @Component({
   selector:'app-trade-exit-price', standalone:true, imports:[DecimalPipe],
@@ -14,7 +15,7 @@ import {WorkspaceTradeOverlay} from './trading-workspace';
             <p>{{trade.exitBreakdown?.complete ? 'Quantity-weighted average before costs. P&L uses unrounded fills.' : 'Full breakdown unavailable. Showing final exit, not average.'}}</p>
           </div>
         </details>
-      } @else { <strong>{{trade.currentOptionPrice != null ? (trade.currentOptionPrice | number:'1.2-2') : '—'}}</strong> }
+      } @else { <strong>{{quoteFresh(trade) && trade.currentOptionPrice != null ? (trade.currentOptionPrice | number:'1.2-2') : '—'}}</strong> }
     } @else {
     @if (trade.exitTimeUtc && trade.exitPrice != null) {
       @if (trade.exitBreakdown?.complete && trade.exitBreakdown?.averagePrice != null) {
@@ -37,7 +38,7 @@ import {WorkspaceTradeOverlay} from './trading-workspace';
       </details>
     } @else {
       <span>Current premium</span>
-      <strong>{{trade.currentOptionPrice != null ? (trade.currentOptionPrice | number:'1.2-2') : 'Awaiting quote'}}</strong>
+      <strong>{{quoteFresh(trade) && trade.currentOptionPrice != null ? (trade.currentOptionPrice | number:'1.2-2') : 'Awaiting fresh quote'}}</strong>
     }
     }
   `,
@@ -45,6 +46,7 @@ import {WorkspaceTradeOverlay} from './trading-workspace';
   host:{'[class.compact]':'compact'},
 })
 export class TradeExitPriceComponent {
+  readonly quoteFresh=quoteFresh;
   @Input({required:true}) trade!: WorkspaceTradeOverlay;
   @Input() compact=false;
 }

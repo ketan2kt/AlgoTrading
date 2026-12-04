@@ -1,0 +1,128 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-04T13:45:28.0004348+00:00",
+  "market": "nifty",
+  "from": "2026-12-04",
+  "to": "2026-12-04",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 2,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 2,
+  "sessions": [
+    {
+      "Date": "2026-12-04",
+      "RegularEntries": 2
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 2,
+      "removed": false
+    }
+  ],
+  "limitation": "Historical path use is not proof of future signals, executable fills, or profitability.",
+  "entryPathGateScope": "Root gate metadata is Nifty's read-only historical strategy-path usage; the financial sections compare all three. Conditional entry/winner differences are reported separately, not certified by these path counts.",
+  "date": "2026-12-04",
+  "status": "Completed locally; not deployed",
+  "currentSelection": "combinedTrial",
+  "userDecision": "Explicitly retain the tested Nifty change alongside Sensex despite the documented missed winner, because its after-cost net improvement is13057.45. No deployment authorized in this request.",
+  "scope": "Independent all-three full-day observed-paper replay, 09:15-15:30 IST, with original pre-open settings and approved original policy. Accepted outcomes never seed the simulation. Alternate recorded quotes remain hidden until independently evaluated actionable entry policies diverge. Replacement trades and changed portfolio state then run chronologically through close. New one-second engineering protection/valuation workers are not priced into this entry-policy comparison.",
+  "baseline": {
+    "approvedPolicyBuild": "5b94a5a085854d238cd2dc696bff6781",
+    "journalSha256": "38CD9F022168EBE2546EF80D7A643BDB7DB22AF6DE45389A6E97769B0A41CBB1",
+    "inputFrames": 62778,
+    "actualPositions": 11,
+    "replayPositions": 11,
+    "perTradeFinancialParity": true,
+    "parityDifferences": [],
+    "gross": -4023.50,
+    "costs": 4577.81,
+    "net": -8601.31,
+    "missingEntryQuotes": 0,
+    "missingExitQuotes": 0,
+    "unsupportedPartials": 0,
+    "note": "Nifty comparisons use independent paper-fill receipt clocks; later database result-write times remain separately recorded. Raw 100ns clocks are compared at PostgreSQL microsecond precision. All eleven prices, quantities, gross, costs and net match, not only the grand total."
+  },
+  "combinedTrial": {
+    "policyBuild": "c22f723681c442a491053d4e6a35bb3e",
+    "net": 12169.61,
+    "costs": 4474.89,
+    "gross": 16644.50,
+    "afterCostDifference": 20770.92,
+    "modeledMaximumDrawdownBefore": 34635.84,
+    "modeledMaximumDrawdownAfter": 24526.86,
+    "markets": [
+      {"market": "NIFTY", "before": -10238.93, "after": 2818.52, "difference": 13057.45},
+      {"market": "SENSEX", "before": -6784.24, "after": 929.23, "difference": 7713.47},
+      {"market": "BANKNIFTY", "before": 8421.86, "after": 8421.86, "difference": 0}
+    ],
+    "originalLossesAvoided": [
+      {"market": "NIFTY", "timeIST": "13:43:00", "contract": "25700CE", "net": -14314.29},
+      {"market": "SENSEX", "timeIST": "14:08:47", "contract": "83800CE", "net": -8003.27}
+    ],
+    "replacementTrades": [
+      {"market": "SENSEX", "entryIST": "14:38:38", "exitIST": "15:11:36", "contract": "83800CE", "entry": 805.55, "exit": 806.20, "quantity": 200, "gross": 130.00, "costs": 419.80, "net": -289.80},
+      {"market": "NIFTY", "entryIST": "14:43:11", "exitIST": "14:56:59", "contract": "25700CE", "entry": 180.70, "exit": 181.00, "quantity": 650, "gross": 195.00, "costs": 326.04, "net": -131.04},
+      {"market": "NIFTY", "entryIST": "14:53:06", "exitIST": "14:56:12", "contract": "25650CE", "entry": 211.00, "exit": 219.20, "quantity": 390, "gross": 3198.00, "costs": 248.44, "net": 2949.56}
+    ],
+    "winnerMissed": {"market": "NIFTY", "entryIST": "14:56:11", "contract": "25700CE", "originalNet": 4075.36, "replacementNiftyNetCombined": 2818.52, "profitReduced": 1256.84},
+    "unchangedOriginalTrades": 8,
+    "originalWinnersRetainedExactly": 4,
+    "originalWinnersMissed": 1,
+    "replacementQuoteChecks": 6,
+    "replacementQuoteFailures": 0,
+    "missingEntryQuotes": 0,
+    "missingExitQuotes": 0,
+    "unsupportedPartials": 0,
+    "decision": "Retained after explicit user acceptance of this specific net-benefit/missed-winner trade-off. Restored the exact tested Nifty guard, production/replay wiring and candidate tests alongside Sensex. No deployment."
+  },
+  "retainedSensexOnly": {
+    "scope": "Current Sensex reclaim guard with approved original Nifty/Bank policies; full shared-portfolio chronology, not a sum of excluded losses.",
+    "beforeNet": -8601.31,
+    "afterNet": -887.84,
+    "afterCostDifference": 7713.47,
+    "afterGross": 3696.50,
+    "afterCosts": 4584.34,
+    "modeledMaximumDrawdownBefore": 34635.84,
+    "modeledMaximumDrawdownAfter": 30375.85,
+    "markets": [
+      {"market": "NIFTY", "before": -10238.93, "after": -10238.93, "difference": 0},
+      {"market": "SENSEX", "before": -6784.24, "after": 929.23, "difference": 7713.47},
+      {"market": "BANKNIFTY", "before": 8421.86, "after": 8421.86, "difference": 0}
+    ],
+    "replacedLoss": {"contract": "SENSEX26D1083800CE", "originalEntryIST": "14:08:47", "originalNet": -8003.27, "replacementEntryIST": "14:38:38", "replacementExitIST": "15:11:36", "replacementNet": -289.80},
+    "unchangedOriginalTrades": 10,
+    "originalWinnersRetainedExactly": 5,
+    "originalWinnersMissed": 0,
+    "originalWinnersReduced": 0,
+    "existingLosersEnlarged": 0,
+    "positions": 11,
+    "missingEntryQuotes": 0,
+    "missingExitQuotes": 0,
+    "unsupportedPartials": 0,
+    "replacementQuoteChecks": 2,
+    "replacementQuoteFailures": 0,
+    "decision": "Historical isolation alternative, no longer the selected retained configuration. User selected the combined Nifty+Sensex change. This run's figures remain unchanged. No deployment."
+  },
+  "quoteEvidence": {
+    "sameContentKeysInBothArms": true,
+    "NIFTY": {"count": 1011495, "key": "5485D8052774AD857C556B8DE6521F0CC320D897229CF0197B855828CA5AE69A"},
+    "SENSEX": {"count": 760895, "key": "B82EB81033E2AC76E95AB27144732651E237D15B19F20D795374E1502C209209"},
+    "BANKNIFTY": {"count": 621124, "key": "23A6A5221EFC60C4F1B4CA89EF323C2BB5057EF7E50C4EC691287DFCA486EAF2"}
+  },
+  "runtimeSeconds": {"originalControl": 205.9865771, "combinedTrial": 177.5714287, "sensexOnly": 164.751775},
+  "replayCorrections": [
+    "Read-only exporter uses exact indexed market/engine keys and bounded keyset pages instead of a whole-day statement that hit PostgreSQL timeout.",
+    "Separate intact sealed captured inputs from engine cadence pauses; preserve strict changed-strategy universe checks and financial parity gates.",
+    "Use final acquired cycle bundle, exact queried entry bars and quote-check timestamps, not later native revisions or order-submission latency as quote age.",
+    "End unfilled synchronous paper attempts with their cycle, including legacy final phases.",
+    "Match existing paper partial-exit fee conventions and PostgreSQL timestamp precision.",
+    "Keep alternate quotes hidden until an independently evaluated actionable policy divergence; no accepted ledger entries or outcomes seed fills.",
+    "Cache immutable decoded inputs and exact entry-bar projections; avoid empty-position archived JSON bridge work and repeated linear universe scans."
+  ],
+  "rawEvidence": ".local/dec4-full-day-verification/",
+  "checks": {"preRemovalReplayUnitTests": 122, "focusedContractTests": 14, "priorSensexOnlySourceUnitTests": 152, "restoredCombinedFocusedUnitTests": 50, "restoredCombinedFailures": 0}
+}

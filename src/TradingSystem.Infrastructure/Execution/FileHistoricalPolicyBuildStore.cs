@@ -204,10 +204,14 @@ internal sealed class FileHistoricalPolicyBuildStore(TimeProvider clock, string?
         public bool ProductionPolicyParityVerified => (bool)type.GetProperty("ProductionPolicyParityVerified")!.GetValue(instance)!;
         public string? ObservedInputClockVersion => type.GetProperty("ObservedInputClockVersion")?.GetValue(instance) as string;
         public IReadOnlyList<HistoricalReplayCandidate> Evaluate(HistoricalReplayPortfolioFrame frame) => Value<HistoricalReplayCandidate[]>("entries", frame);
-        public IReadOnlyList<HistoricalReplayStopUpdate> EvaluateStopUpdates(HistoricalReplayPortfolioFrame frame) => Value<HistoricalReplayStopUpdate[]>("stops", frame);
-        public IReadOnlyList<HistoricalReplayPartialExit> EvaluatePartialExits(HistoricalReplayPortfolioFrame frame) => Value<HistoricalReplayPartialExit[]>("partials", frame);
-        public IReadOnlyList<HistoricalReplayAddOn> EvaluateAddOns(HistoricalReplayPortfolioFrame frame) => Value<HistoricalReplayAddOn[]>("addons", frame);
-        public IReadOnlyList<HistoricalReplayExitRequest> EvaluateExits(HistoricalReplayPortfolioFrame frame) => Value<HistoricalReplayExitRequest[]>("exits", frame);
+        public IReadOnlyList<HistoricalReplayStopUpdate> EvaluateStopUpdates(HistoricalReplayPortfolioFrame frame) =>
+            frame.OpenPositions.Count == 0 && frame.OpenPosition is null ? [] : Value<HistoricalReplayStopUpdate[]>("stops", frame);
+        public IReadOnlyList<HistoricalReplayPartialExit> EvaluatePartialExits(HistoricalReplayPortfolioFrame frame) =>
+            frame.OpenPositions.Count == 0 && frame.OpenPosition is null ? [] : Value<HistoricalReplayPartialExit[]>("partials", frame);
+        public IReadOnlyList<HistoricalReplayAddOn> EvaluateAddOns(HistoricalReplayPortfolioFrame frame) =>
+            frame.OpenPositions.Count == 0 && frame.OpenPosition is null ? [] : Value<HistoricalReplayAddOn[]>("addons", frame);
+        public IReadOnlyList<HistoricalReplayExitRequest> EvaluateExits(HistoricalReplayPortfolioFrame frame) =>
+            frame.OpenPositions.Count == 0 && frame.OpenPosition is null ? [] : Value<HistoricalReplayExitRequest[]>("exits", frame);
         public bool ShouldExtendTarget(HistoricalReplayPortfolioFrame frame, HistoricalReplayOpenPosition position) => Value<bool>("extend", frame, position);
         public HistoricalReplayCandidate? AssessDeferredEntry(HistoricalReplayPortfolioFrame frame,
             HistoricalReplayCandidate pending, HistoricalReplayQuote optionQuote) =>

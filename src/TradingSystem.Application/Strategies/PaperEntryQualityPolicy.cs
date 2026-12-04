@@ -13,7 +13,8 @@ public static class PaperEntryQualityPolicy
         bool strongRegimeAligned = false,
         decimal regimeConfidence = 0m,
         decimal relativeVolume = 0m,
-        bool relaxedNiftyEntries = false)
+        bool relaxedNiftyEntries = false,
+        IReadOnlyList<StrategyPriceBar>? completedBars = null)
     {
         ArgumentNullException.ThrowIfNull(structure);
         var reasons = new List<string>();
@@ -23,6 +24,10 @@ public static class PaperEntryQualityPolicy
             var standard = Evaluate(structure, candidateDirection, strategyId,
                 strongRegimeAligned, regimeConfidence, relativeVolume);
             if (standard.Permitted) return standard;
+            if (structure.State == MarketStructureQualityState.MatureTrend &&
+                !strongRegimeAligned && strategyId.Contains("ema-pullback-continuation", StringComparison.Ordinal) &&
+                completedBars is not null && Execution.FirstEntryTimingPolicy.HasUnresetImpulse(completedBars, candidateDirection))
+                reasons.Add("The mature EMA continuation is still following an oversized impulse without a completed pullback; wait for a fresh resumption.");
             if (structure.State == MarketStructureQualityState.Unavailable)
                 reasons.Add("Structure-quality inputs are unavailable.");
             if (structure.TrendEfficiency < .25m || structure.ChopScore > .65m ||

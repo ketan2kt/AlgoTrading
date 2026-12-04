@@ -29,10 +29,11 @@ describe('compact trade ledger',()=>{
   it('uses the open net estimate including partials, then the final net in the same cell',()=>{
     const f=TestBed.createComponent(CompactTradeLedgerComponent);
     const t={...trade(),exitTimeUtc:null,exitPrice:null,lifecycleStatus:'Active',realisedPnl:1000,unrealisedPnl:500,
-      openPnlEstimate:{gross:1600,costs:200,net:1400}};
+      openPnlEstimate:{gross:1600,costs:200,net:1400},quoteMark:{status:'Fresh',provider:'Groww',sourceAtUtc:new Date().toISOString(),receivedAtUtc:new Date().toISOString(),evaluatedAtUtc:new Date().toISOString()}};
     f.componentRef.setInput('trades',[t]);f.detectChanges();
     const el=f.nativeElement as HTMLElement;
-    expect(el.querySelector('.net')?.textContent).toBe('+1,400.00');
+    expect(el.querySelector('.net strong')?.textContent).toBe('+1,400.00');
+    expect(el.querySelector('.net')?.textContent).toContain('G 0s');
     expect(el.querySelectorAll('th')).toHaveLength(16);
     let exited:WorkspaceTradeOverlay|undefined;f.componentInstance.exitTrade.subscribe(t=>exited=t);
     (el.querySelector('td:last-child button') as HTMLButtonElement).click();expect(exited).toBe(t);
@@ -45,7 +46,7 @@ describe('compact trade ledger',()=>{
     f.componentRef.setInput('trades',[{...trade(),exitTimeUtc:null,exitPrice:null,lifecycleStatus:'Active · quote unavailable',unrealisedPnl:1234},
       {...trade(),signalId:'t2',entryTimeUtc:'2026-11-22T08:00:00Z',lifecycleStatus:'NewExitReason',realisedPnl:-101.25}]);f.detectChanges();
     const el=f.nativeElement as HTMLElement;
-    expect(el.querySelector('.net')?.textContent).toBe('—');expect(el.querySelectorAll('.session-heading')).toHaveLength(2);
+    expect(el.querySelector('.net strong')?.textContent).toBe('—');expect(el.querySelector('.net')?.textContent).toContain('No quote');expect(el.querySelectorAll('.session-heading')).toHaveLength(2);
     expect(el.textContent).toContain('New Exit Reason');expect(el.textContent).toContain('−101.25');
   });
 });

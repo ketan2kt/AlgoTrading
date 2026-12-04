@@ -188,6 +188,10 @@ public static class DependencyInjection
         services.AddSingleton<IGrowwReadOnlyGateway, GrowwReadOnlyGateway>();
         services.AddSingleton<PaperDataSource>();
         services.AddSingleton<UpstoxPaperQuoteCache>();
+        services.AddSingleton<ProtectionQuoteCache>();
+        services.AddScoped<IWorkspaceValuationReader, WorkspaceValuationReader>();
+        services.AddHostedService<WorkspaceValuationWorker>();
+        services.AddSingleton<PositionLifecycleGate>();
         services.AddSingleton<UpstoxPaperDataClient>();
         services.AddSingleton<TradingSystem.Application.Research.Swing.ISwingScanDataSource>(p => p.GetRequiredService<UpstoxPaperDataClient>());
         services.AddSingleton<TradingSystem.Application.Research.Swing.SwingScannerBoardService>();
@@ -466,8 +470,11 @@ public static class DependencyInjection
         services.AddSingleton<PaperAutomationState>();
         services.AddSingleton<IPaperAutomationReader>(provider =>
             provider.GetRequiredService<PaperAutomationState>());
-        services.AddHostedService<AutomatedPaperTradingService>();
-        services.AddHostedService(provider => ActivatorUtilities.CreateInstance<MultiMarketPaperTradingService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
+        services.AddSingleton<AutomatedPaperTradingService>();
+        services.AddHostedService(provider => provider.GetRequiredService<AutomatedPaperTradingService>());
+        services.AddSingleton(provider => ActivatorUtilities.CreateInstance<MultiMarketPaperTradingService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
+        services.AddHostedService(provider => provider.GetRequiredService<MultiMarketPaperTradingService>());
+        services.AddHostedService<PositionProtectionWorker>();
         services.AddHostedService<SelfImprovementResearchService>();
         services.AddHostedService<DailyResearchPipelineV2Service>();
 

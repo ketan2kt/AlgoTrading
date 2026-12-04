@@ -123,7 +123,7 @@ public interface IHistoricalReplayPortfolioPolicy
 
 public static class HistoricalPortfolioReplay
 {
-    public const string EngineVersion = "portfolio-replay-v16-independent-clocks";
+    public const string EngineVersion = "portfolio-replay-v17-paper-acquisition-parity";
     private static readonly TimeSpan MaximumQuoteAge = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan MaximumBookAge = TimeSpan.FromSeconds(30);
 
@@ -144,6 +144,7 @@ public static class HistoricalPortfolioReplay
         HistoricalReplayRecordedEntry? recordedEntry = null,
         IReadOnlyList<HistoricalObservedEvaluation>? observedEvaluations = null,
         bool observedPaperExecution = false,
+        Func<string, bool>? counterfactualMarket = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sourceBars);
@@ -151,6 +152,8 @@ public static class HistoricalPortfolioReplay
         ArgumentNullException.ThrowIfNull(policy);
         parameters.Validate();
         observedPaperExecution |= parameters.ObservedPaperExecution;
+        if (counterfactualMarket is not null && !observedPaperExecution)
+            throw new ArgumentException("Anchored replacement quotes require observed paper execution.", nameof(counterfactualMarket));
         var observed = observedEvaluations?.OrderBy(x => x.AvailableAtUtc).ThenBy(x => x.Market, StringComparer.Ordinal)
             .ThenBy(x => x.Engine, StringComparer.Ordinal).ToArray();
         if (observed is not null && policy.ObservedInputClockVersion != HistoricalObservedEvaluation.ClockVersion)
@@ -263,6 +266,8 @@ public static class HistoricalPortfolioReplay
             .Distinct().OrderBy(value => value).ToArray();
         var completedBars = new List<HistoricalReplayBar>();
         var latest = new Dictionary<string, HistoricalReplayQuote>(StringComparer.Ordinal);
+        var alternateLatest = new Dictionary<string, HistoricalReplayQuote>(StringComparer.Ordinal);
+        var activatedCounterfactualMarkets = new HashSet<string>(StringComparer.Ordinal);
         var closed = new List<HistoricalReplayFill>();
         HistoricalReplayFill[] frameFills = [];
         IReadOnlyList<HistoricalReplayFill> frameClosedPositions = [];
@@ -732,15 +737,47 @@ public static class HistoricalPortfolioReplay
                     EntryRevalidation = tick.EntryRevalidation });
             }
             if (observed is not null) observedContext = new(observedClocks);
+            void RefreshCounterfactualContext()
+            {
+                if (counterfactualMarket is null) return;
+                foreach (var market in new[] { "NIFTY", "SENSEX", "BANKNIFTY" })
+                {
+                    if (!counterfactualMarket(market) || !activatedCounterfactualMarkets.Add(market)) continue;
+                    foreach (var item in alternateLatest.Where(x => OwnsMarket(market, x.Key) && x.Value.IsFreshAsOf(time, MaximumQuoteAge)))
+                        latest[item.Key] = item.Value;
+                }
+                for (var i = firstObservedIndex; i < observedIndex; i++)
+                {
+                    var tick = observed![i];
+                    if (!tick.CompletesAcquisitionCycle || !counterfactualMarket(tick.Market)) continue;
+                    var clock = observedClocks[i - firstObservedIndex];
+                    observedClocks[i - firstObservedIndex] = clock with
+                    { RequireExecutionClocks = false, EntryQuoteSymbols = null, ManagedSymbols = null, ExcludedManagedSymbols = [] };
+                }
+                observedContext = new(observedClocks);
+                // Original acquired inputs keep priority over alternate archive
+                // observations at this same phase. No future quote is imported.
+                for (var i = firstObservedIndex; i < observedIndex; i++)
+                {
+                    foreach (var unavailable in observed![i].UnavailableQuoteSymbols) latest.Remove(unavailable);
+                    foreach (var quote in observed[i].ObservedQuotes) latest[quote.Symbol] = quote;
+                }
+            }
             if (observedPaperExecution)
             {
                 while (hasQuote && quoteCursor.Current.AvailableAtUtc <= time)
                 {
                     var received = quoteCursor.Current;
-                    if (received.IsFreshAsOf(time, MaximumQuoteAge)) latest[received.Symbol] = received;
+                    if (received.IsFreshAsOf(time, MaximumQuoteAge))
+                    {
+                        if (counterfactualMarket is not null) alternateLatest[received.Symbol] = received;
+                        if (counterfactualMarket is null || counterfactualMarket(PaperMarket(received.Symbol)))
+                            latest[received.Symbol] = received;
+                    }
                     quoteIndex++;
                     hasQuote = quoteCursor.MoveNext();
                 }
+                RefreshCounterfactualContext();
                 for (var i = firstObservedIndex; i < observedIndex; i++)
                 {
                     foreach (var unavailable in observed![i].UnavailableQuoteSymbols) latest.Remove(unavailable);
@@ -802,6 +839,7 @@ public static class HistoricalPortfolioReplay
                 }
                 var decisions = (recordedEntry is null ? Policy("policy-entry", policy.Evaluate, snapshot) : []).Where(value =>
                     !controlState.BlocksNiftyEntries || !value.Symbol.StartsWith("NIFTY", StringComparison.Ordinal)).ToArray();
+                RefreshCounterfactualContext();
                 if (decisions.Any(value => value.DecidedAtUtc != time))
                     throw new InvalidOperationException(
                         "A replay policy emitted an off-frame decision.");
@@ -1174,7 +1212,13 @@ public static class HistoricalPortfolioReplay
                     var admitted = pending;
                     if (pending.DeferredNiftyAdmission is not null || pending.RequiresDeferredQuoteAdmission)
                     {
-                        admitted = policy.AssessDeferredEntry(Snapshot(time), pending, quote with
+                        // Source freshness and original final-entry revalidation
+                        // remain enforced by the shared policy. Admission is a
+                        // new decision when the requested quote returns, not a
+                        // five-second expiry on earlier signal computation.
+                        var admissionAttempt = pending with { DecidedAtUtc = time,
+                            StrategyDecisionAtUtc = pending.StrategyDecisionAtUtc ?? pending.DecidedAtUtc };
+                        admitted = policy.AssessDeferredEntry(Snapshot(time), admissionAttempt, quote with
                         { AvailableAtUtc = time, SourceReceivedAtUtc = quote.SourceReceivedAtUtc ?? quote.AvailableAtUtc });
                         pendingEntries.Remove(pending.Symbol);
                         if (admitted is null) { RecordEntry(pending, time, "Admission rejected"); continue; }
@@ -1184,6 +1228,18 @@ public static class HistoricalPortfolioReplay
                         RecordEntry(admitted, time, "Admitted");
                     }
                     FillEntry(admitted, quote, time);
+                }
+                foreach (var tick in observed!.Skip(firstObservedIndex).Take(observedIndex - firstObservedIndex)
+                             .Where(x => (x.Phase == "CycleCompleted" || x.CompletesAcquisitionCycle) && x.Engine == "regular"))
+                {
+                    // Paper entry attempts do not remain queued across engine
+                    // cycles. No usable quote in a completed synchronous attempt
+                    // means no entry, not a stale order shadowing the next setup.
+                    foreach (var pending in pendingEntries.Values.Where(x => PaperMarket(x.Symbol) == tick.Market).ToArray())
+                    {
+                        pendingEntries.Remove(pending.Symbol);
+                        RecordEntry(pending, time, "Attempt completed without admission quote");
+                    }
                 }
             }
             // Same-timestamp leg quotes have unknown internal ordering. Mark
@@ -1261,13 +1317,17 @@ public static class HistoricalPortfolioReplay
         var exitPrice = Math.Max(0.01m, (paperLtp ? exit.LastPrice : SellReferencePrice(exit)) *
             (1m - parameters.ExitSlippagePercent));
         var gross = (exitPrice - open.EntryPrice) * quantity;
-        var costs = EstimatedCosts(open, exitPrice, quantity, open.ExchangeCode);
+        decimal CostsAt(decimal price) => paperExecution && PaperMarket(open.Candidate.Symbol) != "NIFTY"
+            ? PaperTradingCostModel.CalculateOptionCharges([
+                new(PaperOptionTransactionSide.Buy, open.EntryPrice, quantity),
+                new(PaperOptionTransactionSide.Sell, price, quantity)], open.ExchangeCode).Total
+            : EstimatedCosts(open, price, quantity, open.ExchangeCode);
+        var costs = CostsAt(exitPrice);
         decimal ModeledNetAt(decimal observedPrice)
         {
             var modeledExit = Math.Max(0.01m, observedPrice *
                 (1m - parameters.ExitSlippagePercent));
-            var modeledCosts = EstimatedCosts(open, modeledExit,
-                quantity, open.ExchangeCode);
+            var modeledCosts = CostsAt(modeledExit);
             return (modeledExit - open.EntryPrice) * quantity -
                 modeledCosts;
         }

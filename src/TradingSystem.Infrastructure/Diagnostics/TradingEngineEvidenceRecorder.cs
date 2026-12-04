@@ -30,9 +30,8 @@ internal sealed partial class TradingEngineEvidenceRecorder(
     {
         try
         {
-            await gate.WaitAsync(stoppingToken);
-            try { await spool.RecoverPendingAsync(stoppingToken); }
-            finally { gate.Release(); }
+            await using var recovery = await EnterCaptureWriteAsync(stoppingToken);
+            await spool.RecoverPendingAsync(stoppingToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         { LogPersistenceFailure(logger, exception); }
@@ -69,7 +68,7 @@ internal sealed partial class TradingEngineEvidenceRecorder(
              TimeOnly.FromDateTime(local.DateTime) > new TimeOnly(15, 30))) return;
         var key = market + ":" + engine;
         var signature = phase + ":" + status + ":" + reason;
-        await gate.WaitAsync(token);
+        await using var lane = await EnterCaptureLaneAsync(market, engine, token);
         try
         {
             // Identical polls are represented by one minute heartbeats. Every
@@ -102,7 +101,6 @@ internal sealed partial class TradingEngineEvidenceRecorder(
         {
             LogPersistenceFailure(logger, exception);
         }
-        finally { gate.Release(); }
     }
 
     private async Task PersistBatchAsync(IReadOnlyList<AnalysisEvidenceRecord> records, CancellationToken token)
@@ -156,6 +154,9 @@ internal sealed partial class TradingEngineEvidenceRecorder(
     public override void Dispose()
     {
         base.Dispose();
+        foreach (var lane in captureLanes.Values) lane.Dispose();
+        captureAdmission.Dispose();
+        captureReaderGate.Dispose();
         gate.Dispose();
     }
 

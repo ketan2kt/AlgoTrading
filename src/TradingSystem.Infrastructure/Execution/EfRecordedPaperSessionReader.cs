@@ -31,7 +31,7 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
         {
             var audit = await observedInputs.AuditAsync(tradingDate, "all", token);
             if (audit.Markets.Count == 3 && audit.Markets.Select(x => x.Market).Distinct(StringComparer.Ordinal).Count() == 3 &&
-                audit.Markets.All(x => x.Market is "nifty" or "sensex" or "bank-nifty" && x.InputIntegrity.CompleteInputJournal))
+                audit.Markets.All(x => x.Market is "nifty" or "sensex" or "bank-nifty" && x.InputIntegrity.SealedRecordedInputsIntact))
                 return new(receipt) { ObservedOriginalPolicyInputs = true };
         }
         if (manifest is not null && HistoricalFeedCaptureEvidence.CoversWindow(manifest, tradingDate, start, end))

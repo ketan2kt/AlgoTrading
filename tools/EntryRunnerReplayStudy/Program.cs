@@ -5,6 +5,18 @@ using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
 
+if (args.Length == 6 && args[0] == "--audit-observed-fills")
+{
+    ObservedSessionReplayStudy.AuditReplacementFills(args[1], args[2], args[3], args[4], args[5]);
+    return;
+}
+
+if (args.Length is 8 or 9 && args[0] == "--observed-session")
+{
+    await ObservedSessionReplayStudy.RunAsync(args[1], args[2], args[3], args[4], args[5], args[6], args[7], args.Length == 9 ? args[8] : null);
+    return;
+}
+
 if (args.Length == 3 && args[0] == "--observed-input-audit")
 {
     ObservedInputAuditStudy.Run(args[1], args[2]);

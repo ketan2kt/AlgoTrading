@@ -13,9 +13,8 @@ public sealed class ReplayObservedInputPersistenceTests
     [DockerFact]
     public async Task KeysetPagesDoNotLoseEqualTimestampRowsAcrossAllThreeMarkets()
     {
-        await using var container = new PostgreSqlBuilder("postgres:18.4-alpine").Build();
-        await container.StartAsync(CancellationToken.None);
-        var options = new DbContextOptionsBuilder<TradingDbContext>().UseNpgsql(container.GetConnectionString()).Options;
+        await using var fixture = await Fixture.CreateAsync();
+        var options = new DbContextOptionsBuilder<TradingDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         await using var db = new TradingDbContext(options, TimeProvider.System);
         await db.Database.EnsureCreatedAsync();
         var at = new DateTimeOffset(2026, 12, 3, 4, 0, 0, TimeSpan.Zero);
@@ -49,9 +48,8 @@ public sealed class ReplayObservedInputPersistenceTests
     [DockerFact]
     public async Task JournalReadsAreDatedMarketSpecificAndDoNotMutateStoredEvidence()
     {
-        await using var container = new PostgreSqlBuilder("postgres:18.4-alpine").Build();
-        await container.StartAsync(CancellationToken.None);
-        var options = new DbContextOptionsBuilder<TradingDbContext>().UseNpgsql(container.GetConnectionString()).Options;
+        await using var fixture = await Fixture.CreateAsync();
+        var options = new DbContextOptionsBuilder<TradingDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         await using var db = new TradingDbContext(options, TimeProvider.System);
         await db.Database.EnsureCreatedAsync();
         var at = new DateTimeOffset(2026, 12, 3, 4, 0, 0, TimeSpan.Zero);
@@ -71,5 +69,39 @@ public sealed class ReplayObservedInputPersistenceTests
         Assert.All(audit.Markets, x => Assert.False(x.InputIntegrity.CompleteInputJournal));
         Assert.Empty(await store.ReadAsync(new(2026, 12, 4), "nifty", CancellationToken.None));
         Assert.Equal(2, await db.SystemEvents.CountAsync());
+    }
+
+    // The same real PostgreSQL assertions run in Docker CI or an explicitly
+    // supplied loopback test cluster; never accept a production connection.
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private PostgreSqlContainer? container;
+        public string ConnectionString { get; private set; } = null!;
+        public static async Task<Fixture> CreateAsync()
+        {
+            var fixture = new Fixture();
+            var local = Environment.GetEnvironmentVariable("PAPER_BACKUP_TEST_CONNECTION");
+            if (local is not null && new Npgsql.NpgsqlConnectionStringBuilder(local).Host != "127.0.0.1")
+                throw new InvalidOperationException("Loopback test DB only.");
+            if (local is null)
+            {
+                fixture.container = new PostgreSqlBuilder("postgres:18.4-alpine").Build();
+                await fixture.container.StartAsync(CancellationToken.None);
+                local = fixture.container.GetConnectionString();
+            }
+            fixture.ConnectionString = new Npgsql.NpgsqlConnectionStringBuilder(local)
+                { Database = "replay_persistence_" + Guid.NewGuid().ToString("N") }.ConnectionString;
+            return fixture;
+        }
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                var options = new DbContextOptionsBuilder<TradingDbContext>().UseNpgsql(ConnectionString).Options;
+                await using var db = new TradingDbContext(options, TimeProvider.System);
+                await db.Database.EnsureDeletedAsync();
+            }
+            finally { if (container is not null) await container.DisposeAsync(); }
+        }
     }
 }

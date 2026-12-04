@@ -31,6 +31,27 @@ public sealed class SensexEntrySelectionPolicyTests
         Assert.Null(selected.EarlyCandidate);
     }
 
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
+    public void ControlledResumptionMustReclaimFreshExtremeRejectionButNotEveryPriorCandle(Direction side)
+    {
+        var bars = Bars.ToArray();
+        bars[^2] = bars[^2] with { Open = 103m, High = 104m, Low = 101m, Close = 101m };
+        bars[^1] = bars[^1] with { Open = 101m, High = 103.5m, Low = 101m, Close = 103.5m };
+        if (side == Direction.Sell) bars = bars.Select(b => b with
+            { Open = 200m-b.Open, High = 200m-b.Low, Low = 200m-b.High, Close = 200m-b.Close }).ToArray();
+        SensexEntrySelection Select() => SensexEntrySelectionPolicy.Evaluate(
+            new(side, .75m, "Sensex controlled early pullback", []), bars,
+            EntryWindow, null, Neutral, 100m, 100m, 100m, false);
+        Assert.Null(Select().Candidate.Direction);
+        var sign = side == Direction.Buy ? 1m : -1m;
+        bars[^1] = bars[^1] with { Close = 100m + sign * 4.1m,
+            High = side == Direction.Buy ? 104.1m : bars[^1].High,
+            Low = side == Direction.Sell ? 95.9m : bars[^1].Low };
+        Assert.Equal(side, Select().Candidate.Direction);
+    }
+
     [Fact]
     public void CompletedLifecycleCanSupplyEarlyCandidateWhenMomentumHasNone()
     {

@@ -9,6 +9,9 @@ public sealed class HistoricalMultiMarketPortfolioPolicy :
     IHistoricalReplayPortfolioPolicy
 {
     private readonly (string Market, IHistoricalReplayPortfolioPolicy Policy)[] markets;
+    private readonly Dictionary<string, (IReadOnlyList<HistoricalReplayBar> Prior,
+        IReadOnlyList<HistoricalReplayBar> Session, IReadOnlyList<HistoricalReplayBar> Futures,
+        HistoricalReplayBar[] Bars)> queriedEntryBars = new(StringComparer.Ordinal);
 
     public HistoricalMultiMarketPortfolioPolicy(
         IReadOnlyDictionary<string, IHistoricalReplayPortfolioPolicy> policies)
@@ -48,7 +51,22 @@ public sealed class HistoricalMultiMarketPortfolioPolicy :
     public IReadOnlyList<HistoricalReplayCandidate> Evaluate(
         HistoricalReplayPortfolioFrame frame) => markets.Where(value => frame.Market.ObservedEvaluation?.AllowsEntry(value.Market) != false).SelectMany(value =>
         {
-            var decisions = value.Policy.Evaluate(Project(frame, value.Market));
+            var projected = Project(frame, value.Market);
+            var inputs = frame.Market.ObservedEvaluation;
+            if (inputs?.BarsFor(value.Market, "spot-session") is { } queried)
+            {
+                // The native journal can advance while an entry query/order
+                // is waiting. Reuse the exact queried entry arrays, not newer
+                // native revisions observed after that query completed.
+                var prior = inputs.BarsFor(value.Market, "spot-prior-sessions") ?? Array.Empty<HistoricalReplayBar>();
+                var futures = inputs.BarsFor(value.Market, "future-confirmation") ?? Array.Empty<HistoricalReplayBar>();
+                if (!queriedEntryBars.TryGetValue(value.Market, out var cached) ||
+                    !ReferenceEquals(cached.Prior, prior) || !ReferenceEquals(cached.Session, queried) ||
+                    !ReferenceEquals(cached.Futures, futures))
+                    queriedEntryBars[value.Market] = cached = (prior, queried, futures, prior.Concat(queried).Concat(futures).ToArray());
+                projected = projected with { Market = projected.Market with { CompletedBars = cached.Bars } };
+            }
+            var decisions = value.Policy.Evaluate(projected);
             if (decisions.Any(item => !Owns(value.Market, item.Symbol)))
                 throw new InvalidOperationException(
                     "A market replay policy emitted another market's contract.");

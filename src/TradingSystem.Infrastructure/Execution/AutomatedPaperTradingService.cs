@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -30,8 +31,10 @@ internal sealed partial class AutomatedPaperTradingService(
     TimeProvider timeProvider,
     TradingEngineEvidenceRecorder evidenceRecorder,
     ILogger<AutomatedPaperTradingService> logger,
-    PaperDataSource? paperDataSource = null) : BackgroundService
+    PaperDataSource? paperDataSource = null, PositionLifecycleGate? lifecycle = null,
+    ProtectionQuoteCache? protectionQuotes = null) : BackgroundService
 {
+    private readonly PositionLifecycleGate lifecycleGate = lifecycle ?? new();
     private string DataSource => paperDataSource?.Source ?? "Groww";
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private DateTimeOffset? lastEvaluatedCandleUtc;
@@ -51,8 +54,11 @@ internal sealed partial class AutomatedPaperTradingService(
         if (broker.Mode != TradingMode.Paper)
             throw new InvalidOperationException("Automated paper trading can run only in Paper mode.");
 
+        using var cadence = new PeriodicTimer(TimeSpan.FromSeconds(options.Value.EvaluationIntervalSeconds), timeProvider);
+        DateTimeOffset? lastSlowLog = null;
         while (!stoppingToken.IsCancellationRequested)
         {
+            var timer = Stopwatch.StartNew();
             using var replayCycle = evidenceRecorder.BeginReplayCycle("nifty", "regular", "evaluation",
                 timeProvider.GetUtcNow());
             try
@@ -74,9 +80,16 @@ internal sealed partial class AutomatedPaperTradingService(
                 LogCycleFailed(logger, exception);
             }
 
+            var evaluationMs = timer.ElapsedMilliseconds;
             await RecordCycleEvidenceAsync(stoppingToken);
-
-            await Task.Delay(TimeSpan.FromSeconds(options.Value.EvaluationIntervalSeconds), stoppingToken);
+            var now = timeProvider.GetUtcNow();
+            if (timer.Elapsed >= TimeSpan.FromSeconds(5) &&
+                (lastSlowLog is null || now - lastSlowLog >= TimeSpan.FromSeconds(20)))
+            {
+                lastSlowLog = now;
+                LogEvaluationLatency(logger, cyclePhase, evaluationMs, timer.ElapsedMilliseconds - evaluationMs);
+            }
+            if (!await cadence.WaitForNextTickAsync(stoppingToken)) return;
         }
     }
 
@@ -240,8 +253,9 @@ internal sealed partial class AutomatedPaperTradingService(
                 try
                 {
                     var groww = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
-                    optionQuote = await groww.GetQuoteAsync(new GrowwQuoteRequest(
-                        optionInstrument.Exchange, "FNO", optionInstrument.TradingSymbol), cancellationToken);
+                    var quoteRequest = new GrowwQuoteRequest(optionInstrument.Exchange, "FNO", optionInstrument.TradingSymbol);
+                    optionQuote = protectionQuotes?.TryGet(quoteRequest, timeProvider.GetUtcNow(), out var cachedQuote, open.Entry.UpdatedAtUtc) == true
+                        ? cachedQuote : await groww.GetQuoteAsync(quoteRequest, cancellationToken);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -653,7 +667,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 MarketRegime.StrongBearishTrend or MarketRegime.StrongBullishTrend;
         var entryQuality = PaperEntryQualityPolicy.Evaluate(shadowStructure, signal.Direction,
             signal.StrategyId, strongRegimeAligned, regime.Confidence, relativeVolume,
-            relaxedNiftyEntries: true);
+            relaxedNiftyEntries: true, completedBars: fullSessionBars);
         if (!entryQuality.Permitted)
         {
             await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
@@ -1147,10 +1161,15 @@ internal sealed partial class AutomatedPaperTradingService(
                 addOnRiskPerUnit * optionInstrument.LotSize);
             if (addOnDecision.Permitted && !manualExitRequested)
             {
+                using var ownership = await lifecycleGate.EnterAsync(open.Signal.SignalId, cancellationToken);
+                if (await broker.GetOrderAsync($"{open.Signal.SignalId:N}-EXIT", cancellationToken) is not null) return false;
                 var addOnReference = $"{open.Signal.SignalId:N}-ADDON";
+                evidenceRecorder.DeferCurrentExecutionClocks();
                 await broker.SubmitAsync(new(addOnReference, open.Entry.InstrumentId,
                     open.Entry.Direction, optionInstrument.LotSize, price), cancellationToken);
                 var addOn = await paperControl.ProcessNextFillAsync(addOnReference, cancellationToken);
+                ownership.Dispose();
+                await evidenceRecorder.FlushDeferredExecutionClocksAsync(cancellationToken);
                 await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PaperFill", "AddOn",
                     addOn.UpdatedAtUtc, new { positionId = open.Signal.SignalId, addOnReference,
                         addOn.AverageFillPrice, addOn.FilledQuantity }, cancellationToken);
@@ -1261,11 +1280,16 @@ internal sealed partial class AutomatedPaperTradingService(
                 invalidation, confirmedFailedSetup, extendBeyondTarget }, cancellationToken);
         if (partialQuantity > 0)
         {
+            using var ownership = await lifecycleGate.EnterAsync(open.Signal.SignalId, cancellationToken);
+            if (await broker.GetOrderAsync($"{open.Signal.SignalId:N}-EXIT", cancellationToken) is not null) return false;
             var partialReference = $"{open.Signal.SignalId:N}-PARTIAL";
             var partialDirection = open.Entry.Direction == Direction.Buy ? Direction.Sell : Direction.Buy;
+            evidenceRecorder.DeferCurrentExecutionClocks();
             await broker.SubmitAsync(new(partialReference, open.Entry.InstrumentId, partialDirection,
                 partialQuantity, price), cancellationToken);
             var partialFill = await paperControl.ProcessNextFillAsync(partialReference, cancellationToken);
+            ownership.Dispose();
+            await evidenceRecorder.FlushDeferredExecutionClocksAsync(cancellationToken);
             await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PaperFill", "Partial",
                 partialFill.UpdatedAtUtc, new { positionId = open.Signal.SignalId, partialReference,
                     partialFill.AverageFillPrice, partialFill.FilledQuantity }, cancellationToken);
@@ -1301,14 +1325,38 @@ internal sealed partial class AutomatedPaperTradingService(
             return false;
         }
 
+        return await CompleteCloseAsync(services, tradeState, open, optionInstrument, price, exitReason,
+            underlyingFresh, extendBeyondTarget, invalidation, cancellationToken);
+    }
+
+    private async Task<bool> CompleteCloseAsync(IServiceProvider services, RebuiltTradeState tradeState,
+        OpenTrade open, Instrument optionInstrument, decimal price, PaperExitReason exitReason,
+        bool underlyingFresh, bool extendBeyondTarget, UnderlyingTrendInvalidationResult invalidation,
+        CancellationToken cancellationToken, GrowwQuote? protectionQuote = null)
+    {
+        using var ownership = await lifecycleGate.EnterAsync(open.Signal.SignalId, cancellationToken);
+        var db = services.GetRequiredService<TradingDbContext>();
+        if (await db.PaperTradeResults.AsNoTracking().AnyAsync(x => x.SignalId == open.Signal.SignalId, cancellationToken)) return false;
+        // A partial/add-on may have committed while the other lane analysed
+        // candles. Reload broker-owned units inside the short lifecycle lease.
+        var partial = await broker.GetOrderAsync($"{open.Signal.SignalId:N}-PARTIAL", cancellationToken);
+        var addOn = await broker.GetOrderAsync($"{open.Signal.SignalId:N}-ADDON", cancellationToken);
+        partial = partial?.State == OrderState.Filled ? partial : null;
+        addOn = addOn?.State == OrderState.Filled ? addOn : null;
+        open = open with { PartialExit = partial, AddOn = addOn,
+            RemainingQuantity = open.Entry.FilledQuantity + (addOn?.FilledQuantity ?? 0) - (partial?.FilledQuantity ?? 0) };
+        if (open.RemainingQuantity <= 0) return false;
+        var entryPrice = open.AverageEntryPrice;
+        var multiplier = open.Entry.Direction == Direction.Buy ? 1m : -1m;
+        var exitPlan = ProfessionalExitPolicy.For(ProfessionalExitPolicy.From(open.Signal.Regime));
         var exitReference = $"{open.Signal.SignalId:N}-EXIT";
         var exitDirection = open.Entry.Direction == Direction.Buy ? Direction.Sell : Direction.Buy;
-        await broker.SubmitAsync(new(exitReference, open.Entry.InstrumentId, exitDirection,
-            open.RemainingQuantity, price), cancellationToken);
-        var exit = await paperControl.ProcessNextFillAsync(exitReference, cancellationToken);
-        await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PaperFill", "Final",
-            exit.UpdatedAtUtc, new { positionId = open.Signal.SignalId, exitReference,
-                exit.AverageFillPrice, exit.FilledQuantity, exitReason }, cancellationToken);
+        var exit = await broker.GetOrderAsync(exitReference, cancellationToken);
+        evidenceRecorder.DeferCurrentExecutionClocks();
+        if (exit is null)
+            exit = await broker.SubmitAsync(new(exitReference, open.Entry.InstrumentId, exitDirection,
+                open.RemainingQuantity, price), cancellationToken);
+        if (exit.State != OrderState.Filled) exit = await paperControl.ProcessNextFillAsync(exitReference, cancellationToken);
         var grossPnl = (exit.AverageFillPrice!.Value - entryPrice) *
                        open.RemainingQuantity * multiplier;
         if (open.PartialExit?.AverageFillPrice is { } partialPrice)
@@ -1332,7 +1380,6 @@ internal sealed partial class AutomatedPaperTradingService(
         var estimatedCosts = costs.Total;
         var pnl = grossPnl - estimatedCosts;
         var reason = exitReason.ToString();
-        var db = services.GetRequiredService<TradingDbContext>();
         if (!await db.PaperTradeResults.AnyAsync(value => value.SignalId == open.Signal.SignalId,
                 cancellationToken))
         {
@@ -1340,8 +1387,25 @@ internal sealed partial class AutomatedPaperTradingService(
                 optionInstrument.Id, optionInstrument.TradingSymbol, open.TotalQuantity,
                 entryPrice, exit.AverageFillPrice.Value, grossPnl,
                 estimatedCosts, JsonSerializer.Serialize(costs), pnl, reason, timeProvider.GetUtcNow()));
+            if (protectionQuote is not null)
+                db.SystemEvents.Add(new(Guid.NewGuid(), "Information", "FastProtection.nifty",
+                    "Existing committed stop crossed on a fresh cached quote", exit.UpdatedAtUtc,
+                    JsonSerializer.Serialize(new { open.Signal.SignalId, optionInstrument.TradingSymbol,
+                        quote = protectionQuote, exit.UpdatedAtUtc, price, open.RemainingQuantity, reason })));
             await db.SaveChangesAsync(cancellationToken);
         }
+        if (protectionQuote is not null)
+        {
+            await evidenceRecorder.RecordReplaySnapshotAsync("nifty", "regular", "management-option-quote", protectionQuote.Source,
+                new { optionInstrument.Id, optionInstrument.TradingSymbol, quote = protectionQuote, receivedAtUtc = exit.UpdatedAtUtc }, cancellationToken);
+            await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PositionDecision", exitReason.ToString(),
+                exit.UpdatedAtUtc, new { positionId = open.Signal.SignalId, price, fastProtection = true }, cancellationToken);
+        }
+        ownership.Dispose();
+        await evidenceRecorder.FlushDeferredExecutionClocksAsync(cancellationToken);
+        await evidenceRecorder.RecordReplayEventAsync("nifty", "regular", "PaperFill", "Final",
+            exit.UpdatedAtUtc, new { positionId = open.Signal.SignalId, exitReference,
+                exit.AverageFillPrice, exit.FilledQuantity, exitReason }, cancellationToken);
         var writer = services.GetRequiredService<IAuditWriter>();
         await writer.WriteAsync(new AuditEntry("paper-automation", "PaperTradeClosed", "Signal",
             open.Signal.SignalId.ToString("N"), reason, "{}", JsonSerializer.Serialize(new
@@ -1867,6 +1931,9 @@ internal sealed partial class AutomatedPaperTradingService(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Automated paper-trading cycle failed.")]
     private static partial void LogCycleFailed(ILogger logger, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Nifty evaluation latency: evaluation {EvaluationMs} ms, final evidence {EvidenceMs} ms, last stage {Stage}.")]
+    private static partial void LogEvaluationLatency(ILogger logger, string stage, long evaluationMs, long evidenceMs);
 
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "Optional paper reversal-exit research capture failed; trading continues.")]

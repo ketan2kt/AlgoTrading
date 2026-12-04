@@ -164,8 +164,8 @@ public static class HistoricalSharedPortfolioComparison
         if (!execution.ObservedPaperExecution || sessions.Count != 3 || sessions.Select(x => x.Date).Distinct().Count() != 1 ||
             sessions.Select(x => x.IndexSymbol).Distinct(StringComparer.Ordinal).Count() != 3 ||
             sessions.Any(x => x.IndexSymbol is not ("NIFTY" or "BANKNIFTY" or "SENSEX") || x.ObservedInputFrames.Count == 0 ||
-                !ReplayObservedInputReader.Read(x.ObservedInputFrames, _ => { }, cancellationToken).CompleteInputJournal))
-            throw new InvalidDataException("Original-policy verification needs complete, sealed journals for all three markets.");
+                !ReplayObservedInputReader.Audit(x.ObservedInputFrames, cancellationToken).SealedRecordedInputsIntact))
+            throw new InvalidDataException("Original-policy verification needs intact, sealed captured-input journals for all three markets.");
         return RunCore(new(sessions, []), baselineFactory, proposalFactory, execution, execution, true, progress, cancellationToken);
     }
 

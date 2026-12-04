@@ -7,17 +7,18 @@ namespace TradingSystem.Infrastructure.MarketData;
 // Display-only estimate at the last market mark. Stored results and execution are untouched.
 internal static class WorkspaceOpenPnl
 {
-    internal static WorkspacePnlEstimate? FromPosition(MarketPaperPosition position, string exchange)
+    internal static WorkspacePnlEstimate? FromPosition(MarketPaperPosition position, string exchange, decimal? displayMark = null)
     {
-        if (position.Status != "Active" || position.CurrentPrice <= 0 || position.RemainingQuantity <= 0)
+        var mark = displayMark ?? position.CurrentPrice;
+        if (position.Status != "Active" || mark <= 0 || position.RemainingQuantity <= 0)
             return null;
         var buy = position.Direction == Direction.Buy;
         var remainingCosts = PaperTradingCostModel.CalculateOptionCharges([
             new(buy ? PaperOptionTransactionSide.Buy : PaperOptionTransactionSide.Sell,
                 position.EntryPrice, position.RemainingQuantity),
             new(buy ? PaperOptionTransactionSide.Sell : PaperOptionTransactionSide.Buy,
-                position.CurrentPrice, position.RemainingQuantity)], exchange).Total;
-        var gross = position.CurrentPnlAt(position.CurrentPrice) + position.CostsPaid;
+                mark, position.RemainingQuantity)], exchange).Total;
+        var gross = position.CurrentPnlAt(mark) + position.CostsPaid;
         var costs = position.CostsPaid + remainingCosts;
         return new(gross, costs, gross - costs);
     }

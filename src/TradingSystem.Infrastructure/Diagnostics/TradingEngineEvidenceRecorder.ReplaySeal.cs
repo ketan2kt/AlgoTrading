@@ -37,9 +37,12 @@ internal sealed partial class TradingEngineEvidenceRecorder
         var local = at.ToOffset(TimeSpan.FromHours(5.5));
         if (TimeOnly.FromDateTime(local.DateTime) < new TimeOnly(15, 40)) return;
         var date = DateOnly.FromDateTime(local.DateTime);
-        await gate.WaitAsync(token);
-        try
+        await using var sealing = await EnterCaptureWriteAsync(token);
         {
+            // A pending durable writer may finish after the seal was requested.
+            // Timestamp the exclusive snapshot, not the earlier queue arrival.
+            at = clock.GetUtcNow();
+            if (DateOnly.FromDateTime(at.ToOffset(TimeSpan.FromHours(5.5)).DateTime) != date) return;
             var prefix = date.ToString("yyyy-MM-dd/", CultureInfo.InvariantCulture);
             var recovered = await new ReplayInputTailStore(Path.Combine(spool.Root, "input-tails")).ReadAsync(date, token);
             var groups = recovered.GroupBy(x => (x.Market, x.Engine)).ToArray();
@@ -61,6 +64,5 @@ internal sealed partial class TradingEngineEvidenceRecorder
                 auditedReplayDays.Remove(date);
             }
         }
-        finally { gate.Release(); }
     }
 }

@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -31,6 +32,8 @@ internal sealed partial class MarketWorkspaceRefreshService(
     {
         await foreach (var _ in queue.Read(market).ReadAllAsync(stoppingToken))
         {
+            var elapsed = Stopwatch.StartNew();
+            long readMs = 0;
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -38,15 +41,19 @@ internal sealed partial class MarketWorkspaceRefreshService(
                 await using var scope = scopes.CreateAsyncScope();
                 var snapshot = await scope.ServiceProvider.GetRequiredService<ITradingWorkspaceReader>()
                     .GetAsync(market, options.Value.WorkspaceCandleCount, timeout.Token);
+                readMs = elapsed.ElapsedMilliseconds;
                 await scope.ServiceProvider.GetRequiredService<ILiveMarketDataPublisher>()
                     .PublishAsync(market, snapshot, timeout.Token);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
             catch (Exception exception) { LogRefreshFailed(logger, market, exception); }
+            finally { if (elapsed.ElapsedMilliseconds >= 1000) LogLatency(logger, market, readMs, elapsed.ElapsedMilliseconds); }
             // Next queued notification retries; failures do not change quote-feed health.
         }
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "{Market} dashboard refresh failed; quote polling continues independently.")]
     private static partial void LogRefreshFailed(ILogger logger, string market, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Market} full dashboard refresh: completed read {ReadMs} ms, total {TotalMs} ms; zero read means timeout/failure inside reader.")]
+    private static partial void LogLatency(ILogger logger, string market, long readMs, long totalMs);
 }

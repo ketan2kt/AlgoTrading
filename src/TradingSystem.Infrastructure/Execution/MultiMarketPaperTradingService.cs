@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -24,15 +25,15 @@ internal sealed partial class MultiMarketPaperTradingService(
     TimeProvider timeProvider,
     LiveExecutionWakeSignal liveWakeSignal,
     TradingEngineEvidenceRecorder evidenceRecorder,
-    ILogger<MultiMarketPaperTradingService> logger) : BackgroundService
+    ILogger<MultiMarketPaperTradingService> logger, ProtectionQuoteCache? protectionQuotes = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
-    private readonly Dictionary<string, DateTimeOffset> lastEvaluated = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> lastEvaluated = new(StringComparer.OrdinalIgnoreCase);
     private (DateTimeOffset Candle, string Status, DateTimeOffset? Future)? lastSensexConfirmationWait;
     private readonly ConcurrentDictionary<Guid, decimal> favourablePriceByPosition = new();
     private readonly ConcurrentDictionary<Guid, BankNiftyTrailState> bankTrailSamples = new();
     private readonly ConcurrentDictionary<string, bool> degradedManagement = new();
-    private readonly Dictionary<string, string> entryPhases = [];
+    private readonly ConcurrentDictionary<string, string> entryPhases = new(StringComparer.OrdinalIgnoreCase);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -76,47 +77,61 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
     }
 
-    private async Task RunEntryLoopAsync(CancellationToken stoppingToken)
+    private Task RunEntryLoopAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        var markets = options.Value.NaturalGasEnabled
+            ? new[] { TradingMarketCatalog.Sensex, TradingMarketCatalog.BankNifty,
+                TradingMarketCatalog.NaturalGas }
+            : [TradingMarketCatalog.Sensex, TradingMarketCatalog.BankNifty];
+        // Separate scopes and one awaited lane per market. Strategy admission,
+        // selected lots, duplicate checks and live risk enforcement stay intact.
+        return Task.WhenAll(markets.Select(market => RunMarketEntryLoopAsync(market, stoppingToken)));
+    }
+
+    private Task RunMarketEntryLoopAsync(TradingMarketDefinition market, CancellationToken stoppingToken)
+    {
+        DateTimeOffset? lastSlowLog = null;
+        return MarketEvaluationCadence.RunAsync(timeProvider,
+            TimeSpan.FromSeconds(options.Value.EvaluationIntervalSeconds), async token =>
         {
-            var markets = options.Value.NaturalGasEnabled
-                ? new[] { TradingMarketCatalog.Sensex, TradingMarketCatalog.BankNifty,
-                    TradingMarketCatalog.NaturalGas }
-                : [TradingMarketCatalog.Sensex, TradingMarketCatalog.BankNifty];
-            foreach (var market in markets)
+            var timer = Stopwatch.StartNew();
+            using var replayCycle = evidenceRecorder.BeginReplayCycle(market.Code, "regular", "entry",
+                timeProvider.GetUtcNow());
+            try
             {
-                using var replayCycle = evidenceRecorder.BeginReplayCycle(market.Code, "regular", "entry",
-                    timeProvider.GetUtcNow());
-                try
+                if (degradedManagement.ContainsKey(market.Code))
                 {
-                    if (degradedManagement.ContainsKey(market.Code))
-                    {
-                        await evidenceRecorder.RecordAsync(market.Code, "regular", "PositionManagement",
-                            "ProtectionDegraded", "New entries paused until existing position management recovers.",
-                            timeProvider.GetUtcNow(), new { market.Code }, stoppingToken);
-                        continue;
-                    }
-                    await RunMarketAsync(market, stoppingToken);
+                    await evidenceRecorder.RecordAsync(market.Code, "regular", "PositionManagement",
+                        "ProtectionDegraded", "New entries paused until existing position management recovers.",
+                        timeProvider.GetUtcNow(), new { market.Code }, token);
+                    return;
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-                catch (Exception exception)
+                await RunMarketAsync(market, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception exception)
+            {
+                LogCycleFailed(logger, market.Code, exception);
+                await evidenceRecorder.RecordAsync(market.Code, "regular",
+                    entryPhases.GetValueOrDefault(market.Code, "Startup"), "Faulted",
+                    "Entry evaluation failed before completion.", timeProvider.GetUtcNow(),
+                    TradingEngineEvidenceRecorder.FailureEvidence(exception), token);
+            }
+            finally
+            {
+                if (!token.IsCancellationRequested)
+                    await evidenceRecorder.RecordReplayEventAsync(market.Code, "regular", "CycleCompleted", "Completed",
+                        timeProvider.GetUtcNow(), new { }, token);
+                var now = timeProvider.GetUtcNow();
+                if (timer.Elapsed >= TimeSpan.FromSeconds(5) &&
+                    (lastSlowLog is null || now - lastSlowLog >= TimeSpan.FromSeconds(20)))
                 {
-                    LogCycleFailed(logger, market.Code, exception);
-                    await evidenceRecorder.RecordAsync(market.Code, "regular",
-                        entryPhases.GetValueOrDefault(market.Code, "Startup"), "Faulted",
-                        "Entry evaluation failed before completion.", timeProvider.GetUtcNow(),
-                        TradingEngineEvidenceRecorder.FailureEvidence(exception), stoppingToken);
-                }
-                finally
-                {
-                    if (!stoppingToken.IsCancellationRequested)
-                        await evidenceRecorder.RecordReplayEventAsync(market.Code, "regular", "CycleCompleted", "Completed",
-                            timeProvider.GetUtcNow(), new { }, stoppingToken);
+                    lastSlowLog = now;
+                    LogSlowEntryCycle(logger, market.Code, entryPhases.GetValueOrDefault(market.Code, "Startup"),
+                        timer.ElapsedMilliseconds);
                 }
             }
-            await Task.Delay(TimeSpan.FromSeconds(options.Value.EvaluationIntervalSeconds), stoppingToken);
-        }
+        }, stoppingToken);
     }
 
     // Position protection must not wait for candle research or entry decisions to finish.
@@ -132,6 +147,7 @@ internal sealed partial class MultiMarketPaperTradingService(
 
     private async Task RunMarketPositionLoopAsync(TradingMarketDefinition market, CancellationToken stoppingToken)
     {
+        using var cadence = new PeriodicTimer(TimeSpan.FromSeconds(options.Value.EvaluationIntervalSeconds), timeProvider);
         while (!stoppingToken.IsCancellationRequested)
         {
             {
@@ -154,7 +170,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                             timeProvider.GetUtcNow(), new { }, stoppingToken);
                 }
             }
-            await Task.Delay(TimeSpan.FromSeconds(options.Value.EvaluationIntervalSeconds), stoppingToken);
+            if (!await cadence.WaitForNextTickAsync(stoppingToken)) return;
         }
     }
 
@@ -713,7 +729,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             new { execution.Id, execution.TradingSymbol, quote, receivedAtUtc = quoteReceivedAt }, cancellationToken);
         if (PaperDataSource.Of(gateway, market.Code) != latest.Source)
         {
-            lastEvaluated.Remove(market.Code);
+            lastEvaluated.TryRemove(market.Code, out _);
             throw new GrowwApiException("Paper provider changed; refresh the setup from the new candle stream.", "PAPER_SOURCE_CHANGED");
         }
         var entry = market.ExecuteOptions ? quote.OfferPrice ?? quote.LastPrice : quote.LastPrice;
@@ -1099,7 +1115,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             new { execution.Id, execution.TradingSymbol, quote, receivedAtUtc = timeProvider.GetUtcNow() }, cancellationToken);
         if (PaperDataSource.Of(gateway, market.Code) != latest.Source)
         {
-            lastEvaluated.Remove(market.Code);
+            lastEvaluated.TryRemove(market.Code, out _);
             throw new GrowwApiException("Paper provider changed; refresh the setup from the new candle stream.", "PAPER_SOURCE_CHANGED");
         }
         var tick = execution.TickSize > 0m
@@ -1181,8 +1197,9 @@ internal sealed partial class MultiMarketPaperTradingService(
             GrowwQuote quote;
             try
             {
-                quote = await gateway.GetQuoteAsync(new(market.Exchange, market.ExecutionSegment,
-                    instrument.TradingSymbol), cancellationToken);
+                var request = new GrowwQuoteRequest(market.Exchange, market.ExecutionSegment, instrument.TradingSymbol);
+                quote = protectionQuotes?.TryGet(request, timeProvider.GetUtcNow(), out var cachedQuote, position.OpenedAtUtc) == true
+                    ? cachedQuote : await gateway.GetQuoteAsync(request, cancellationToken);
             }
             catch (GrowwApiException exception)
             {
@@ -1866,6 +1883,9 @@ internal sealed partial class MultiMarketPaperTradingService(
         IReadOnlyList<string> Reasons);
     [LoggerMessage(Level = LogLevel.Error, Message = "{Market} paper automation cycle failed.")]
     private static partial void LogCycleFailed(ILogger logger, string market, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "{Market} entry evaluation took {ElapsedMs} ms; last stage {Stage}. Other market entry lanes remain independent.")]
+    private static partial void LogSlowEntryCycle(ILogger logger, string market, string stage, long elapsedMs);
     [LoggerMessage(Level = LogLevel.Error,
         Message = "Paper position {PositionId} for {Market} references missing execution instrument {InstrumentId}; management was skipped.")]
     private static partial void LogMissingExecutionInstrument(

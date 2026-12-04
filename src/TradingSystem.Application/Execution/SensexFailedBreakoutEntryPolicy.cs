@@ -7,6 +7,27 @@ namespace TradingSystem.Application.Execution;
 // A directional thesis does not turn a failed breakout into a completed pullback.
 public static class SensexFailedBreakoutEntryPolicy
 {
+    // A controlled bounce directly after rejection at a new local extreme is
+    // not a completed resumption. Do not apply this to every pullback candle or
+    // to the separate directional, early-resumption and range strategies.
+    public static string? LocalRejection(IReadOnlyList<StrategyPriceBar> source, Direction direction)
+    {
+        if (source.Count < 5) return null;
+        var bars = source.TakeLast(5).ToArray();
+        var cadence = bars[^1].OpenTimeUtc - bars[^2].OpenTimeUtc;
+        if (cadence.TotalSeconds is not (60 or 300) || bars.Zip(bars.Skip(1))
+            .Any(p => p.Second.OpenTimeUtc - p.First.OpenTimeUtc != cadence)) return null;
+        var rejection = bars[^2];
+        var prior = bars.Take(3).ToArray();
+        var rejectedExtreme = direction == Direction.Buy
+            ? rejection.Close < rejection.Open && rejection.High >= prior.Max(b => b.High)
+            : rejection.Close > rejection.Open && rejection.Low <= prior.Min(b => b.Low);
+        var reclaimed = direction == Direction.Buy ? bars[^1].Close > rejection.High : bars[^1].Close < rejection.Low;
+        return rejectedExtreme && !reclaimed
+            ? "Controlled resumption has not reclaimed the rejection at the local extreme; wait for a completed boundary reclaim."
+            : null;
+    }
+
     // Deferring an unconfirmed continuation must not immediately convert the
     // same unresolved auction into a range fade in the opposite direction.
     // A genuine break beyond the failed candle remains eligible.

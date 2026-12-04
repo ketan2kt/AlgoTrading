@@ -3,6 +3,7 @@ import {DatePipe, DecimalPipe} from '@angular/common';
 import {WorkspaceTradeOverlay} from './trading-workspace';
 import {compactContractName} from './contract-name';
 import {TradeExitPriceComponent} from './trade-exit-price.component';
+import {quoteFresh,quoteLabel} from './workspace-valuation';
 
 @Component({
   selector:'app-compact-trade-ledger', standalone:true,
@@ -17,7 +18,7 @@ import {TradeExitPriceComponent} from './trade-exit-price.component';
             @for (t of group.trades; track t.signalId) {
               <tr [id]="'position-'+t.signalId" tabindex="-1" [class.open-position]="!t.exitTimeUtc">
                 <td><button type="button" class="status" [attr.aria-expanded]="expandedStatus===t.signalId" [attr.aria-label]="t.lifecycleStatus" (click)="expandedStatus=expandedStatus===t.signalId ? null : t.signalId">{{shortStatus(t.lifecycleStatus)}}</button></td>
-                <td class="number net" [class.good]="(net(t) ?? 0)>0" [class.bad]="(net(t) ?? 0)<0" [title]="t.exitTimeUtc ? 'Final realised net P&L' : 'Estimated net at latest mark, including booked partials and estimated closing costs'"><strong>{{signed(net(t))}}</strong></td>
+                <td class="number net" [class.good]="(net(t) ?? 0)>0" [class.bad]="(net(t) ?? 0)<0" [title]="t.exitTimeUtc ? 'Final realised net P&L' : 'Estimated net including booked partials and closing costs · '+(t.quoteMark?.provider ?? 'No provider')"><strong>{{signed(net(t))}}</strong>@if(!t.exitTimeUtc){ <small> · {{quoteLabel(t)}}</small> }</td>
                 <td><strong>{{contract(t)}}</strong></td>
                 <td class="number">{{t.fillPrice | number:'1.2-2'}}</td>
                 <td class="number"><app-trade-exit-price [trade]="t" [compact]="true" /></td>
@@ -41,6 +42,7 @@ import {TradeExitPriceComponent} from './trade-exit-price.component';
   styleUrl:'./compact-trade-ledger.component.scss',
 })
 export class CompactTradeLedgerComponent {
+  readonly quoteLabel=quoteLabel;
   @Input({required:true}) trades:WorkspaceTradeOverlay[]=[];
   @Input() market='nifty';
   @Input() cached=false;
@@ -59,9 +61,9 @@ export class CompactTradeLedgerComponent {
     }
     return [...groups].map(([date,trades])=>({date,trades}));
   }
-  net(t:WorkspaceTradeOverlay){return t.exitTimeUtc ? t.realisedPnl : t.openPnlEstimate?.net ?? null;}
-  gross(t:WorkspaceTradeOverlay){return t.exitTimeUtc ? t.grossRealisedPnl : t.openPnlEstimate?.gross;}
-  costs(t:WorkspaceTradeOverlay){return t.exitTimeUtc ? t.realisedCosts : t.openPnlEstimate?.costs;}
+  net(t:WorkspaceTradeOverlay){return t.exitTimeUtc ? t.realisedPnl : quoteFresh(t) ? t.openPnlEstimate?.net ?? null : null;}
+  gross(t:WorkspaceTradeOverlay){return t.exitTimeUtc ? t.grossRealisedPnl : quoteFresh(t) ? t.openPnlEstimate?.gross : null;}
+  costs(t:WorkspaceTradeOverlay){return t.exitTimeUtc ? t.realisedCosts : quoteFresh(t) ? t.openPnlEstimate?.costs : null;}
   signed(n:number|null|undefined,digits=2){return n==null || !Number.isFinite(n) ? '—' : (n>0?'+':n<0?'−':'')+Math.abs(n).toLocaleString('en-IN',{minimumFractionDigits:digits,maximumFractionDigits:digits});}
   shortStatus(status:string){
     const key=status.replace(/[\s·_-]/g,'').toLowerCase();

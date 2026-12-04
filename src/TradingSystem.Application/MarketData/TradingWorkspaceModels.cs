@@ -66,7 +66,22 @@ public sealed record WorkspaceTradeOverlay(
     decimal? GrossRealisedPnl = null,
     decimal? RealisedCosts = null,
     WorkspaceExitBreakdown? ExitBreakdown = null,
-    WorkspacePnlEstimate? OpenPnlEstimate = null);
+    WorkspacePnlEstimate? OpenPnlEstimate = null,
+    WorkspaceQuoteMark? QuoteMark = null,
+    DateTimeOffset? PositionAtUtc = null);
+
+// Presentation clocks: never substituted for policy/execution clocks.
+public sealed record WorkspaceQuoteMark(string Status, string? Provider,
+    DateTimeOffset? SourceAtUtc, DateTimeOffset? ReceivedAtUtc, DateTimeOffset EvaluatedAtUtc);
+public sealed record WorkspacePositionValuation(Guid TradeId, DateTimeOffset PositionAtUtc,
+    DateTimeOffset? ClosedAtUtc, decimal? Price, WorkspacePnlEstimate? Pnl, WorkspaceQuoteMark Quote,
+    int Quantity, decimal EntryPrice);
+public sealed record WorkspaceValuationSnapshot(string Market, DateTimeOffset ReadAtUtc,
+    DateTimeOffset ObservedAtUtc, IReadOnlyList<WorkspacePositionValuation> Positions);
+public interface IWorkspaceValuationReader
+{
+    Task<WorkspaceValuationSnapshot> GetAsync(string market, CancellationToken token);
+}
 
 public sealed record WorkspacePnlEstimate(decimal Gross, decimal Costs, decimal Net);
 
@@ -148,6 +163,7 @@ public interface ITradingWorkspaceReader
 
 public interface ILiveMarketDataPublisher
 {
+    Task PublishValuationAsync(WorkspaceValuationSnapshot value, CancellationToken token) => Task.CompletedTask;
     Task PublishAsync(string market, TradingWorkspaceSnapshot snapshot, CancellationToken cancellationToken);
     Task PublishNiftyAsync(TradingWorkspaceSnapshot snapshot, CancellationToken cancellationToken);
 }

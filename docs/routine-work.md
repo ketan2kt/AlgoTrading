@@ -77,6 +77,34 @@ The phase-clock adapter keeps separate per-contract management, completed-candle
 and entry observations, even at the same timestamp. It preserves the queried
 bar revisions, explicit empty/unavailable reads, source receipt/freshness clocks,
 and raw Bank trail book/structure/spot observations across process instances.
+Original-policy audits distinguish an intact sealed input tape from continuous
+engine cadence. Recorded engine pauses stay visible; they do not erase the
+captured decisions. This exception cannot certify changed-policy universe
+coverage or financial parity. Entry discovery uses the final acquired input
+bundle in each cycle (including legacy final phases), exact queried entry bars,
+and the actual quote-check clock, separately from order submission. Unfilled
+synchronous paper attempts end with their cycle, not a carried synthetic order.
+Observed Sensex/Bank partial fees follow their ledger's per-tranche roundtrips;
+Nifty retains its allocated entry-cost convention.
+
+For an offline, all-three day reconciliation use `EntryRunnerReplayStudy
+--observed-session <journal.ndjson> <capture-manifest.json> <actual-ledger.json>
+<policy-root> <approved-build-id> baseline <new-result.json>`. Approved policy
+hashes and the dated receipt are mandatory; outcomes are read only after the
+independent simulation. Nifty execution clocks are compared with paper-fill
+receipts, retaining the later database result-write timestamps separately.
+An optional final quote-directory argument enables anchored replacement-contract
+runs. Run BOTH the approved old module and `current` against that same directory.
+`current:SENSEX` (or comma-separated uppercase market symbols) isolates a market
+while loading the approved original module for the others. Raw alternate quotes
+remain hidden until independently evaluated old/new actionable entry decisions
+diverge in that market. Rejected requests with no original submission clock do
+not unlock unrelated earlier trades. Require the old arm to match the actual
+ledger; then report every replacement and missed winner. The optional
+`--audit-observed-fills <result.json> <manifest.json> <ledger.json> <quote-directory>
+<new-audit.json>` checks replacement prices against recorded sides/LTP inside
+the dated freshness budget. This does not model the new independent one-second
+protection worker or invent books.
 Native journals isolate provider AND candle interval. Frozen journals are lazy,
 content-addressed `.inputs.gz` paths with checksum, size and tail/count checks;
 month comparisons do not embed all raw journals in saved report metadata.

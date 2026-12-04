@@ -6,6 +6,9 @@ namespace TradingSystem.Api.Hubs;
 public sealed class SignalRLiveMarketDataPublisher(IHubContext<SystemHealthHub> hubContext)
     : ILiveMarketDataPublisher
 {
+    public Task PublishValuationAsync(WorkspaceValuationSnapshot value, CancellationToken token) =>
+        hubContext.Clients.Group(SystemHealthHub.WorkspaceGroup(value.Market))
+            .SendAsync("marketValuationUpdated", value, token);
     public Task PublishAsync(string market, TradingWorkspaceSnapshot snapshot,
         CancellationToken cancellationToken) =>
         hubContext.Clients.Group(SystemHealthHub.WorkspaceGroup(market))
