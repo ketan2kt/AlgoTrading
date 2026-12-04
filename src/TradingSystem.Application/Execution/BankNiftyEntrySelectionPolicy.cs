@@ -7,7 +7,7 @@ namespace TradingSystem.Application.Execution;
 // replay. The position strategy remains stable for protection/cooldown ownership.
 public static class BankNiftyEntrySelectionPolicy
 {
-    public const string Version = "bank-entry-selection-v1-shared-freshness";
+    public const string Version = "bank-entry-selection-v2-body-reclaim/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion;
     public static IndexMomentumDecision Evaluate(IReadOnlyList<Candle> candles)
     {
         var primary = IndexMomentumBreakoutPolicy.EvaluateBankNifty(candles);
@@ -17,6 +17,7 @@ public static class BankNiftyEntrySelectionPolicy
         var interval = candles[^1].IntervalSeconds;
         var context = SharedMarketContextPolicy.Analyze(bars, interval);
         var early = EarlyContinuationEntryPolicy.Evaluate(bars);
+        if (early.Direction is null) early = EarlyContinuationEntryPolicy.EvaluateBodyReclaim(bars);
         if (early.Direction is not { } direction) return primary;
         if (BankNiftyFailedAuctionPolicy.Rejection(bars, direction, interval) is not null) return primary;
         var freshness = BankNiftyEntryFreshnessPolicy.Evaluate(context, bars, direction, interval);

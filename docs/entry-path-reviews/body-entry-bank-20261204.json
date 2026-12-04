@@ -1,0 +1,11 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-04T15:44:07.4493637+05:30",
+  "market": "bank-nifty", "from": "2026-12-04", "to": "2026-12-04",
+  "removeStrategies": ["__no_removed_path__"],
+  "historicalRegularEntries": 2, "historicallyRemoved": 0, "historicallyRetained": 2,
+  "strategyBreakdown": [{"strategy":"Bank index directional breakout","count":2,"removed":false}],
+  "evidenceReusedFrom": ".local/trade-analysis-20261204/daily-trades-production.json",
+  "financialComparison": "docs/earlier-sensex-bank-entry-verified-20261204.json",
+  "limitation": "Reused closed-session read-only export, not a new production query or original-ledger parity. No strategy removed. Additive completed pullback-body reclaim uses the existing entry route, all downstream Bank guards, stops and sizing. Matched supported replay windows improve by 8339.555 after modeled costs; two original winners enter earlier with higher net and one winner is added. Unsupported tails are excluded; do not certify full-month winner retention from common prefixes."
+}

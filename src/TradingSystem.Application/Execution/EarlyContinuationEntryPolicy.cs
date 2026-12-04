@@ -15,9 +15,69 @@ public sealed record EarlyContinuationDecision(Direction? Direction, decimal Con
 public static class EarlyContinuationEntryPolicy
 {
     public const string Strategy = "early-pullback-resumption";
-    public const string Version = "early-pullback-resumption-v1";
+    public const string Version = "early-pullback-resumption-v2-causal-pullback";
+    public const string NiftyVersion = Version + "/nifty-pre-trigger-extension";
+    public const string BodyReclaimVersion = "completed-pullback-body-reclaim-v1";
     public const int MinimumBars = 5;
     public const decimal MaximumExtensionAtr = 1.25m;
+
+    public static EarlyContinuationDecision EvaluateNifty(IReadOnlyList<StrategyPriceBar> source,
+        decimal vwap = 0m) => Evaluate(source, vwap, anchorExtensionBeforeTrigger: true);
+
+    // A counter-colour pullback can have an upper/lower rejection wick. The
+    // first close reclaiming its BODY can establish resumption before a later
+    // close clears that wick. Require direction to exist BEFORE the pullback,
+    // its structural extreme to hold, and the original pre-trigger entry budget.
+    public static EarlyContinuationDecision EvaluateBodyReclaim(IReadOnlyList<StrategyPriceBar> source,
+        decimal vwap = 0m)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source.Count < 12) return Reject("Waiting for an established completed pullback base.");
+        var bars = source.TakeLast(12).ToArray();
+        var cadence = bars[1].OpenTimeUtc - bars[0].OpenTimeUtc;
+        var history = source.TakeLast(14).ToArray();
+        if (cadence.TotalSeconds is not (60 or 300) ||
+            history.Any(b => b.Close <= 0m || b.High < Math.Max(b.Open,b.Close) || b.Low > Math.Min(b.Open,b.Close)) ||
+            history.Zip(history.Skip(1)).Any(p => p.Second.OpenTimeUtc-p.First.OpenTimeUtc != cadence))
+            return Reject("A continuous valid completed-candle base is required.");
+        var beforePullback = source.Take(source.Count-2).TakeLast(12).ToArray();
+        var closes = beforePullback.Select(b=>b.Close).ToArray();
+        var fast = TechnicalIndicators.ExponentialMovingAverage(closes,3);
+        var slow = TechnicalIndicators.ExponentialMovingAverage(closes,5);
+        var atr = Atr(beforePullback);
+        if (atr <= 0m) return Reject("ATR is unavailable before the pullback.");
+        var progress = closes[^1]-closes[^4];
+        Direction? direction = fast>slow && progress>=.30m*atr ? Direction.Buy
+            : fast<slow && progress<=-.30m*atr ? Direction.Sell : null;
+        if (direction is null) return Reject("Direction was not established before the pullback.");
+        var sign = direction==Direction.Buy ? 1m : -1m;
+        var previous = bars[^2]; var latest = bars[^1];
+        var previousPrefix = source.Take(source.Count-1).TakeLast(12).ToArray();
+        var previousEma = TechnicalIndicators.ExponentialMovingAverage(previousPrefix.Select(b=>b.Close).ToArray(),3);
+        var previousAtr = Atr(previousPrefix);
+        var swing = direction==Direction.Buy ? beforePullback.TakeLast(4).Min(b=>b.Low)
+            : beforePullback.TakeLast(4).Max(b=>b.High);
+        var touched = direction==Direction.Buy ? previous.Low<=previousEma+.15m*previousAtr
+            : previous.High>=previousEma-.15m*previousAtr;
+        var held = direction==Direction.Buy ? previous.Low> swing && latest.Low>=previous.Low
+            : previous.High<swing && latest.High<=previous.High;
+        if (sign*(previous.Close-previous.Open)>=0m || sign*(latest.Close-latest.Open)<=0m ||
+            sign*(latest.Close-previous.Open)<=0m || !touched || !held)
+            return Reject("Waiting for a held pullback and a completed close reclaiming its body.");
+        var currentAtr = Atr(bars);
+        if (currentAtr<=0m) return Reject("ATR is unavailable for the reclaimed pullback.");
+        var extension = Math.Abs(latest.Close-previousEma)/currentAtr;
+        if (extension>MaximumExtensionAtr ||
+            vwap>0m && sign*(latest.Close-vwap)<=0m)
+            return Reject("The reclaimed pullback is outside its existing extension/VWAP budget.");
+        var stop = direction==Direction.Buy ? previous.Low-.10m*previousAtr : previous.High+.10m*previousAtr;
+        var risk = sign*(latest.Close-stop);
+        if (stop<=0m || risk<=0m) return Reject("The held pullback does not define positive structural risk.");
+        return new(direction,.55m,stop,latest.Close+sign*1.8m*risk,
+            ["Direction was established before the counter-colour pullback.",
+             "The pullback extreme held and its body was reclaimed on a completed candle.",
+             "Entry uses the pre-trigger extension budget; option stops, sizing and protection remain unchanged."]);
+    }
 
     public static EarlyContinuationDecision Evaluate(IReadOnlyList<StrategyPriceBar> source,
         decimal vwap = 0m, bool anchorExtensionBeforeTrigger = false)
@@ -52,10 +112,13 @@ public static class EarlyContinuationEntryPolicy
 
         var latest = bars[^1];
         var prior = bars[^2];
-        var recent = bars.TakeLast(4).SkipLast(1).ToArray();
+        // A trigger cannot manufacture a past pullback by lifting/lowering the
+        // EMA against which earlier candles are classified. Each completed
+        // pullback candle owns its contemporaneous EMA; the trigger is excluded.
+        var recent = Enumerable.Range(Math.Max(0, bars.Length - 4), Math.Min(3, bars.Length - 1));
         var pullbackSeen = direction == Direction.Buy
-            ? recent.Any(bar => bar.Close < bar.Open || bar.Low <= fast + atr * .15m)
-            : recent.Any(bar => bar.Close > bar.Open || bar.High >= fast - atr * .15m);
+            ? recent.Any(index => bars[index].Close < bars[index].Open || TouchedPullback(index, true))
+            : recent.Any(index => bars[index].Close > bars[index].Open || TouchedPullback(index, false));
         var resumed = direction == Direction.Buy
             ? latest.Close > latest.Open && latest.Close > prior.High
             : latest.Close < latest.Open && latest.Close < prior.Low;
@@ -81,6 +144,17 @@ public static class EarlyContinuationEntryPolicy
             ["Local EMA direction and recent price progress agree.",
              "A completed pullback was followed by the first close through the prior candle.",
              $"Entry extension is {extension:F2} ATR; the current option risk and exit controls remain authoritative."]);
+
+        bool TouchedPullback(int index, bool bullish)
+        {
+            // Reconstruct this candle's own completed prefix, including the
+            // older context its original 12-bar EMA/ATR calculation had.
+            var prefix = source.Take(source.Count - bars.Length + index + 1).TakeLast(12).ToArray();
+            var ema = TechnicalIndicators.ExponentialMovingAverage(prefix.Select(bar => bar.Close).ToArray(),
+                Math.Min(3, prefix.Length));
+            var tolerance = Atr(prefix) * .15m;
+            return bullish ? bars[index].Low <= ema + tolerance : bars[index].High >= ema - tolerance;
+        }
     }
 
     public static StrategySignal ToSignal(StrategyEvaluationContext context,

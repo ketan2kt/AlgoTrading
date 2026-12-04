@@ -34,7 +34,7 @@ public sealed class HistoricalNiftySignalPolicy(
     public bool ProductionPolicyParityVerified => admissionSettings is not null;
     public string? ObservedInputClockVersion => HistoricalObservedEvaluation.ClockVersion;
 
-    public string CodeVersion => $"nifty-signal-adapter-v23:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.Version}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{NiftyOpeningBreakFreshnessPolicy.Version}/entry-quality-context-v1/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
+    public string CodeVersion => $"nifty-signal-adapter-v23:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.NiftyVersion}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{NiftyOpeningBreakFreshnessPolicy.Version}/entry-quality-context-v1/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
     {
         spotSymbol, futuresSymbol, tradingDate, previousClose,
@@ -42,6 +42,7 @@ public sealed class HistoricalNiftySignalPolicy(
         candleIntervalSeconds, lots, optionSelection, admissionSettings,
         EntrySelectivityProfile = NiftyEntryTrialProfile.Version,
         EntryQualitySnapshot = "production-direction-neutral-v1",
+        EarlyContinuationExtensionAnchor = "CompletedPreTriggerEma",
         EntryChainVersion = EntryChainConsistencyPolicy.Version,
         SessionMoveVersion = SessionMoveQualityPolicy.Version,
         MorningEntryQualityVersion = NiftyMorningEntryQualityPolicy.Version,
@@ -153,7 +154,7 @@ public sealed class HistoricalNiftySignalPolicy(
         var signal = strategy.EvaluateDetailed(context).Signal;
         var timingPermitted = signal is not null && FirstEntryTimingPolicy.Evaluate(recent,
             signal.Direction).Permitted;
-        var earlyContinuation = EarlyContinuationEntryPolicy.Evaluate(recent, vwap);
+        var earlyContinuation = EarlyContinuationEntryPolicy.EvaluateNifty(recent, vwap);
         if (earlyContinuation.Direction is { } earlyDirection &&
             (signal is null || signal.Direction == earlyDirection && !timingPermitted))
             signal = EarlyContinuationEntryPolicy.ToSignal(context, earlyContinuation);

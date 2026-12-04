@@ -6,6 +6,33 @@ namespace TradingSystem.UnitTests;
 
 public sealed class SensexEntrySelectionPolicyTests
 {
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
+    public void ReceiptDescribesSelectedRouteEvenWhenPrimaryAlreadyHadADirection(Direction side)
+    {
+        var snapshot = new DecisionFeatureSnapshotV2("v2", "sensex", Start, 100m,
+            "Index momentum breakout", Direction.Buy, .9m, Neutral, "Candidate",
+            100m, 100m, 100m, 1m, 1m, 102m, 98m, 99m, 101m, ["Primary reason"], []);
+        var selection = new SensexEntrySelection(new(side, .7m,
+            "Sensex persistent directional thesis", ["Selected reason"]), true, true, null, null);
+
+        var receipt = SensexEntrySelectionPolicy.DescribeSelection(snapshot, selection, Bars);
+
+        Assert.Equal(selection.Candidate.Strategy, receipt.Strategy);
+        Assert.Equal(side, receipt.CandidateDirection);
+        Assert.Equal(.7m, receipt.CandidateConfidence);
+        Assert.Equal(side == Direction.Buy ? 99m : 101m, receipt.ProposedStop);
+        Assert.Contains("Selected reason", receipt.SupportingEvidence);
+        Assert.DoesNotContain("Primary reason", receipt.SupportingEvidence);
+        var rejected = SensexEntrySelectionPolicy.DescribeSelection(snapshot,
+            selection with { Candidate = selection.Candidate with { Direction = null } }, Bars);
+        Assert.Null(rejected.CandidateDirection);
+        Assert.Null(rejected.ProposedStop);
+        Assert.Null(rejected.ProposedTarget);
+        Assert.Equal("Scanning", rejected.SetupPhase);
+    }
+
     private static readonly DateTimeOffset Start = new(2026, 11, 4,
         3, 45, 0, TimeSpan.Zero);
     private static readonly StrategyPriceBar[] Bars = Enumerable.Range(0, 15)

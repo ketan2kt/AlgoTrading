@@ -173,3 +173,171 @@ The next implementation decision should be a bounded shared-context/routing expe
 6. Reject a candidate if chop savings depend on materially sacrificing directional profits. Set the acceptable trend-retention trade-off before examining the final holdout, not after seeing its winners.
 
 **Bottom line:** the system already has much of the required intelligence. The most defensible next design is consistent multi-timescale context and strategy routing, with separate volatility and entry readiness. The measured blanket filters are not suitable for deployment. A profitable adaptive replacement policy, balanced-range profitability and full four-regime portfolio comparison remain unproven; no code or deployment has been changed to imply otherwise.
+
+## Living trading knowledge base — 4 December 2026
+
+Purpose: retain what actual trades, previous changes and external research establish, including negative results. This is a seed/index into existing evidence, not a completed classification of every historical trade. The current all-three entry-consistency implementation and all-available-session comparison remain a separate active task; no new strategy change or benefit is established by this documentation.
+
+### Evidence levels and decision record
+
+Keep three labels distinct: external finding/hypothesis; observed local failure; locally tested policy result. Each pattern/change needs its market, regime, first actionable timestamp, actual entry timestamp and route, contemporaneous inputs, policy/build/configuration identity, supported replay interval, baseline parity status, after-cost daily difference, replacements, winners missed and adverse cases. Record implemented/tested/deployed/operationally verified separately. Link evidence rather than copy numbers across changing baselines. Keep rejected findings, not rejected executable code.
+
+| Knowledge | Evidence and scope | Decision |
+|---|---|---|
+| More breakout confirmation can worsen timing rather than cure weak entries. | The rejected Nov26 Bank low-efficiency/high-flip confirmation candidate displaced five modeled winners and introduced replacement losses; completed exploratory windows worsened by 19,433.67 after modeled costs. The original study has causal-universe/partial-window qualifications. [Full comparison and replacements](entry-and-replay-audit-2026-11-26.md). | Rejected candidate, not production logic. Do not repeat it as a new improvement or call removed-loser totals savings. |
+| A seemingly sensible Sensex location restriction can lose more than it saves. | The same study's controlled-pullback candidate worsened modeled completed windows by 241.35 and cut Nov17's winner. Not actual-ledger parity. [Evidence](entry-and-replay-audit-2026-11-26.md). | Candidate removed; do not restore as an untested filter. |
+| Targeted route consistency is different from a blanket momentum ban. | Dec4 accepted Nifty unreset-impulse and Sensex rejection/reclaim changes: original-policy replay independently matched all 11 actual positions. Combined counterfactual net -8,601.31 to +12,169.61, difference +20,770.92 after costs; this is modeled benefit, not realized money. Original Nifty 14:56 winner +4,075.36 was missed; two replacement Nifty trades net +2,818.52. [Detailed evidence](entry-path-reviews/full-day-replay-20261204.json). | User explicitly accepted this trade-off. It is part of the current main baseline, not a new gain to credit to subsequent work. Deployment was dispatched; operational completion has not been inspected here. |
+| Runtime delay can also make a timely setup late. | Dec4 exact input journals established serial cross-market waits in the old Sensex/Bank scheduler; new independent lanes and acquisition timestamps were tested. [Handover engineering evidence](handover.md). | Distinguish selection/confirmation delay from quote, database and submission delay. Do not try to repair infrastructure latency by tightening strategy thresholds. No financial improvement inferred from unit tests. |
+
+### External research reviewed, not directly imported as trading rules
+
+- [Osler, Currency Orders and Exchange-Rate Dynamics, New York Fed SR125](https://www.newyorkfed.org/research/staff_reports/sr125): evidence from a foreign-exchange dealing bank links clustered stop/take-profit orders to reversals near levels and acceleration after crossings. Relevance: test rejection versus accepted breakout, not a universal fade of resistance. Its FX results do not validate an Indian index-option rule.
+- [Osler, Stop-Loss Orders and Price Cascades, New York Fed SR150](https://www.newyorkfed.org/research/staff_reports/sr150.html): stop clusters can contribute to self-reinforcing price moves. This does not establish that a particular pullback deliberately targeted our stop, nor that every stop sweep should be bought.
+- [Lo, Mamaysky and Wang, Foundations of Technical Analysis](https://stuff.mit.edu/people/wangj/pap/LoMamayskyWang00.pdf): systematic pattern recognition found incremental information in some patterns in historical US equities. Use explicit causal pattern definitions, not hindsight candle descriptions or a claim of profitable Indian option execution.
+- [Bailey et al., The Probability of Backtest Overfitting](https://www.davidhbailey.com/dhbpapers/backtest-prob.pdf): searching many variations on the same history creates selection risk. Retain attempted/rejected variants and evaluate chronological unseen/forward sessions; repeatedly inspected dates are not an untouched holdout.
+
+### Research questions for the authorized entry-consistency work
+
+1. Does every route consume the same as-of setup identity, direction, originating evidence and invalidation? Can an alternate route relabel an already stale setup without new evidence?
+2. Was the move first actionable earlier, or was required evidence genuinely unavailable? Separate thesis direction, setup readiness and execution freshness; track loss of room without automatically betting against the move.
+3. Does a pullback provide new acceptance/reclaim evidence, or merely a brief bounce within rejection? Compare accepted continuation, failed breakout and structural reversal separately, without widening hard stops.
+4. Does a decision remain valid after quote acquisition/provider changes or a new completed candle? Production and historical adapters must use the same causal decision contract.
+5. Across every available market/date and supported partial interval, what are the after-cost net change, replacements, delays, missed winners and enlarged losers? Keep Nifty, Sensex and Bank results separate; external plausibility cannot substitute for these measurements.
+
+No automatic web ingestion, live AI supervisor, extra entry filter, risk change or deployment is implemented by this knowledge-base update.
+
+### Completed local entry-consistency comparison — 4 December follow-through
+
+Current baseline: main `d2d7e55`, including the previously accepted Nifty/Sensex changes. Their earlier +20,770.92 result is NOT counted again. No deployment.
+
+- **Shared correction, all three:** earlier candles can no longer become a claimed pullback solely because a later trigger moved the EMA/ATR reference. Each earlier candle uses its own completed prefix. Existing thresholds, stops, sizes, partials and profit protection are unchanged. Bank's targeted retry/opportunity rules remain intact. This corrects a demonstrated classification defect; it does not establish additional Bank/Sensex P&L.
+- **Nifty only:** production and historical adapters call the same `EvaluateNifty` entry policy, using the already existing pre-trigger extension calculation rather than allowing the trigger to move its own reference. The continuation ceiling stays 1.25ATR. No blanket morning/chop restriction or new indicator.
+- **Sensex evidence correction:** persist one decision snapshot AFTER final route selection. Previously a non-null preliminary momentum candidate could remain in the snapshot after a different route took ownership, while a null preliminary candidate could cause a duplicate snapshot when filled. Actual selected strategy/direction/confidence/reasons are now recorded consistently. This is descriptive, not a new admission rule.
+- **Rejected:** applying pre-trigger extension globally to Sensex/Bank. It delayed/replaced winners; e.g. SensexNov11's14:20 winner1,146.40 became a14:22 winner638.12, and BankNov20 modeled net9,816.73 became-7,044.77. The global-default change is removed; no rejected flag or disabled candidate remains in source.
+
+Replay inventory: all locally available dated quote archives, **17 dates November9–December4**, including late-start Nov9/Nov23 windows rather than treating absent opening catalogs as healthy zero-trade days.57 paired attempts:29 completed modeled windows,21 common completed-trade prefixes and7 unsupported attempts. Unsupported attempts are excluded, not counted as zero-profit evidence. Dates beforeNov9 have no qualifying option-book execution comparison in the retained corpus; this is not an October26–December4 full-actual-trade reproduction. Native spot/futures-volume inputs, identical dated contract/quantity/fee settings, causal opening-observed catalog; source gaps stop uncertain execution. No missing data is fabricated.
+
+The reusable `--compare-entry-studies` tool checks identical input keys/settings/universe/windows, includes replacement trades and changed fills, and moves both incomplete runs back to the same flat portfolio boundary.100 independent checks against the original serialized completed-position amounts reconcile exactly. [Every market/date, interval, fill and source hash](entry-consistency-replay-20261204.json).
+
+| Market | Paired supported-window net before | After | After-cost difference | Original winners missed/reduced |
+|---|---:|---:|---:|---:|
+| Nifty | -10,322.26 | -837.24 | +9,485.02 | 0 |
+| Sensex | -3,910.89 | -3,910.89 | 0.00 | 0 |
+| Bank Nifty | +54,726.53 | +54,726.53 | 0.00 | 0 |
+| Compared cohort | +40,493.39 | +49,978.40 | +9,485.02 | 0 |
+
+These are paired modeled window totals, NOT the actual account/session ledger or a profit forecast.130 baseline winners retained unchanged; no existing matched loser enlarged.223 before positions,222 after positions. Exact decimal sums are retained in JSON; displayed totals are rounded independently.
+
+Changed trades, after costs:
+- Nov25 Nifty14:41 25750PE: baseline-8,969.635; avoided entirely. That day's two existing winners+9,613.50/+7,587.49 retained; no replacement. Day Nifty8,231.35875→17,200.99375.
+- Dec3 Nifty12:45 25550PE: baseline-522.76 removed, replaced by12:47 same-contract entry-7.38; improvement+515.38, not522.76. Day Nifty-20,303.84→-19,788.46 in this model; these are NOT the original actual Nifty ledger totals.
+- Every other supported market/date comparison is unchanged. Dec4 shared-correction as-observed replay also completed with zero missing entry/exit/partial and exactly the same serialized result as the already accepted current-baseline proposal:11 positions/net12,169.61. That supplementary run preceded the Nifty-only anchor; the final Nifty anchor is separately covered by the native Dec4 comparison (unchanged). Do not call the supplementary run an original-policy actual-ledger match: the prior original-policy11/11 financial parity remains separate evidence.
+
+| Date | Combined supported cohort before | After | Difference |
+|---|---:|---:|---:|
+| Nov9 | 0.00 | 0.00 | 0.00 |
+| Nov11 | +10,078.70 | +10,078.70 | 0.00 |
+| Nov12 | +4,042.05 | +4,042.05 | 0.00 |
+| Nov13 | +8,745.97 | +8,745.97 | 0.00 |
+| Nov17 | +41,436.82 | +41,436.82 | 0.00 |
+| Nov18 | -3,447.82 | -3,447.82 | 0.00 |
+| Nov19 | +36,897.05 | +36,897.05 | 0.00 |
+| Nov20 | +43,388.57 | +43,388.57 | 0.00 |
+| Nov23 | +10,099.17 | +10,099.17 | 0.00 |
+| Nov25 | -15,698.85 | -6,729.22 | +8,969.64 |
+| Nov26 | -19,195.75 | -19,195.75 | 0.00 |
+| Nov27 | -50,336.77 | -50,336.77 | 0.00 |
+| Nov30 | -10,956.27 | -10,956.27 | 0.00 |
+| Dec1 | -3,001.25 | -3,001.25 | 0.00 |
+| Dec2 | -18,289.56 | -18,289.56 | 0.00 |
+| Dec3 | +419.14 | +934.52 | +515.38 |
+| Dec4 | +6,312.17 | +6,312.17 | 0.00 |
+
+Rows mix complete and common-prefix windows, not certified full-day totals; exact per-market intervals and unsupported attempts are in the linked JSON. The November9 zero is only a compared late supported window, not a whole-day zero-trade claim. Earlier unavailable option-book dates are not silently relabeled as completed replays.
+
+### Additional Sensex/Bank entry research — no qualifying improvement retained
+
+Decision at the end of that earlier phase: no additional financial improvement had qualified. The subsequent earlier-body-reclaim work below supersedes that unresolved outcome. No deployment; do not credit the previous Nifty benefit to the Sensex/Bank follow-up.
+
+The frozen baseline contains that previous local work. Every retained dated option-book input was tried:17dates Nov9–Dec4,38market/window attempts including the late Nov9/Nov23 windows. The final route trial has33supported comparisons (14completed modeled windows,19common flat completed-position prefixes);5unsupported attempts are excluded.166positions,100baseline winners. Before/after financials are modeled on identical dated settings, recorded books and costs, not the original ledger or certified full-day/month totals. No qualifying earlier option-book execution input is present in this retained corpus.
+
+| Tested change | Own matched baseline → candidate, after costs | Winner/replacement evidence | Decision |
+|---|---:|---|---|
+| Require a causally completed session pullback for the non-Nifty paths | 49,397.239 →45,810.845; **-3,586.394** | 8original winners displaced;15replacement positions included | Rejected/removed |
+| Combine the existing extended-trigger budget with mature-move/older-level room | 49,856.36725 →47,952.9695; **-1,903.39775** | 6original winners displaced/delayed;7replacement positions included | Rejected/removed |
+| Retain failed-breakout rebuild permission only while its level stays held | 50,815.64525 →50,815.64525; **0** | No financial changes | Trial removed; no improvement claimed |
+| Align opposing-entry chop/freshness definitions | 50,815.64525 →50,815.64525; **0** | No financial changes | Trial removed; no improvement claimed |
+| Prior-candle causal EMA/ATR reference for Sensex controlled pullbacks; existing Bank failed-auction guard on primary route | Sensex -3,910.8855 →-3,910.8855; Bank54,726.53075 →54,726.53075; **0** | All166positions/100winners unchanged;0replacements or enlarged matched losers | Trial removed; no improvement claimed |
+
+Different trial baselines reflect different conservative common supported prefixes when execution uncertainty changes; they are NOT additive gains or comparable actual-account balances. Earlier warmed-Sensex-EMA, broad Bank pullback-origin-budget and local-rotation retry trials also damaged directional winners and were removed.
+
+Concrete adverse examples prevent cherry-picking avoided losses:
+
+- Extended-room guard delayed SensexNov11's14:20 PE:1,146.40→638.1175 (-508.2825), and Nov20's11:42 CE:19,438.256→18,093.467 (-1,344.789). The latter still won, but the winner was cut short.
+- On BankNov25 it removed a10:41 CE winner5,600.095 and allowed an11:02 CE replacement -5,157.31375: **-10,757.40875**, not a saving.
+- BankDec2 improved -14,990.55125→-7,315.75375 under that same candidate: **+7,674.7975**, including its replacement loser -1,396.14125. This positive day does not rescue the candidate's winner damage elsewhere.
+
+The final zero-effect trial's complete daily inputs, intervals, module hashes, before/after positions and accounting are retained in [paired replay evidence](sensex-bank-entry-candidate-replay-20261204.json). Independently comparing complete serialized result objects found0differences in all38attempts, not merely offsetting positive/negative totals. Raw rejected packages/comparisons remain under `.local/sb-entry-20261204/`; no rejected executable code, candidate flags/tests or temporary diagnostic fields remain in the release worktree. Final retained-source unit suite1293/1293passes; strategies/risk/recorder were not deployed or changed by these rejected trials.
+
+### Earlier completed-pullback entries — retained locally, not deployed
+
+**Result: +9,345.6925 after modeled costs in matched supported windows, with no compared winner reduced or lost and no compared loser enlarged.** This is additional to the current LOCAL baseline, not a recomputation of the actual account. The previous Nifty improvement and already deployed changes are not credited again.
+
+Implemented an additive earlier entry, not a new veto of existing trades. The current fast continuation requires a completed close through the preceding candle's wick. A new body-reclaim opportunity can act earlier when:
+
+1. EMA direction and price progress already existed BEFORE the counter-colour pullback.
+2. The pullback holds the existing four-bar structural extreme, and the resumption does not make a new adverse extreme.
+3. A completed candle reclaims the counter-colour candle's entire body. No unfinished-candle anticipation.
+4. The existing1.25ATR pre-trigger extension/VWAP budget and every downstream admission, liquidity, cooldown, stop, sizing and protection rule still pass.
+
+Both selectors try this only AFTER existing candidates are absent. Bank retains its existing failed-auction, freshness and shared-context gates and position strategy. Sensex permits this weaker, earlier confirmation only outside the existing range-like classification and within the existing1.5ATR EMA9 extension budget. In choppy/extended Sensex conditions its normal confirmed routes remain available. Nifty does not call the new method; its previous fix is preserved. No exit/risk/recorder/live-switch changes.
+
+#### All available dated inputs and after-cost outcome
+
+Final frozen policy was replayed on all17retained dated option-book inputs Nov9–Dec4, including late Nov9/Nov23 windows:38paired attempts,33supported comparisons =13completed modeled windows +20common flat completed-position prefixes;5unsupported attempts are excluded. These are native-bar current-policy simulations, not original-ledger financial parity. [Every dated interval, original/candidate position, winner match and module/input identity](earlier-sensex-bank-entry-verified-20261204.json).
+
+| Market | Matched-window baseline net | New net | After-cost improvement |
+|---|---:|---:|---:|
+| Bank Nifty | 56,518.761 | 64,858.316 | **+8,339.555** |
+| Sensex | -3,910.8855 | -2,904.748 | **+1,006.1375** |
+| Compared cohort | 52,607.8755 | 61,953.568 | **+9,345.6925** |
+
+162baseline positions→163new positions. All98compared baseline winners retain at least their original net:95same-entry winners unchanged,3uniquely matched same-contract winners enter earlier with higher net. All64compared losers remain unchanged. No losing trade was simply excluded to manufacture a benefit; direct losses avoided=0. One additional winning trade contributes7,269.355 and the three earlier winners contribute2,076.3375. The comparator deliberately still lists the3different-entry winners under identity-based`MissedWinners`; the final report adds explicit`EarlierWinnerReplacements`,`UnmatchedWinners`(0),`ReducedSameEntryWinners`(0) and`WinnersPreserved`(98), rather than hiding raw accounting. Unique matching rejects lower net, different size and ambiguous one-to-many assignments;7accounting tests PASS after the full strategy suite.
+
+| Trade / actual modeled fill times IST | Original net | New net | Difference |
+|---|---:|---:|---:|
+| BankNov11 61100PE, added fill12:24:13 | No position | +7,269.355 | +7,269.355 |
+| BankNov17 61900CE,09:45:06→09:44:24 | +4,296.01825 | +4,298.98575 | +2.9675 |
+| BankDec3 63300PE,11:46:35→11:41:19 | +4,530.51375 | +5,597.74625 | +1,067.2325 |
+| SensexNov17 82700PE,14:46:06→14:45:02 | +1,191.005 | +2,197.1425 | +1,006.1375 |
+
+The added BankNov11 opportunity was decided12:23, admitted12:23:03, and fills only12:24:13 when the model finds full displayed liquidity. Its7,637.145 gross minus367.79 modeled costs gives7,269.355 net. Do not portray its decision time as an immediate broker fill or the cohort as actual booked money.
+
+| Date | Sensex net change | Bank Nifty net change |
+|---|---:|---:|
+| Nov9 | 0, late supported prefix only | Unsupported |
+| Nov11 | 0 | +7,269.355 |
+| Nov12 | 0 | 0 |
+| Nov13 | 0 | 0 |
+| Nov17 | +1,006.1375 | +2.9675 |
+| Nov18 | 0 | 0 |
+| Nov19 | 0 | 0 |
+| Nov20 | 0 | 0 |
+| Nov23 | 0, late supported prefix only | 0, late supported prefix only |
+| Nov25 | 0 | 0 |
+| Nov26 | 0 | 0 |
+| Nov27 | 0 | 0 |
+| Nov30 | 0 | 0 |
+| Dec1 | 0 | 0 |
+| Dec2 | 0 | 0 |
+| Dec3 | 0 | +1,067.2325 |
+| Dec4 | 0 | 0 |
+
+The BankDec3 candidate later opens a12:04PE whose12:19exit is unsupported; BOTH arms are conservatively clipped before that position. Its later tail is outside this winner-preservation result, not silently counted as saved profit. This changes that date's compared baseline to5,420.81325, not its old full modeled3,628.583; never subtract unequal windows. The previous zero-effect cohort had166positions/14full windows; this cohort has162baseline positions/13full windows because the common boundary changes. Exact intervals in JSON control the totals; a zero above does not certify a whole missing/uncertain session. These development dates are not an untouched out-of-sample holdout.
+
+#### Verification and disposition
+
+- Independent exact-decimal audit reconciled325original/candidate gross-cost-net identities, all33source position sums, total difference,98winners and64unchanged losers. Earlier replacements require the same contract/strategy/original size, an earlier entry overlapping the old opportunity, and at least the old net; each match is unique.
+- Final source Application SHA256`7813A69FAF0A47D7FFD659D58C38FE84F56997D8ECCBF0C377C2E720B3EA4641` equals the frozen final replay module. Full1311unit tests PASS, including18mirrored new pattern/routing/chop/budget/active-position tests;38affected entry/risk/protection/market contracts PASS. Complete NiftyNov25 andDec3 serialized result objects remain exactly unchanged.
+- Rejected broad-body variants are not separate retained branches/flags. The first variant added Sensex losses2,023.2575 and4,436.7825; the retained Sensex readiness uses existing chop and extension definitions to reject those NEW weaker confirmations without vetoing old entries. Earlier failed filter experiments remain evidence only. Existing diagnostic now explicitly supports native context timelines without a ledger (`ledgerAvailable:false`), verified on allthree markets forNov11/13/17, with no fabricated trade records.
+- **Implemented and tested locally; no commit/push/deployment or production mutation.** No operational or future-session profitability claim. Retained raw final runs/packages/tests: `.local/sb-entry-20261204/qualified-body*`.

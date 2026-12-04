@@ -11,7 +11,9 @@ internal static class MarketContextStudy
     internal static void Run(string directory, string date, string output)
     {
         using var charts = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"chart-inputs.json")));
-        using var ledger = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,$"trades-{date}.json")));
+        var ledgerPath = Path.Combine(directory,$"trades-{date}.json");
+        using var ledger = File.Exists(ledgerPath) ? JsonDocument.Parse(File.ReadAllText(ledgerPath)) : null;
+        JsonElement[] recordedTrades = ledger?.RootElement.GetProperty("trades").EnumerateArray().ToArray() ?? [];
         var day = DateOnly.Parse(date, System.Globalization.CultureInfo.InvariantCulture);
         var records = new List<object>();
         var timelines = new List<object>();
@@ -26,7 +28,7 @@ internal static class MarketContextStudy
                 .OrderBy(b=>b.OpenTimeUtc).ToArray();
             for(var n=1;n<=bars.Length;n++)
                 timelines.Add(new{market,context=SharedMarketContextPolicy.Analyze(bars.Take(n).ToArray())});
-            foreach(var trade in ledger.RootElement.GetProperty("trades").EnumerateArray()
+            foreach(var trade in recordedTrades
                 .Where(t=>t.GetProperty("market").GetString()!.Replace("-","").Equals(market.Replace("-",""),StringComparison.OrdinalIgnoreCase)))
             {
                 var strategy=trade.GetProperty("strategy").GetString()!;
@@ -46,7 +48,7 @@ internal static class MarketContextStudy
                     actualNet=trade.GetProperty("netRealisedPnl").GetDecimal(),context,admission});
             }
         }
-        File.WriteAllText(output,JsonSerializer.Serialize(new{date,version=SharedMarketContextPolicy.Version,
-            scope="Causal context classification at recorded entries; added entry selection applies to BANKNIFTY ONLY. Nifty/Sensex context is descriptive. Entry exclusion only, not replacement-entry portfolio P&L. Futures/option admission, exits, costs and original history receipts are separate.",records,timelines},JsonOptions));
+        File.WriteAllText(output,JsonSerializer.Serialize(new{date,version=SharedMarketContextPolicy.Version,ledgerAvailable=ledger is not null,
+            scope="Causal context diagnostics only. A missing ledger omits recorded-entry classifications, not the native-bar timelines. The legacy Bank breakout-admission diagnostic is not the complete entry path. No replacement-entry portfolio or financial benefit is inferred here; use the chronological replay comparison.",records,timelines},JsonOptions));
     }
 }

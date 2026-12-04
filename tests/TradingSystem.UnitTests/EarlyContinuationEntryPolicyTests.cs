@@ -40,6 +40,53 @@ public sealed class EarlyContinuationEntryPolicyTests
         Assert.Contains(decision.Reasons, reason => reason.Contains("wrong side of VWAP"));
     }
 
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
+    public void TriggerCannotReclassifyAnUninterruptedMoveAsAnEarlierPullback(Direction direction)
+    {
+        var bars = Enumerable.Range(0, 12).Select(index =>
+        {
+            var close = 100m + index * .8m;
+            return new StrategyPriceBar(DateTimeOffset.UnixEpoch.AddMinutes(index),
+                close - .2m, close + .1m, close - .3m, close);
+        }).ToArray();
+        if (direction == Direction.Sell)
+            bars = bars.Select(bar => bar with { Open = 200m - bar.Open,
+                High = 200m - bar.Low, Low = 200m - bar.High,
+                Close = 200m - bar.Close }).ToArray();
+
+        // Isolate the pullback classification from the extension anchor. The old
+        // latest-EMA comparison called this all-directional sequence a pullback.
+        var decision = EarlyContinuationEntryPolicy.Evaluate(bars,
+            anchorExtensionBeforeTrigger: false);
+
+        Assert.Null(decision.Direction);
+        Assert.Contains(decision.Reasons, reason => reason.Contains("after a pullback"));
+    }
+
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
+    public void NiftyTriggerCannotMoveItsOwnExtensionReference(Direction direction)
+    {
+        decimal[] closes = [100m, 101m, 100.8m, 101m, 102m];
+        var bars = closes.Select((close, index) =>
+        {
+            var open = index == 0 ? close : closes[index - 1];
+            return new StrategyPriceBar(DateTimeOffset.UnixEpoch.AddMinutes(index),
+                open, Math.Max(open, close) + .1m, Math.Min(open, close) - .1m, close);
+        }).ToArray();
+        if (direction == Direction.Sell)
+            bars = bars.Select(bar => bar with { Open = 200m - bar.Open,
+                High = 200m - bar.Low, Low = 200m - bar.High,
+                Close = 200m - bar.Close }).ToArray();
+
+        Assert.Equal(direction, EarlyContinuationEntryPolicy.Evaluate(bars).Direction);
+        Assert.Null(EarlyContinuationEntryPolicy.EvaluateNifty(bars).Direction);
+        Assert.Equal(direction, EarlyContinuationEntryPolicy.EvaluateNifty(Bars(direction)).Direction);
+    }
+
     private static StrategyPriceBar[] Bars(Direction direction)
     {
         var closes = direction == Direction.Buy

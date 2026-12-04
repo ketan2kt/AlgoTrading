@@ -504,7 +504,7 @@ internal sealed partial class AutomatedPaperTradingService(
         var signal = strategyEvaluation.Signal;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);
-        var earlyContinuation = EarlyContinuationEntryPolicy.Evaluate(
+        var earlyContinuation = EarlyContinuationEntryPolicy.EvaluateNifty(
             strategyContext.RecentCandles, vwap);
         if (earlyContinuation.Direction is { } earlyDirection &&
             (signal is null || signal.Direction == earlyDirection &&

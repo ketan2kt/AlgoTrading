@@ -1,0 +1,16 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-04T15:44:07.4493637+05:30",
+  "market": "sensex", "from": "2026-12-04", "to": "2026-12-04",
+  "removeStrategies": ["__no_removed_path__"],
+  "historicalRegularEntries": 7, "historicallyRemoved": 0, "historicallyRetained": 7,
+  "strategyBreakdown": [
+    {"strategy":"Sensex early pullback resumption","count":4,"removed":false},
+    {"strategy":"Sensex controlled early pullback","count":1,"removed":false},
+    {"strategy":"Sensex directional pullback participation","count":1,"removed":false},
+    {"strategy":"Sensex persistent directional thesis","count":1,"removed":false}
+  ],
+  "evidenceReusedFrom": ".local/trade-analysis-20261204/daily-trades-production.json",
+  "financialComparison": "docs/entry-consistency-replay-20261204.json",
+  "limitation": "Reused closed-session read-only production export, not a new query. No whole strategy is removed. The shared pullback classification and selected-candidate receipt are corrected; tested Sensex portfolio P&L is unchanged. Historical route counts are not financial proof. Risk/exit controls remain unchanged."
+}

@@ -401,10 +401,6 @@ internal sealed partial class MultiMarketPaperTradingService(
                 openingV2.Min(value => value.Low), researchStopV2, researchTargetV2,
                 [.. decision.Reasons, .. multiTimeframeV2.Evidence], []);
             decisionSnapshotV2 = snapshotV2;
-            db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
-                latest.OpenTimeUtc, "DecisionSnapshot:v2", decision.Confidence,
-                JsonSerializer.Serialize(snapshotV2)));
-            await db.SaveChangesAsync(cancellationToken);
         }
         var supplementalSensexEntry = false;
         var persistentDirectionalEntry = false;
@@ -438,6 +434,12 @@ internal sealed partial class MultiMarketPaperTradingService(
                 selection.Candidate.Reasons);
             supplementalSensexEntry = selection.Supplemental;
             persistentDirectionalEntry = selection.PersistentDirectional;
+            decisionSnapshotV2 = SensexEntrySelectionPolicy.DescribeSelection(
+                decisionSnapshotV2!, selection, priceBars);
+            db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
+                latest.OpenTimeUtc, "DecisionSnapshot:v2", decision.Confidence,
+                JsonSerializer.Serialize(decisionSnapshotV2)));
+            await db.SaveChangesAsync(cancellationToken);
         }
         if (decision.Direction is null)
         {
@@ -893,26 +895,6 @@ internal sealed partial class MultiMarketPaperTradingService(
             })));
         if (market == TradingMarketCatalog.Sensex)
         {
-            if (decisionSnapshotV2?.CandidateDirection is null)
-            {
-                var linkedAtr = AverageTrueRange(candles.TakeLast(15).ToArray());
-                var linkedSnapshot = decisionSnapshotV2! with
-                {
-                    Strategy = recordedStrategy,
-                    CandidateDirection = decision.Direction,
-                    CandidateConfidence = decision.Confidence,
-                    SetupPhase = supplementalSensexEntry ? "SensexSetupCandidate" : "Candidate",
-                    ProposedStop = decision.Direction == Direction.Buy
-                        ? latest.Close - linkedAtr : latest.Close + linkedAtr,
-                    ProposedTarget = decision.Direction == Direction.Buy
-                        ? latest.Close + linkedAtr : latest.Close - linkedAtr,
-                    SupportingEvidence = [.. decision.Reasons,
-                        $"Linked to opened Sensex paper position {position.Id:N}."]
-                };
-                db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
-                    latest.OpenTimeUtc, "DecisionSnapshot:v2", decision.Confidence,
-                    JsonSerializer.Serialize(linkedSnapshot)));
-            }
             db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
                 latest.OpenTimeUtc, "TradeResearchLink:v2", decision.Confidence,
                 JsonSerializer.Serialize(new

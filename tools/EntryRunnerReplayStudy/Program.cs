@@ -5,6 +5,12 @@ using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
 
+if (args.Length == 4 && args[0] == "--compare-entry-studies")
+{
+    EntryStudyComparison.Run(args[1], args[2], args[3]);
+    return;
+}
+
 if (args.Length == 6 && args[0] == "--audit-observed-fills")
 {
     ObservedSessionReplayStudy.AuditReplacementFills(args[1], args[2], args[3], args[4], args[5]);

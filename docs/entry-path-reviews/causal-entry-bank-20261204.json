@@ -1,0 +1,11 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-04T15:44:07.4493637+05:30",
+  "market": "bank-nifty", "from": "2026-12-04", "to": "2026-12-04",
+  "removeStrategies": ["__no_removed_path__"],
+  "historicalRegularEntries": 2, "historicallyRemoved": 0, "historicallyRetained": 2,
+  "strategyBreakdown": [{"strategy":"Bank index directional breakout","count":2,"removed":false}],
+  "evidenceReusedFrom": ".local/trade-analysis-20261204/daily-trades-production.json",
+  "financialComparison": "docs/entry-consistency-replay-20261204.json",
+  "limitation": "Reused closed-session read-only production export, not a new query. No whole strategy is removed. Shared pullback classification is corrected; existing Bank-specific retry and opportunity guards remain intact. Tested Bank portfolio P&L is unchanged. The broad pre-trigger extension candidate damaged winners and was not retained for Bank."
+}

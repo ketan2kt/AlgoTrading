@@ -16,8 +16,32 @@ public sealed record SensexEntrySelection(SensexEntryCandidate Candidate,
 
 public static class SensexEntrySelectionPolicy
 {
-    public const string Version = "sensex-entry-selection-v5-rejection-reclaim";
+    public const string Version = "sensex-entry-selection-v6-ready-body-reclaim/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion;
     public const decimal MaximumPersistentEntryExtensionAtr = 1.50m;
+
+    // The selected route, not the preliminary momentum candidate, owns the
+    // decision receipt. This is descriptive only and cannot admit a trade.
+    public static DecisionFeatureSnapshotV2 DescribeSelection(DecisionFeatureSnapshotV2 snapshot,
+        SensexEntrySelection selection, IReadOnlyList<StrategyPriceBar> bars)
+    {
+        var candidate = selection.Candidate;
+        var atr = snapshot.Price * snapshot.AtrPercent / 100m;
+        return snapshot with
+        {
+            Strategy = candidate.Strategy,
+            CandidateDirection = candidate.Direction,
+            CandidateConfidence = candidate.Confidence,
+            SetupPhase = candidate.Direction is null ? "Scanning" :
+                selection.Supplemental ? "SensexSetupCandidate" : "Candidate",
+            ProposedStop = candidate.Direction is null ? null :
+                candidate.Direction == Direction.Buy ? snapshot.Price - atr : snapshot.Price + atr,
+            ProposedTarget = candidate.Direction is null ? null :
+                candidate.Direction == Direction.Buy ? snapshot.Price + atr : snapshot.Price - atr,
+            SupportingEvidence = [.. candidate.Reasons, .. MultiTimeframeDecisionPolicy.Analyze(
+                bars, candidate.Direction, snapshot.OpeningRangeHigh, snapshot.OpeningRangeLow).Evidence]
+        };
+    }
+
     public static SensexEntrySelection Evaluate(
         SensexEntryCandidate primary,
         IReadOnlyList<StrategyPriceBar> bars,
@@ -96,6 +120,7 @@ public static class SensexEntrySelectionPolicy
             if (!supplemental && !hasActivePosition)
             {
                 var continuation = EarlyContinuationEntryPolicy.Evaluate(bars, vwap);
+                if (continuation.Direction is null) continuation = EvaluateBodyReclaim(bars,vwap);
                 if (continuation.Direction is not null)
                 {
                     candidate = new(continuation.Direction.Value, continuation.Confidence,
@@ -159,5 +184,24 @@ public static class SensexEntrySelectionPolicy
         }
         return new(candidate, supplemental, persistent,
             earlyCandidate, earlyAssessment);
+    }
+
+    // Entering before the rejection wick clears is eligible only inside the
+    // existing Sensex extension budget and outside the existing range-like
+    // classification. A weaker body-only reclaim is not a chop escape.
+    // This readiness belongs to the NEW earlier opportunity, not a veto of any
+    // existing wick-confirmed entry, primary signal or already-open position.
+    private static EarlyContinuationDecision EvaluateBodyReclaim(IReadOnlyList<StrategyPriceBar> bars, decimal vwap)
+    {
+        var early = EarlyContinuationEntryPolicy.EvaluateBodyReclaim(bars,vwap);
+        if (early.Direction is not { } direction) return early;
+        if (MiddayChopConfirmationPolicy.IsRangeLike(bars))
+            return early with {Direction=null,Reasons=[..early.Reasons,
+                "Sensex rotating structure requires the existing wick-confirmed entry; a body-only reclaim is not a range escape."]};
+        var extension = PersistentDirectionalThesisAnalyzerV1.EntryExtensionAtr(bars);
+        if (extension is null || extension>MaximumPersistentEntryExtensionAtr)
+            return early with {Direction=null, Reasons=[..early.Reasons,
+                "The earlier Sensex body reclaim exceeds the existing EMA9 extension budget; wait for the existing confirmed entry routes."]};
+        return early;
     }
 }
