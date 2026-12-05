@@ -22,6 +22,24 @@ public static class BankIndexPreQuoteGatePolicy
     {
         var chop = MiddayChopConfirmationPolicy.EvaluateObservedPath(completedSession,
             direction, candleIntervalSeconds);
+        if (!chop.Permitted && !chop.ConfirmationInvalidated &&
+            SharedMarketContextPolicy.Analyze(completedSession, candleIntervalSeconds).Direction == direction &&
+            EarlyContinuationEntryPolicy.EvaluateHeldBaseReclaim(completedSession).Direction == direction)
+            chop = new(true, true,
+                ["The established direction has a completed held-base reclaim inside its pre-trigger budget; the specific one-minute resumption is ready without another five-minute wait."]);
+        if (chop.Applies && chop.Permitted && chop.ConfirmationLevel is { } level &&
+            chop.ConfirmedAtUtc is { } confirmedAt &&
+            SharedMarketContextPolicy.Analyze(completedSession, candleIntervalSeconds).Direction == direction)
+        {
+            // Retaining a broader directional thesis does not preserve an entry
+            // whose specific confirmation has failed in locally rotating trade.
+            // New/unestablished trends retain their original acceptance path.
+            var sign = direction == Direction.Buy ? 1m : -1m;
+            if (completedSession.Where(b => b.OpenTimeUtc >= confirmedAt)
+                .Any(b => sign * (b.Close - level) < 0m))
+                chop = chop with { Permitted = false, Reasons =
+                    ["The retained Bank directional thesis is locally rotating and its five-minute entry confirmation lost its level. Wait for fresh acceptance; the broader direction and existing positions are unchanged."] };
+        }
         var location = MarketLocationPolicy.Evaluate(completedSession,
             previousSession, direction, atr, openingRangeHigh, openingRangeLow);
         if (completedSession.Count > 0)

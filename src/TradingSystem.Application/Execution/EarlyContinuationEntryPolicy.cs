@@ -18,11 +18,76 @@ public static class EarlyContinuationEntryPolicy
     public const string Version = "early-pullback-resumption-v2-causal-pullback";
     public const string NiftyVersion = Version + "/nifty-pre-trigger-extension";
     public const string BodyReclaimVersion = "completed-pullback-body-reclaim-v1";
+    public const string HeldBaseVersion = "completed-held-base-reclaim-v1";
     public const int MinimumBars = 5;
     public const decimal MaximumExtensionAtr = 1.25m;
 
     public static EarlyContinuationDecision EvaluateNifty(IReadOnlyList<StrategyPriceBar> source,
         decimal vwap = 0m) => Evaluate(source, vwap, anchorExtensionBeforeTrigger: true);
+
+    // A two/three-candle pullback need not wait for the next five-minute bucket
+    // if it holds the established swing and its entire body base is reclaimed.
+    // This is a distinct completed pattern, not a relaxed breakout threshold.
+    public static EarlyContinuationDecision EvaluateHeldBaseReclaim(IReadOnlyList<StrategyPriceBar> source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source.Count < 15) return Reject("Waiting for a completed held pullback base.");
+        var tail = source.TakeLast(16).ToArray();
+        var cadence = tail[^1].OpenTimeUtc-tail[^2].OpenTimeUtc;
+        if (cadence.TotalSeconds is not (60 or 300) ||
+            tail.Zip(tail.Skip(1)).Any(p=>p.Second.OpenTimeUtc-p.First.OpenTimeUtc!=cadence) ||
+            tail.Any(b=>b.Close<=0m || b.High<Math.Max(b.Open,b.Close) || b.Low>Math.Min(b.Open,b.Close)))
+            return Reject("The held pullback needs continuous valid completed bars.");
+        var latest=source[^1];
+        var prefix=source.SkipLast(1).TakeLast(12).ToArray();
+        var fast=TechnicalIndicators.ExponentialMovingAverage(prefix.Select(b=>b.Close).ToArray(),3);
+        var previousAtr=Atr(prefix);var currentAtr=Atr(source.TakeLast(12).ToArray());
+        if(previousAtr<=0m || currentAtr<=0m || Math.Abs(latest.Close-fast)>MaximumExtensionAtr*currentAtr)
+            return Reject("The held-base reclaim exceeds the pre-trigger entry budget.");
+        foreach(var length in new[]{2,3})
+        {
+            var preceding=source.Take(source.Count-length-1).ToArray();
+            var before=preceding.TakeLast(12).ToArray();
+            if(before.Length<5)continue;
+            var closes=before.Select(b=>b.Close).ToArray();var atr=Atr(before);
+            if(atr<=0m)continue;
+            var preFast=TechnicalIndicators.ExponentialMovingAverage(closes,3);
+            var preSlow=TechnicalIndicators.ExponentialMovingAverage(closes,5);
+            var progress=closes[^1]-closes[^4];
+            Direction? direction=preFast>preSlow && progress>=.30m*atr ? Direction.Buy :
+                preFast<preSlow && progress<=-.30m*atr ? Direction.Sell : null;
+            if(direction is null)continue;
+            var sign=direction==Direction.Buy ? 1m:-1m;
+            // The held base must escape the completed five-minute range. Its
+            // candle colour is not a veto when the completed trigger itself
+            // establishes progress beyond that range in the retained direction.
+            var five=MiddayChopConfirmationPolicy.AggregateFiveMinuteBars(preceding,(int)cadence.TotalSeconds).TakeLast(2).ToArray();
+            if(five.Length!=2 || five[1].OpenTimeUtc-five[0].OpenTimeUtc!=TimeSpan.FromMinutes(5) ||
+                sign*(latest.Close-five[0].Close)<=0m)continue;
+            // Reclaiming a small pause inside the supporting five-minute candle
+            // is not yet continuation. The completed trigger must clear that
+            // candle's directional extreme, without waiting for another bucket.
+            var continuationLevel=direction==Direction.Buy ? five[1].High:five[1].Low;
+            if(sign*(latest.Close-continuationLevel)<=0m)continue;
+            var acceptedBoundary=direction==Direction.Buy ? five[1].Low:five[1].High;
+            if(source.Skip(preceding.Length).Any(b=>sign*(b.Close-acceptedBoundary)<0m))continue;
+            var pause=source.Skip(source.Count-length-1).Take(length).ToArray();
+            var swing=direction==Direction.Buy ? before.TakeLast(4).Min(b=>b.Low) : before.TakeLast(4).Max(b=>b.High);
+            var held=direction==Direction.Buy ? pause.All(b=>b.Low>swing) && latest.Low>=pause[^1].Low :
+                pause.All(b=>b.High<swing) && latest.High<=pause[^1].High;
+            var body=direction==Direction.Buy ? pause.Max(b=>Math.Max(b.Open,b.Close)) : pause.Min(b=>Math.Min(b.Open,b.Close));
+            if(!held || !pause.Any(b=>sign*(b.Close-b.Open)<0m) ||
+                sign*(pause[^1].Close-pause[0].Open)>=0m || sign*(latest.Close-latest.Open)<=0m ||
+                sign*(latest.Close-body)<=0m)continue;
+            var stop=direction==Direction.Buy ? pause.Min(b=>b.Low)-.10m*previousAtr : pause.Max(b=>b.High)+.10m*previousAtr;
+            var risk=sign*(latest.Close-stop);
+            if(stop<=0m || risk<=0m)continue;
+            return new(direction,.55m,stop,latest.Close+sign*1.8m*risk,
+                ["Direction preceded the multi-candle pullback; the protected swing remained intact.",
+                 "A completed candle reclaimed the entire held body base inside the pre-trigger extension budget."]);
+        }
+        return Reject("No completed held-base reclaim is ready.");
+    }
 
     // A counter-colour pullback can have an upper/lower rejection wick. The
     // first close reclaiming its BODY can establish resumption before a later

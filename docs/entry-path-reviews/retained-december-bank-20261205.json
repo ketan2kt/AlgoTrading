@@ -1,0 +1,39 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-05T09:58:19.7284310+00:00",
+  "market": "bank-nifty",
+  "from": "2026-12-01",
+  "to": "2026-12-04",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 21,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 21,
+  "sessions": [
+    {
+      "Date": "2026-12-01",
+      "RegularEntries": 4
+    },
+    {
+      "Date": "2026-12-02",
+      "RegularEntries": 6
+    },
+    {
+      "Date": "2026-12-03",
+      "RegularEntries": 9
+    },
+    {
+      "Date": "2026-12-04",
+      "RegularEntries": 2
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Bank index directional breakout",
+      "count": 21,
+      "removed": false
+    }
+  ],
+  "limitation": "Historical path use is not proof of future signals, executable fills, or profitability."
+}

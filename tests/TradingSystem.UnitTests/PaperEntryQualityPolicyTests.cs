@@ -94,7 +94,7 @@ public sealed class PaperEntryQualityPolicyTests
     }
 
     [Fact]
-    public void MatureEmaCannotLaunderAnUnresetImpulseButFreshRetestAndEstablishedRegimeKeepTheirRoutes()
+    public void MatureEmaNeedsAnActualResetEvenInStrongRegimeButFreshRetestKeepsItsRoute()
     {
         var bars = Enumerable.Range(0, 20).Select(i => new StrategyPriceBar(
             DateTimeOffset.UnixEpoch.AddMinutes(i), 100m, 101m, 99m, 100m)).ToArray();
@@ -107,8 +107,10 @@ public sealed class PaperEntryQualityPolicyTests
                 .8m, 3m, true, source ?? bars);
         Assert.False(Check("exploration-ema-pullback-continuation").Permitted);
         Assert.True(Check("intraday-range-breakout-retest").Permitted);
-        Assert.True(Check("exploration-ema-pullback-continuation", true).Permitted);
+        Assert.False(Check("exploration-ema-pullback-continuation", true).Permitted);
         bars[^2] = bars[^2] with { Close = 105.9m, Low = 105.9m };
+        Assert.False(Check("exploration-ema-pullback-continuation").Permitted);
+        bars[^2] = bars[^2] with { Close = 100m, Low = 99m };
         Assert.True(Check("exploration-ema-pullback-continuation").Permitted);
     }
 

@@ -81,6 +81,33 @@ public sealed class MiddayChopConfirmationPolicyTests
         Assert.True(result.Permitted);
     }
 
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
+    public void FullCandleRejectionNeedsTwoClosesButOrdinaryPullbackDoesNot(Direction direction)
+    {
+        var bars = MinutesFromFiveMinuteCloses([100m, 100.2m, 100.4m],
+            [100.5m, 100.8m, 101m], [101m, 101.5m, 102m]);
+        var at = bars[^1].OpenTimeUtc.AddMinutes(1);
+        var boundary = bars.TakeLast(5).Min(b => b.Low);
+        List<StrategyPriceBar> Mirror(List<StrategyPriceBar> values) => direction == Direction.Buy ? values :
+            values.Select(b => b with { Open = 300m - b.Open, High = 300m - b.Low,
+                Low = 300m - b.High, Close = 300m - b.Close }).ToList();
+        bool Permits() => MiddayChopConfirmationPolicy.ConfirmCompletedStructure(Mirror(bars), direction, 60).Permitted;
+        bars.Add(new(at, 104m, 105m, boundary - 1m, boundary + .1m));
+        Assert.True(Permits()); // Wick through boundary, close inside: not invalidated.
+        bars[^1] = bars[^1] with { Close = boundary - .1m };
+        Assert.False(Permits());
+        Assert.True(MiddayChopConfirmationPolicy.ConfirmCompletedStructure(
+            Mirror(bars), direction, 60).ConfirmationInvalidated);
+        bars.Add(new(at.AddMinutes(1), boundary - .1m, boundary + 1m, boundary - .2m, boundary + .1m));
+        Assert.False(Permits()); // One reclaimed close is not two-close acceptance.
+        bars.Add(new(at.AddMinutes(2), boundary + .1m, boundary + 1m, boundary, boundary + .2m));
+        Assert.True(Permits());
+        Assert.False(MiddayChopConfirmationPolicy.ConfirmCompletedStructure(
+            Mirror(bars), direction, 60).ConfirmationInvalidated);
+    }
+
     private static List<StrategyPriceBar> MinutesFromFiveMinuteCloses(
         decimal[] first, decimal[] second, decimal[] third)
     {

@@ -1,0 +1,652 @@
+{
+  "date": "2026-12-05",
+  "state": "Implemented and locally tested; not published or deployed",
+  "baselineRef": "fb95ec28ab8efc50b034eda237588dfb56dcd19b + previously accepted local confirmation fixes",
+  "baselineApplicationSha256": "F45C0DE445ECD4653392495B80A305009B7D233151225584694E7B7F12935A93",
+  "candidateApplicationSha256": "E1B33F569061AACC4915723323ECCA1354BB17DF96C7E1C6F734E38128EAA732",
+  "scope": "Native completed-bar execution research, identical dated settings/books, not actual ledger parity. All retained execution-capable dates Nov9-Dec4. Unsupported intervals have no assigned P&L.",
+  "change": "Bank only: an already-selected continuation may use a completed held-base reclaim clearing its supporting completed 5m extreme, instead of waiting another 5m bucket. Retained thesis alone or a reclaim inside that candle is insufficient. Existing whole-candle invalidation cannot be overridden.",
+  "main": {
+    "comparison": "verified-comparison.json",
+    "attempts": 57,
+    "supported": 50,
+    "unsupported": 7,
+    "unpaired": 0,
+    "completeModeledWindows": 28,
+    "commonFlatPrefixes": 22,
+    "netBefore": "95645.57512500000000000000000",
+    "netAfter": "120186.74162500000000000000000",
+    "afterCostDifference": "24541.16650000000000000000000",
+    "positionsBefore": 217,
+    "positionsAfter": 217,
+    "originalWinners": 130,
+    "winnersPreserved": 130,
+    "missedOrReducedWinners": 0,
+    "enlargedMatchedLosers": 0,
+    "identicalMatchedPositions": 216,
+    "closedTradeDrawdownBefore": "134054.8722500000000000000000000",
+    "closedTradeDrawdownAfter": "122255.5355000000000000000000000",
+    "byIndex": {
+      "nifty": {
+        "before": "13162.4121249999999999999999997",
+        "after": "13162.4121249999999999999999997",
+        "difference": "0E-25"
+      },
+      "sensex": {
+        "before": "4804.439500",
+        "after": "4804.439500",
+        "difference": "0.000000"
+      },
+      "bank-nifty": {
+        "before": "77678.723500",
+        "after": "102219.890000",
+        "difference": "24541.166500"
+      }
+    },
+    "daily": {
+      "2026-11-09": {
+        "nifty": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        },
+        "sensex": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        }
+      },
+      "2026-11-11": {
+        "bank-nifty": {
+          "before": "12150.931750",
+          "after": "12150.931750",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "9550.561250",
+          "after": "9550.561250",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "9646.217500",
+          "after": "9646.217500",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-12": {
+        "bank-nifty": {
+          "before": "-2271.475000",
+          "after": "-2271.475000",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "7937.57750",
+          "after": "7937.57750",
+          "difference": "0.00000"
+        },
+        "sensex": {
+          "before": "-1624.052500",
+          "after": "-1624.052500",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-13": {
+        "bank-nifty": {
+          "before": "-1693.303750",
+          "after": "-1693.303750",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "11990.438125",
+          "after": "11990.438125",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "-1551.162500",
+          "after": "-1551.162500",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-17": {
+        "bank-nifty": {
+          "before": "35849.032750",
+          "after": "35849.032750",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "13860.10750",
+          "after": "13860.10750",
+          "difference": "0.00000"
+        },
+        "sensex": {
+          "before": "-7263.212000",
+          "after": "-7263.212000",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-18": {
+        "bank-nifty": {
+          "before": "22333.715750",
+          "after": "22333.715750",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "-35342.052500",
+          "after": "-35342.052500",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "9560.520500",
+          "after": "9560.520500",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-19": {
+        "bank-nifty": {
+          "before": "11626.631500",
+          "after": "11626.631500",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "35398.135000",
+          "after": "35398.135000",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "-2418.525000",
+          "after": "-2418.525000",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-20": {
+        "bank-nifty": {
+          "before": "9816.731500",
+          "after": "9816.731500",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "8475.2652499999999999999999997",
+          "after": "8475.2652499999999999999999997",
+          "difference": "0E-25"
+        },
+        "sensex": {
+          "before": "25096.576000",
+          "after": "25096.576000",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-23": {
+        "bank-nifty": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        },
+        "nifty": {
+          "before": "10099.17000",
+          "after": "10099.17000",
+          "difference": "0.00000"
+        },
+        "sensex": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        }
+      },
+      "2026-11-25": {
+        "bank-nifty": {
+          "before": "-10285.967250",
+          "after": "-10285.967250",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "17200.993750",
+          "after": "17200.993750",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "-823.835000",
+          "after": "-823.835000",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-26": {
+        "bank-nifty": {
+          "before": "6044.822750",
+          "after": "6044.822750",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "-28627.663750",
+          "after": "-28627.663750",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "3387.095000",
+          "after": "3387.095000",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-27": {
+        "bank-nifty": {
+          "before": "-9090.864500",
+          "after": "-9090.864500",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "-7430.730000",
+          "after": "-7430.730000",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "-33815.175000",
+          "after": "-33815.175000",
+          "difference": "0.000000"
+        }
+      },
+      "2026-11-30": {
+        "bank-nifty": {
+          "before": "-10070.650000",
+          "after": "-10070.650000",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "-885.617500",
+          "after": "-885.617500",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        }
+      },
+      "2026-12-01": {
+        "bank-nifty": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        },
+        "nifty": {
+          "before": "1320.922500",
+          "after": "1320.922500",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "-4322.17000",
+          "after": "-4322.17000",
+          "difference": "0.00000"
+        }
+      },
+      "2026-12-02": {
+        "bank-nifty": {
+          "before": "-14990.551250",
+          "after": "-14990.551250",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "-2455.307500",
+          "after": "-2455.307500",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "-843.702500",
+          "after": "-843.702500",
+          "difference": "0.000000"
+        }
+      },
+      "2026-12-03": {
+        "bank-nifty": {
+          "before": "6488.045750",
+          "after": "31029.212250",
+          "difference": "24541.166500"
+        },
+        "nifty": {
+          "before": "-19788.46",
+          "after": "-19788.46",
+          "difference": "0.00"
+        },
+        "sensex": {
+          "before": "17094.395000",
+          "after": "17094.395000",
+          "difference": "0.000000"
+        }
+      },
+      "2026-12-04": {
+        "bank-nifty": {
+          "before": "21771.623500",
+          "after": "21771.623500",
+          "difference": "0.000000"
+        },
+        "nifty": {
+          "before": "-8140.92750",
+          "after": "-8140.92750",
+          "difference": "0.00000"
+        },
+        "sensex": {
+          "before": "-7318.53000",
+          "after": "-7318.53000",
+          "difference": "0.00000"
+        }
+      }
+    },
+    "changes": [
+      {
+        "date": "2026-12-03",
+        "market": "bank-nifty",
+        "scope": "CommonCompletedPrefix",
+        "start": "2026-12-03T09:27:00+05:30",
+        "end": "2026-12-03T06:34:00+00:00",
+        "before": "6488.045750",
+        "after": "31029.212250",
+        "difference": "24541.166500",
+        "removed": [
+          {
+            "Symbol": "BANKNIFTY26DEC63400PE",
+            "Strategy": "Bank index directional breakout",
+            "DecisionAtUtc": "2026-12-03T05:16:00+00:00",
+            "EntryAtUtc": "2026-12-03T05:16:09.636342+00:00",
+            "ExitAtUtc": "2026-12-03T05:33:07.7869664+00:00",
+            "EntryPrice": "1040.01975",
+            "ExitPrice": "941.5290",
+            "Quantity": 150,
+            "GrossPnl": "-14773.61250",
+            "Costs": "388.69",
+            "NetPnl": "-15162.30250",
+            "ExitReason": "UnderlyingTrendInvalidated",
+            "ExchangeCode": "NSE",
+            "IsPartialExit": false,
+            "OriginalQuantity": 150,
+            "EntryUnits": 150,
+            "OriginalEntryPremium": "1040.01975",
+            "AddOnAt": null,
+            "AddOnUnits": 0,
+            "AddOnPremium": null,
+            "InitialStopPrice": "926.10",
+            "FinalStopPrice": "926.10",
+            "InitialTargetPrice": "1131.90",
+            "FinalTargetPrice": "1131.90",
+            "EntryPriceSource": "ObservedOffer",
+            "ExitPriceSource": "ObservedBid",
+            "ObservedPeakNetPnl": "3250.538750",
+            "ObservedAdverseNetPnl": "-15521.43250",
+            "SampledProfitGiveback": "18412.841250"
+          }
+        ],
+        "replacements": [
+          {
+            "Symbol": "BANKNIFTY26DEC63500PE",
+            "Strategy": "Bank index directional breakout",
+            "DecisionAtUtc": "2026-12-03T05:09:00+00:00",
+            "EntryAtUtc": "2026-12-03T05:09:39.6477117+00:00",
+            "ExitAtUtc": "2026-12-03T05:27:04.101223+00:00",
+            "EntryPrice": "1015.657575",
+            "ExitPrice": "1073.912775",
+            "Quantity": 150,
+            "GrossPnl": "9829.734000",
+            "Costs": "450.87",
+            "NetPnl": "9378.864000",
+            "ExitReason": "ObservedStop",
+            "ExchangeCode": "NSE",
+            "IsPartialExit": false,
+            "OriginalQuantity": 150,
+            "EntryUnits": 150,
+            "OriginalEntryPremium": "1015.657575",
+            "AddOnAt": null,
+            "AddOnUnits": 0,
+            "AddOnPremium": null,
+            "InitialStopPrice": "916.80",
+            "FinalStopPrice": "1078.47515125",
+            "InitialTargetPrice": "1120.50",
+            "FinalTargetPrice": "1120.50",
+            "EntryPriceSource": "ObservedOffer",
+            "ExitPriceSource": "ObservedBid",
+            "ObservedPeakNetPnl": null,
+            "ObservedAdverseNetPnl": null,
+            "SampledProfitGiveback": null
+          }
+        ]
+      }
+    ]
+  },
+  "independentLaterWindows": [
+    {
+      "comparison": "confirmed-base-tails-final.json",
+      "attempts": 8,
+      "supported": 8,
+      "unsupported": 0,
+      "unpaired": 0,
+      "completeModeledWindows": 3,
+      "commonFlatPrefixes": 5,
+      "netBefore": "12365.663500",
+      "netAfter": "12365.663500",
+      "afterCostDifference": "0.000000",
+      "positionsBefore": 14,
+      "positionsAfter": 14,
+      "originalWinners": 8,
+      "winnersPreserved": 8,
+      "missedOrReducedWinners": 0,
+      "enlargedMatchedLosers": 0,
+      "identicalMatchedPositions": 14,
+      "closedTradeDrawdownBefore": "21756.050000",
+      "closedTradeDrawdownAfter": "21756.050000",
+      "byIndex": {
+        "nifty": {
+          "before": "7989.815000",
+          "after": "7989.815000",
+          "difference": "0.000000"
+        },
+        "sensex": {
+          "before": "6898.157500",
+          "after": "6898.157500",
+          "difference": "0.000000"
+        },
+        "bank-nifty": {
+          "before": "-2522.309000",
+          "after": "-2522.309000",
+          "difference": "0.000000"
+        }
+      },
+      "daily": {
+        "2026-12-01": {
+          "bank-nifty": {
+            "before": "-6531.123750",
+            "after": "-6531.123750",
+            "difference": "0.000000"
+          },
+          "sensex": {
+            "before": "12800.452500",
+            "after": "12800.452500",
+            "difference": "0.000000"
+          }
+        },
+        "2026-12-02": {
+          "bank-nifty": {
+            "before": "-4493.25000",
+            "after": "-4493.25000",
+            "difference": "0.00000"
+          },
+          "sensex": {
+            "before": "-5902.295000",
+            "after": "-5902.295000",
+            "difference": "0.000000"
+          }
+        },
+        "2026-12-03": {
+          "bank-nifty": {
+            "before": "8502.064750",
+            "after": "8502.064750",
+            "difference": "0.000000"
+          },
+          "sensex": {
+            "before": "0",
+            "after": "0",
+            "difference": "0"
+          }
+        },
+        "2026-12-04": {
+          "nifty": {
+            "before": "7989.815000",
+            "after": "7989.815000",
+            "difference": "0.000000"
+          },
+          "sensex": {
+            "before": "0",
+            "after": "0",
+            "difference": "0"
+          }
+        }
+      },
+      "changes": []
+    },
+    {
+      "comparison": "confirmed-base-tails2-final.json",
+      "attempts": 5,
+      "supported": 5,
+      "unsupported": 0,
+      "unpaired": 0,
+      "completeModeledWindows": 3,
+      "commonFlatPrefixes": 2,
+      "netBefore": "-23421.825000",
+      "netAfter": "-23421.825000",
+      "afterCostDifference": "0.000000",
+      "positionsBefore": 7,
+      "positionsAfter": 7,
+      "originalWinners": 2,
+      "winnersPreserved": 2,
+      "missedOrReducedWinners": 0,
+      "enlargedMatchedLosers": 0,
+      "identicalMatchedPositions": 7,
+      "closedTradeDrawdownBefore": "23421.825000",
+      "closedTradeDrawdownAfter": "23421.825000",
+      "byIndex": {
+        "nifty": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        },
+        "sensex": {
+          "before": "-4117.575000",
+          "after": "-4117.575000",
+          "difference": "0.000000"
+        },
+        "bank-nifty": {
+          "before": "-19304.250000",
+          "after": "-19304.250000",
+          "difference": "0.000000"
+        }
+      },
+      "daily": {
+        "2026-12-01": {
+          "bank-nifty": {
+            "before": "-19304.250000",
+            "after": "-19304.250000",
+            "difference": "0.000000"
+          },
+          "sensex": {
+            "before": "663.435000",
+            "after": "663.435000",
+            "difference": "0.000000"
+          }
+        },
+        "2026-12-02": {
+          "bank-nifty": {
+            "before": "0",
+            "after": "0",
+            "difference": "0"
+          }
+        },
+        "2026-12-03": {
+          "sensex": {
+            "before": "-4781.01000",
+            "after": "-4781.01000",
+            "difference": "0.00000"
+          }
+        },
+        "2026-12-04": {
+          "sensex": {
+            "before": "0",
+            "after": "0",
+            "difference": "0"
+          }
+        }
+      },
+      "changes": []
+    },
+    {
+      "comparison": "confirmed-base-tails3-final.json",
+      "attempts": 2,
+      "supported": 2,
+      "unsupported": 0,
+      "unpaired": 0,
+      "completeModeledWindows": 0,
+      "commonFlatPrefixes": 2,
+      "netBefore": 0,
+      "netAfter": 0,
+      "afterCostDifference": 0,
+      "positionsBefore": 0,
+      "positionsAfter": 0,
+      "originalWinners": 0,
+      "winnersPreserved": 0,
+      "missedOrReducedWinners": 0,
+      "enlargedMatchedLosers": 0,
+      "identicalMatchedPositions": 0,
+      "closedTradeDrawdownBefore": "0",
+      "closedTradeDrawdownAfter": "0",
+      "byIndex": {
+        "nifty": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        },
+        "sensex": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        },
+        "bank-nifty": {
+          "before": "0",
+          "after": "0",
+          "difference": "0"
+        }
+      },
+      "daily": {
+        "2026-12-03": {
+          "sensex": {
+            "before": "0",
+            "after": "0",
+            "difference": "0"
+          }
+        },
+        "2026-12-04": {
+          "sensex": {
+            "before": "0",
+            "after": "0",
+            "difference": "0"
+          }
+        }
+      },
+      "changes": []
+    }
+  ],
+  "laterWindowScope": "Separate flat-start research windows after original execution uncertainty; not resumed inventory/cooldown or continuous full-day/account totals. Do not add to main or actual ledger.",
+  "previousAcceptedImprovement": "34529.25125",
+  "combinedDifferenceVsPublishedControl": "59070.41775000000000000000000",
+  "independentChecks": 1498,
+  "maximumCSharpDecimalAggregationResidual": "3E-25",
+  "sourceSha256": {
+    "src\\TradingSystem.Application\\Execution\\EarlyContinuationEntryPolicy.cs": "9ba16a10805dec710c887de349a5b2581e2b0f76c9317bec6c5e13d00692d22a",
+    "src\\TradingSystem.Application\\Execution\\BankIndexPreQuoteGatePolicy.cs": "32ab657f2a50e10cfd033cd134473fb94816b1eff35c5fe526ba335953ae2071",
+    "src\\TradingSystem.Application\\Execution\\MiddayChopConfirmationPolicy.cs": "fc3fe635b8483db160107766cf64a614d31fcdaab080be9004d294e7cb6961d4"
+  },
+  "constraints": "Hard stops, risk, sizing, profit protection, live switches and recorder unchanged. Nifty/Sensex retain prior accepted fixes; rejected trials removed. December1,2,4 remain unchanged in supported comparisons; not a claim every December entry issue is solved.",
+  "tests": {
+    "focusedUnit": 35,
+    "fullUnit": 1333,
+    "contract": 548,
+    "nonPostgresIntegration": 72,
+    "architecture": 4,
+    "postgresSkipped": 34,
+    "helper": "./scripts/tasks.ps1 check -Scope backend",
+    "result": "Passed locally; PostgreSQL-dependent tests skipped, persistence unchanged; CI/deployment not dispatched"
+  }
+}

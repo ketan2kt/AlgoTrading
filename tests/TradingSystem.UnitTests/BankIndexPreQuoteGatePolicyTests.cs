@@ -6,6 +6,62 @@ namespace TradingSystem.UnitTests;
 
 public sealed class BankIndexPreQuoteGatePolicyTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RotatingRetainedThesisCannotReuseFailedConfirmation(bool mirror)
+    {
+        var bars = Recorded("2026-11-25");
+        if (mirror) bars = bars.Select(b => b with { Open = 150000m-b.Open,
+            High = 150000m-b.Low, Low = 150000m-b.High, Close = 150000m-b.Close }).ToArray();
+        var direction = mirror ? Direction.Buy : Direction.Sell;
+        Assert.Equal(direction, SharedMarketContextPolicy.Analyze(bars).Direction);
+        var original = MiddayChopConfirmationPolicy.EvaluateObservedPath(bars, direction, 60);
+        Assert.True(original.Applies);
+        Assert.True(original.Permitted);
+        var result = BankIndexPreQuoteGatePolicy.Evaluate(bars, [], direction, 100m,
+            bars.Take(3).Max(b=>b.High), bars.Take(3).Min(b=>b.Low));
+        Assert.False(result.Permitted);
+        Assert.Equal("ChopConfirmationRejected", result.RejectionOutcome);
+        Assert.Contains("lost its level", result.Reasons.Single());
+    }
+
+    [Fact]
+    public void NewOpeningTrendDoesNotAcquireTheRetainedThesisRestriction()
+    {
+        var bars = Recorded("2026-11-17");
+        Assert.Null(SharedMarketContextPolicy.Analyze(bars).Direction);
+        var result = BankIndexPreQuoteGatePolicy.Evaluate(bars, [], Direction.Buy, 100m,
+            bars.Take(3).Max(b=>b.High), bars.Take(3).Min(b=>b.Low));
+        Assert.DoesNotContain(result.Reasons, r=>r.Contains("retained Bank",StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OrderlyDirectionalPathDoesNotAcquireRotationalConfirmationWait(bool mirror)
+    {
+        var bars = Recorded("2026-11-20");
+        if (mirror) bars = bars.Select(b => b with { Open = 150000m-b.Open,
+            High = 150000m-b.Low, Low = 150000m-b.High, Close = 150000m-b.Close }).ToArray();
+        var direction = mirror ? Direction.Sell : Direction.Buy;
+        Assert.Equal(direction, SharedMarketContextPolicy.Analyze(bars).Direction);
+        Assert.False(MiddayChopConfirmationPolicy.EvaluateObservedPath(bars, direction, 60).Applies);
+        var result = BankIndexPreQuoteGatePolicy.Evaluate(bars, [], direction, 100m,
+            bars.Take(3).Max(b=>b.High), bars.Take(3).Min(b=>b.Low));
+        Assert.DoesNotContain(result.Reasons, r=>r.Contains("retained Bank",StringComparison.Ordinal));
+    }
+
+    private static StrategyPriceBar[] Recorded(string day)
+    {
+        using var stream = typeof(BankIndexPreQuoteGatePolicyTests).Assembly.GetManifestResourceStream(
+            "TradingSystem.UnitTests.RegressionFixtures.entry-confirmation-retained-thesis-202611.json")!;
+        using var doc = System.Text.Json.JsonDocument.Parse(stream);
+        return doc.RootElement.EnumerateArray().Single(x=>x.GetProperty("day").GetString()==day)
+            .GetProperty("bars").EnumerateArray().Select(b=>new StrategyPriceBar(b[0].GetDateTimeOffset(),
+                b[1].GetDecimal(),b[2].GetDecimal(),b[3].GetDecimal(),b[4].GetDecimal())).ToArray();
+    }
+
     [Fact]
     public void LocationRejectionPreservesProductionShortCircuitAndReason()
     {

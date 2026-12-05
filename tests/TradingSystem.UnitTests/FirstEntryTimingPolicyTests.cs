@@ -104,6 +104,9 @@ public sealed class FirstEntryTimingPolicyTests
         var sign = direction == Direction.Buy ? 1m : -1m;
         var reset = bars.ToArray();
         reset[^2] = reset[^2] with { Close = reset[^2].Open - sign * .2m };
+        Assert.True(FirstEntryTimingPolicy.HasUnresetImpulse(reset, direction));
+        reset[^2] = reset[^2] with { Close = 100m,
+            Low = Math.Min(99m, reset[^2].Low), High = Math.Max(101m, reset[^2].High) };
         Assert.False(FirstEntryTimingPolicy.HasUnresetImpulse(reset, direction));
         reset = bars.ToArray();
         reset[^1] = reset[^1] with { OpenTimeUtc = reset[^1].OpenTimeUtc.AddMinutes(1) };

@@ -25,7 +25,7 @@ public static class PaperEntryQualityPolicy
                 strongRegimeAligned, regimeConfidence, relativeVolume);
             if (standard.Permitted) return standard;
             if (structure.State == MarketStructureQualityState.MatureTrend &&
-                !strongRegimeAligned && strategyId.Contains("ema-pullback-continuation", StringComparison.Ordinal) &&
+                strategyId.Contains("ema-pullback-continuation", StringComparison.Ordinal) &&
                 completedBars is not null && Execution.FirstEntryTimingPolicy.HasUnresetImpulse(completedBars, candidateDirection))
                 reasons.Add("The mature EMA continuation is still following an oversized impulse without a completed pullback; wait for a fresh resumption.");
             if (structure.State == MarketStructureQualityState.Unavailable)

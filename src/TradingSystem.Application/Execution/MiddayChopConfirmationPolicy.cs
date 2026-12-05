@@ -8,6 +8,7 @@ public sealed record MiddayChopConfirmationDecision(bool Applies, bool Permitted
 {
     public decimal? ConfirmationLevel { get; init; }
     public DateTimeOffset? ConfirmedAtUtc { get; init; }
+    public bool ConfirmationInvalidated { get; init; }
 }
 
 /// <summary>
@@ -109,6 +110,23 @@ public static class MiddayChopConfirmationPolicy
 
         var permitted = alignedClose && (requirePullbackResume ? pullbackResume :
             structureBreak || !requireRangeBreak && pullbackResume);
+        if (permitted)
+        {
+            // Ordinary pullbacks through the breakout level are not the same
+            // as rejecting the ENTIRE confirmation candle. Preserve the former.
+            // Once the whole candle is rejected on a close, its old five-minute
+            // permission requires two completed closes accepting it again.
+            // This uses only subsequent completed bars, never a future bucket.
+            var sign = direction == Direction.Buy ? 1m : -1m;
+            var boundary = direction == Direction.Buy ? last.Low : last.High;
+            var after = completedBars.Where(b => b.OpenTimeUtc >= last.OpenTimeUtc.AddMinutes(5)).ToArray();
+            var rejectedAt = Array.FindLastIndex(after, b => sign * (b.Close - boundary) < 0m);
+            if (rejectedAt >= 0 && (after.Length - rejectedAt - 1 < 2 ||
+                !after.TakeLast(2).All(b => sign * (b.Close - boundary) >= 0m)))
+                return new(true, false,
+                    ["The entire five-minute confirmation candle was rejected on a later close. Wait for two completed closes accepting its boundary again, or a fresh five-minute confirmation; ordinary wick tests and pullbacks remain eligible."])
+                    { ConfirmationInvalidated = true };
+        }
         return permitted
             ? new(true, true,
                 [relaxedNiftyEntries
