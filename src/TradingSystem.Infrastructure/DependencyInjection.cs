@@ -189,6 +189,7 @@ public static class DependencyInjection
         services.AddSingleton<PaperDataSource>();
         services.AddSingleton<UpstoxPaperQuoteCache>();
         services.AddSingleton<ProtectionQuoteCache>();
+        services.AddSingleton<WorkspaceOptionStreamCache>();
         services.AddScoped<IWorkspaceValuationReader, WorkspaceValuationReader>();
         services.AddSingleton<WorkspaceValuationSnapshots>();
         services.AddSingleton<IWorkspaceValuationSnapshots>(p => p.GetRequiredService<WorkspaceValuationSnapshots>());
@@ -208,6 +209,7 @@ public static class DependencyInjection
         services.AddHostedService<WorkspaceValuationWorker>();
         services.AddSingleton<PositionLifecycleGate>();
         services.AddSingleton<UpstoxPaperDataClient>();
+        services.AddHostedService<WorkspaceOptionCatalogWarmup>();
         services.AddSingleton<TradingSystem.Application.Research.Swing.ISwingScanDataSource>(p => p.GetRequiredService<UpstoxPaperDataClient>());
         services.AddSingleton<TradingSystem.Application.Research.Swing.SwingScannerBoardService>();
         services.AddSingleton<SwingAutomationService>();

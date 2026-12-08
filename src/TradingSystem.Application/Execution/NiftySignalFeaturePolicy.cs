@@ -11,12 +11,24 @@ public sealed record NiftySignalFeatures(decimal RelativeFuturesVolume,
 // candles aligned through the most recent spot candle.
 public static class NiftySignalFeaturePolicy
 {
+    public const string SelectedAdmissionVersion = "nifty-selected-plan-structure-v1";
     private static readonly TimeSpan IndiaOffset = TimeSpan.FromHours(5.5);
 
     public static MarketStructureQualitySnapshot EntryStructure(StrategyEvaluationContext context) =>
         MarketStructureQualityAnalyzer.Analyze(context.RecentCandles, null,
             context.CurrentPrice, context.Vwap, context.AtrPercent,
             context.OpeningRangeHigh, context.OpeningRangeLow);
+
+    // The display/discovery snapshot above has no selected direction or risk.
+    // Once a signal exists, production and replay must assess its same plan.
+    public static MarketStructureQualitySnapshot EntryStructure(StrategyEvaluationContext context, StrategySignal signal)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(signal);
+        return MarketStructureQualityAnalyzer.Analyze(context.RecentCandles, signal.Direction,
+            context.CurrentPrice, context.Vwap, context.AtrPercent, context.OpeningRangeHigh,
+            context.OpeningRangeLow, Math.Abs(signal.ProposedEntry - signal.ProposedStopLoss));
+    }
 
     public static NiftySignalFeatures? Calculate(
         IReadOnlyList<StrategyPriceBar> spot,

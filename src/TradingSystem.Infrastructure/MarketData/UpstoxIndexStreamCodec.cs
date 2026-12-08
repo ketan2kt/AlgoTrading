@@ -18,6 +18,10 @@ internal static class UpstoxIndexStreamCodec
         [UpstoxReplayBackupCapture.IndexKey("BANKNIFTY")!] = "bank-nifty"
     };
     internal static IReadOnlyList<WorkspaceIndexQuote> Decode(ReadOnlySpan<byte> bytes, DateTimeOffset received)
+        => Decode(bytes, received, Markets, allowPublicationClock: true);
+
+    internal static IReadOnlyList<WorkspaceIndexQuote> Decode(ReadOnlySpan<byte> bytes, DateTimeOffset received,
+        IReadOnlyDictionary<string, string> permitted, bool allowPublicationClock)
     {
         if (bytes.Length is 0 or > MaximumFrameBytes) throw new InvalidDataException("Invalid index frame size.");
         var reader = new Reader(bytes); var type = 0; long published = 0;
@@ -28,7 +32,7 @@ internal static class UpstoxIndexStreamCodec
             else if (field == 3 && wire == 0) published = checked((long)reader.Varint());
             else if (field == 2 && wire == 2)
             {
-                if (entries.Count >= 16) throw new InvalidDataException("Unexpected index frame capacity.");
+            if (entries.Count >= 256) throw new InvalidDataException("Unexpected index frame capacity.");
                 entries.Add(Entry(reader.Bytes()));
             }
             else reader.Skip(wire);
@@ -39,11 +43,11 @@ internal static class UpstoxIndexStreamCodec
         var rows = new List<WorkspaceIndexQuote>(3); var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
-            if (!Markets.TryGetValue(entry.Key, out var market)) continue;
+            if (!permitted.TryGetValue(entry.Key, out var market)) continue;
             if (!seen.Add(market)) throw new InvalidDataException("Duplicate index frame identity.");
             // Indices are not traded. Use the ORIGINAL broker publication clock
             // only when no last-event clock was supplied; never use local receipt.
-            var stamp = entry.At > 0 ? entry.At : published;
+            var stamp = entry.At > 0 ? entry.At : allowPublicationClock ? published : 0;
             if (entry.Price is not (> 0 and < 1_000_000_000) || !double.IsFinite(entry.Price) ||
                 stamp < 1_577_836_800_000 || stamp > received.ToUnixTimeMilliseconds() ||
                 received.ToUnixTimeMilliseconds() - stamp > 4000 || published > 0 && stamp > published) continue;

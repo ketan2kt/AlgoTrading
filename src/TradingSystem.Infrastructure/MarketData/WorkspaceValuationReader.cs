@@ -14,7 +14,8 @@ namespace TradingSystem.Infrastructure.MarketData;
 // Read-only, bounded lifecycle queries. No chart/history/calendar, broker HTTP,
 // policy evaluation, recording writes or mutation of authoritative trading marks.
 internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQuoteCache quotes,
-    TimeProvider clock, IOptions<AutomatedPaperTradingOptions> options) : IWorkspaceValuationReader
+    TimeProvider clock, IOptions<AutomatedPaperTradingOptions> options, WorkspaceOptionStreamCache? stream = null,
+    UpstoxPaperDataClient? upstox = null) : IWorkspaceValuationReader
 {
     public async Task<WorkspaceValuationSnapshot> GetAsync(string market, CancellationToken token)
     {
@@ -67,9 +68,11 @@ internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQu
             .ToDictionaryAsync(i => i.Id, token);
         var now = clock.GetUtcNow();
         var rows = new List<WorkspacePositionValuation>();
+        var active = new List<(string Key, GrowwQuoteRequest Request)>();
         foreach (var position in positions)
         {
             if (!instruments.TryGetValue(position.ExecutionInstrumentId, out var instrument)) continue;
+            if (position.Status == "Active") Track(instrument);
             var mark = ReadQuote(instrument, position.OpenedAtUtc, now);
             var pnl = mark.Price.HasValue ? WorkspaceOpenPnl.FromPosition(position, instrument.Exchange, mark.Price) : null;
             rows.Add(new(position.Id, position.UpdatedAtUtc, position.ClosedAtUtc,
@@ -86,6 +89,7 @@ internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQu
                 (addOn?.AverageFillPrice.GetValueOrDefault() ?? 0) * (addOn?.FilledQuantity ?? 0)) / units;
             var remaining = units - (legs.GetValueOrDefault($"{id:N}-PARTIAL")?.FilledQuantity ?? 0);
             var closed = result?.ClosedAtUtc ?? (exit?.FilledQuantity >= remaining ? exit.UpdatedAtUtc : null);
+            if (closed is null) Track(instrument);
             var mark = ReadQuote(instrument, entry.UpdatedAtUtc, now);
             // Do not advertise still-live units after an incomplete final fill.
             var pnl = closed is null && exit is null && mark.Price.HasValue ? WorkspaceOpenPnl.FromJournal(id, entry.Direction, mark.Price, filledPayloads) : null;
@@ -93,13 +97,35 @@ internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQu
                 .Max(x => x.Value.UpdatedAtUtc);
             rows.Add(new(id, positionAt, closed, closed is null ? mark.Price : null, pnl, mark.Quote, units, averageEntry));
         }
+        stream?.SetActive(market, active);
         return new(market, readAt, clock.GetUtcNow(), rows);
+
+        void Track(Instrument instrument)
+        {
+            if (upstox?.CachedOptionKey(instrument) is { } key)
+                active.Add((key,
+                    new(instrument.Exchange, "FNO", instrument.TradingSymbol)));
+        }
     }
 
     private (decimal? Price, WorkspaceQuoteMark Quote) ReadQuote(Instrument instrument, DateTimeOffset entryAt, DateTimeOffset now)
     {
-        var observation = quotes.ForDisplay(new(instrument.Exchange, "FNO", instrument.TradingSymbol), now, entryAt);
+        var request = new GrowwQuoteRequest(instrument.Exchange, "FNO", instrument.TradingSymbol);
+        return SelectDisplayQuote(request, entryAt, now, quotes, stream);
+    }
+
+    internal static (decimal? Price, WorkspaceQuoteMark Quote) SelectDisplayQuote(GrowwQuoteRequest request,
+        DateTimeOffset entryAt, DateTimeOffset now, ProtectionQuoteCache quotes, WorkspaceOptionStreamCache? stream)
+    {
+        var streamed = stream?.Read(request, now, entryAt);
+        var observation = quotes.ForDisplay(request, now, entryAt);
         var fresh = observation is not null && ProtectionQuoteCache.IsFresh(observation, now);
+        var bookAt = observation is null ? null : GrowwQuoteTimestamp.ToUtc(observation.Quote.LastTradeTimeEpochMilliseconds);
+        if (streamed is not null && (!fresh || streamed.Source >= bookAt))
+            return (streamed.Price, new("Fresh", "Upstox stream", streamed.Source, streamed.Received, now));
+        var priorStream = stream?.ForDisplay(request, now, entryAt);
+        if (!fresh && priorStream is not null && (bookAt is null || priorStream.Source >= bookAt))
+            return (null, new("Stale", "Upstox stream", priorStream.Source, priorStream.Received, now));
         return (fresh ? observation!.Quote.LastPrice : null, new(observation is null ? "Unavailable" : fresh ? "Fresh" : "Stale",
             observation?.Quote.Source, observation is null ? null : GrowwQuoteTimestamp.ToUtc(observation.Quote.LastTradeTimeEpochMilliseconds),
             observation?.ReceivedAtUtc, now));

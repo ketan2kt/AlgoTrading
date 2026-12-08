@@ -34,7 +34,7 @@ public sealed class HistoricalNiftySignalPolicy(
     public bool ProductionPolicyParityVerified => admissionSettings is not null;
     public string? ObservedInputClockVersion => HistoricalObservedEvaluation.ClockVersion;
 
-    public string CodeVersion => $"nifty-signal-adapter-v23:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.NiftyVersion}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{NiftyOpeningBreakFreshnessPolicy.Version}/entry-quality-context-v1/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
+    public string CodeVersion => $"nifty-signal-adapter-v24:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.NiftyVersion}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{NiftyOpeningBreakFreshnessPolicy.Version}/{NiftySignalFeaturePolicy.SelectedAdmissionVersion}/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
     {
         EntryOpportunityVersion=EntryOpportunityPolicy.Version,
@@ -42,7 +42,7 @@ public sealed class HistoricalNiftySignalPolicy(
         openingRangeEnd, minimumSpotCandles, minimumFuturesCandles,
         candleIntervalSeconds, lots, optionSelection, admissionSettings,
         EntrySelectivityProfile = NiftyEntryTrialProfile.Version,
-        EntryQualitySnapshot = "production-direction-neutral-v1",
+        EntryQualitySnapshot = NiftySignalFeaturePolicy.SelectedAdmissionVersion,
         EarlyContinuationExtensionAnchor = "CompletedPreTriggerEma",
         EntryChainVersion = EntryChainConsistencyPolicy.Version,
         SessionMoveVersion = SessionMoveQualityPolicy.Version,
@@ -177,9 +177,9 @@ public sealed class HistoricalNiftySignalPolicy(
             .Select(value => (DateTimeOffset?)value.ExitAtUtc).FirstOrDefault();
         if (!StructuralReentryPolicy.Evaluate(recent, signal.Direction,
                 priorSameDirectionExit, persistentDirection, relaxedNiftyEntries: true).Permitted) return [];
-        // Production evaluates entry quality from the direction-neutral feature
-        // snapshot, without substituting the strategy's proposed risk distance.
-        var structure = NiftySignalFeaturePolicy.EntryStructure(context);
+        // Match the production post-selection gate, not the undirected display
+        // snapshot used before a strategy signal has been selected.
+        var structure = NiftySignalFeaturePolicy.EntryStructure(context, signal);
         var multiTimeframe = MultiTimeframeDecisionPolicy.Analyze(sessionBars,
             signal.Direction, openingHigh, openingLow);
         if (!NiftyPreQuoteEntryGatePolicy.Evaluate(

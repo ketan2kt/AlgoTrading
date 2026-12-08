@@ -598,10 +598,7 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
-        shadowStructure = MarketStructureQualityAnalyzer.Analyze(
-            strategyContext.RecentCandles, signal.Direction, strategyContext.CurrentPrice,
-            strategyContext.Vwap, strategyContext.AtrPercent, strategyContext.OpeningRangeHigh,
-            strategyContext.OpeningRangeLow, Math.Abs(signal.ProposedEntry - signal.ProposedStopLoss));
+        shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext, signal);
 
         var fullSessionBars = candles
             .Where(value => value.OpenTimeUtc.AddSeconds(value.IntervalSeconds) <= now)

@@ -19,6 +19,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     IHistoricalQuoteArchive? archive = null, IWorkspaceIndexQuoteSink? displayQuotes = null) : IDisposable
 {
     private readonly SemaphoreSlim catalogGate = new(1, 1);
+    private readonly object catalogSnapshotLock = new();
     private readonly SemaphoreSlim quoteGate = new(1, 1);
     private readonly ConcurrentDictionary<string, DateTimeOffset> requested = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, GrowwQuoteRequest> identities = new(StringComparer.Ordinal);
@@ -31,6 +32,17 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     private readonly ConcurrentDictionary<GrowwOptionChainRequest, (DateTimeOffset At, GrowwOptionChain Data)> chains = new();
     public bool Enabled => !string.IsNullOrWhiteSpace(configuration["ReplayBackup:UpstoxAnalyticsToken"]);
     public Task PrepareAsync(CancellationToken token) => EnsureCatalogAsync(token);
+    // Display subscribers must use the same independently verified dated
+    // exchange/expiry/strike/side identity as the paper data provider.
+    internal string? CachedOptionKey(Instrument instrument)
+    {
+        lock (catalogSnapshotLock)
+        {
+            if (catalogDate != Today || instrument.Type is not (InstrumentType.CallOption or InstrumentType.PutOption)) return null;
+            var key = instrument.Exchange + "_FO|" + instrument.ExchangeToken;
+            return catalog.TryGetValue(key, out var row) && Matches(row, instrument) ? key : null;
+        }
+    }
     private DateOnly Today => DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5)).DateTime);
 
     public async Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token)
@@ -235,8 +247,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
                 if (Text(row, "instrument_key") is { } key && !mapped.TryAdd(key, row.Clone()))
                     throw new InvalidDataException("Duplicate Upstox catalog identity.");
             }
-            catalog = mapped;
-            catalogDate = Today;
+            lock (catalogSnapshotLock) { catalog = mapped; catalogDate = Today; }
             histories.Clear(); chains.Clear();
             foreach (var key in requested.Where(x => clock.GetUtcNow() - x.Value > TimeSpan.FromMinutes(1)).Select(x => x.Key))
             { requested.TryRemove(key, out _); identities.TryRemove(key, out _); }

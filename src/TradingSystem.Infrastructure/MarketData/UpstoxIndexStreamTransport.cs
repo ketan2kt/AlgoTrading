@@ -1,4 +1,5 @@
 using System.Net;
+using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Text.Json;
@@ -31,10 +32,11 @@ internal sealed class IndexStreamRetryException(TimeSpan delay) : Exception("Ind
 }
 
 internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUpstoxIndexSocketFactory sockets,
-    TimeProvider clock) : IUpstoxIndexStreamTransport
+    TimeProvider clock, WorkspaceOptionStreamCache? optionQuotes = null) : IUpstoxIndexStreamTransport
 {
     internal const string ClientName = "UpstoxIndexDisplayStreamAuth";
     internal static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(8);
+    internal static readonly TimeSpan SubscriptionTimeout = TimeSpan.FromSeconds(2);
     public async Task ConsumeAsync(string token, Action<WorkspaceIndexQuote> observe, CancellationToken cancellationToken)
     {
         using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10), clock);
@@ -58,13 +60,20 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
         var subscription = JsonSerializer.SerializeToUtf8Bytes(new { guid = Guid.NewGuid().ToString("N"), method = "sub",
             data = new { mode = "ltpc", instrumentKeys = UpstoxIndexStreamCodec.Markets.Keys.ToArray() } });
         await socket.SendAsync(subscription.AsMemory(), WebSocketMessageType.Binary, true, connect.Token);
-        var last = UpstoxIndexStreamCodec.Markets.Values.ToDictionary(m => m, _ => clock.GetUtcNow());
+        using var subscriptionsStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var seen = new ConcurrentDictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        foreach (var key in UpstoxIndexStreamCodec.Markets.Keys) seen[key] = clock.GetUtcNow();
+        var subscriptions = MaintainSubscriptionsAsync(socket, seen, subscriptionsStop.Token);
+        _ = subscriptions.ContinueWith(_ => subscriptionsStop.Cancel(), CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        try
+        {
         var source = UpstoxIndexStreamCodec.Markets.Values.ToDictionary(m => m, _ => DateTimeOffset.MinValue);
         var buffer = new byte[UpstoxIndexStreamCodec.MaximumFrameBytes];
         while (!cancellationToken.IsCancellationRequested)
         {
             using var silence = new CancellationTokenSource(SilenceLimit, clock);
-            using var read = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, silence.Token);
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(subscriptionsStop.Token, silence.Token);
             var used = 0; ValueWebSocketReceiveResult result;
             do
             {
@@ -76,13 +85,76 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
             var now = clock.GetUtcNow();
             foreach (var quote in UpstoxIndexStreamCodec.Decode(buffer.AsSpan(0, used), now))
             {
+                var key = UpstoxIndexStreamCodec.Markets.First(p => p.Value == quote.Market).Key;
+                seen[key] = now;
                 if (quote.SourceAtUtc <= source[quote.Market]) continue;
                 source[quote.Market] = quote.SourceAtUtc;
-                last[quote.Market] = now;
                 observe(quote);
             }
-            // Healthy Nifty traffic or socket ping must not conceal silent Sensex/Bank.
-            if (last.Values.Any(at => now - at >= SilenceLimit)) throw new TimeoutException("Index stream lacks current observations.");
+            if (optionQuotes is not null)
+            {
+                var identities = optionQuotes.Active();
+                var allowed = identities.Keys.ToDictionary(k => k, k => k, StringComparer.Ordinal);
+                foreach (var quote in UpstoxIndexStreamCodec.Decode(buffer.AsSpan(0, used), now, allowed, allowPublicationClock: false))
+                    if (identities.TryGetValue(quote.Market, out var contract))
+                    {
+                        seen[quote.Market] = now;
+                        optionQuotes.Observe(contract, quote.Price, quote.SourceAtUtc, quote.ReceivedAtUtc);
+                    }
+            }
+        }
+        }
+        finally
+        {
+            subscriptionsStop.Cancel();
+            try { await subscriptions; } catch (OperationCanceledException) when (subscriptionsStop.IsCancellationRequested) { }
+        }
+    }
+
+    private async Task MaintainSubscriptionsAsync(WebSocket socket, ConcurrentDictionary<string, DateTimeOffset> seen, CancellationToken token)
+    {
+        var current = new HashSet<string>(StringComparer.Ordinal);
+        var retried = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        while (!token.IsCancellationRequested)
+        {
+            var wanted = optionQuotes?.Active().Keys.ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
+            var remove = current.Except(wanted).ToArray();
+            var add = wanted.Except(current).ToArray();
+            if (remove.Length > 0) await Send("unsub", remove);
+            foreach (var key in remove) { seen.TryRemove(key, out _); retried.Remove(key); }
+            if (add.Length > 0)
+            {
+                await Send("sub", add);
+                foreach (var key in add) seen[key] = clock.GetUtcNow();
+            }
+            current = wanted;
+            var now = clock.GetUtcNow();
+            var due = UpstoxIndexStreamCodec.Markets.Keys.Concat(current).Where(key =>
+                seen.TryGetValue(key, out var last) && now - last >= SilenceLimit &&
+                (!retried.TryGetValue(key, out var retry) || now - retry >= TimeSpan.FromSeconds(15))).ToArray();
+            if (due.Length > 0)
+            {
+                // Refresh only the quiet instruments, not the shared connection.
+                // A naturally quiet contract is never assigned a new price/time.
+                await Send("unsub", due);
+                await Send("sub", due);
+                foreach (var key in due) retried[key] = clock.GetUtcNow();
+            }
+            await Task.Delay(TimeSpan.FromSeconds(1), clock, token);
+        }
+        async Task Send(string method, string[] keys)
+        {
+            var message = JsonSerializer.SerializeToUtf8Bytes(new { guid = Guid.NewGuid().ToString("N"), method,
+                data = new { mode = "ltpc", instrumentKeys = keys } });
+            using var deadline = new CancellationTokenSource(SubscriptionTimeout, clock);
+            using var send = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+            try { await socket.SendAsync(message.AsMemory(), WebSocketMessageType.Binary, true, send.Token).AsTask().WaitAsync(send.Token); }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                // Abort before reconnect; never leave a late concurrent sender on the old socket.
+                socket.Abort();
+                throw new TimeoutException("Display subscription update timed out.");
+            }
         }
     }
     internal static Uri AuthorizedAddress(JsonElement root)
