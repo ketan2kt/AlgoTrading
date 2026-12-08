@@ -33,11 +33,46 @@ public sealed record HeroZeroCandidateInput(
     int LotSize, decimal Premium, decimal Bid, decimal Ask, decimal Volume,
     decimal OpenInterest, decimal OpenInterestChange);
 
+public sealed record HeroZeroCandidatePair(HeroZeroCandidate Call, HeroZeroCandidate Put);
+
 public static class HeroZeroCandidatePolicy
 {
     public static HeroZeroCandidate? Select(IReadOnlyCollection<HeroZeroCandidateInput> candidates,
         string optionType, decimal targetPremium, decimal maximumSpreadPercent,
         decimal? spot = null, decimal? maximumStrikeDistance = null)
+        => Rank(candidates, optionType, targetPremium, maximumSpreadPercent, spot, maximumStrikeDistance).FirstOrDefault();
+
+    // Prices are the actual candidate entry premiums (ask when available), not
+    // independently sampled leg peaks or a fabricated midpoint.
+    public static bool IsBalancedPair(HeroZeroCandidate? call, HeroZeroCandidate? put, decimal maximumImbalancePercent)
+    {
+        if (call is null || put is null || maximumImbalancePercent < 0m ||
+            call.OptionType != "CE" || put.OptionType != "PE" || call.InstrumentId == put.InstrumentId ||
+            call.Expiry != put.Expiry || call.LotSize <= 0 || call.LotSize != put.LotSize ||
+            call.Premium <= 0m || put.Premium <= 0m) return false;
+        return Math.Abs(call.Premium - put.Premium) * 100m <=
+            Math.Min(call.Premium, put.Premium) * maximumImbalancePercent;
+    }
+
+    public static HeroZeroCandidatePair? SelectPair(IReadOnlyCollection<HeroZeroCandidateInput> candidates,
+        decimal targetPremium, decimal maximumSpreadPercent, decimal minimumScore,
+        decimal maximumImbalancePercent, decimal? spot = null, decimal? maximumStrikeDistance = null)
+    {
+        var calls = Rank(candidates, "CE", targetPremium, maximumSpreadPercent, spot, maximumStrikeDistance)
+            .Where(c => c.Score >= minimumScore && c.MarketDepthAvailable).ToArray();
+        var puts = Rank(candidates, "PE", targetPremium, maximumSpreadPercent, spot, maximumStrikeDistance)
+            .Where(c => c.Score >= minimumScore && c.MarketDepthAvailable).ToArray();
+        return (from call in calls
+                from put in puts
+                where IsBalancedPair(call, put, maximumImbalancePercent)
+                orderby call.Score + put.Score descending,
+                    Math.Abs(call.Premium - put.Premium), call.Symbol, put.Symbol
+                select new HeroZeroCandidatePair(call, put)).FirstOrDefault();
+    }
+
+    private static HeroZeroCandidate[] Rank(IReadOnlyCollection<HeroZeroCandidateInput> candidates,
+        string optionType, decimal targetPremium, decimal maximumSpreadPercent,
+        decimal? spot, decimal? maximumStrikeDistance)
     {
         var eligible = candidates.Where(value => value.OptionType == optionType && value.Premium > 0 &&
             value.OpenInterest > 0 && value.Volume > 0 &&
@@ -50,7 +85,7 @@ public static class HeroZeroCandidatePolicy
                 Spread = value.Bid > 0 && value.Ask > 0
                     ? (value.Ask - value.Bid) / value.Premium * 100m : 0m
             }).Where(value => !value.HasMarketDepth || value.Spread <= maximumSpreadPercent).ToArray();
-        if (eligible.Length == 0) return null;
+        if (eligible.Length == 0) return [];
         var maxOi = eligible.Max(value => value.Value.OpenInterest);
         var maxVolume = eligible.Max(value => value.Value.Volume);
         return eligible.Select(value =>
@@ -71,7 +106,7 @@ public static class HeroZeroCandidatePolicy
                 value.Value.Premium, value.Value.Bid, value.Value.Ask, value.HasMarketDepth ? value.Spread : null,
                 value.Value.Volume, value.Value.OpenInterest, value.Value.OpenInterestChange, score);
         }).OrderByDescending(value => value.Score).ThenBy(value => Math.Abs(value.Premium - targetPremium))
-          .First();
+          .ToArray();
     }
 
     private static bool IsNearAtTheMoney(HeroZeroCandidateInput candidate, decimal? spot,

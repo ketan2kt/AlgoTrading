@@ -147,13 +147,18 @@ internal sealed partial class HeroZeroPaperTradingService(
         var maximumStrikeDistance = market == TradingMarketCatalog.Sensex
             ? options.Value.SensexMaximumStrikeDistance
             : options.Value.NiftyMaximumStrikeDistance;
-        var call = HeroZeroCandidatePolicy.Select(candidates, "CE", targetPremium,
+        var matched = HeroZeroCandidatePolicy.SelectPair(candidates, targetPremium,
+            options.Value.MaximumSpreadPercent, options.Value.MinimumCandidateScore,
+            options.Value.MaximumPremiumImbalancePercent, spotQuote.LastPrice, maximumStrikeDistance);
+        // Keep unmatched individual candidates visible, but never open them.
+        var call = matched?.Call ?? HeroZeroCandidatePolicy.Select(candidates, "CE", targetPremium,
             options.Value.MaximumSpreadPercent, spotQuote.LastPrice, maximumStrikeDistance);
-        var put = HeroZeroCandidatePolicy.Select(candidates, "PE", targetPremium,
+        var put = matched?.Put ?? HeroZeroCandidatePolicy.Select(candidates, "PE", targetPremium,
             options.Value.MaximumSpreadPercent, spotQuote.LastPrice, maximumStrikeDistance);
         var status = "Waiting for confirmation";
         var explanation = "Monitoring expiry expansion; the HZ button is view-only.";
-        var candidateReady = call is not null && put is not null &&
+        var balanced = HeroZeroCandidatePolicy.IsBalancedPair(call, put, options.Value.MaximumPremiumImbalancePercent);
+        var candidateReady = matched is not null && call is not null && put is not null &&
                              call.Score >= options.Value.MinimumCandidateScore &&
                              put.Score >= options.Value.MinimumCandidateScore;
         var inEntryWindow = IndexEntryWindowPolicy.AllowsEntry(localTime,
@@ -190,7 +195,8 @@ internal sealed partial class HeroZeroPaperTradingService(
                 HeroZeroCandidatePolicy.IsFreshQuote(value.SourceTime, received, now)) &&
                 refreshed.Observations.Count == 2 && freshSpot.LastPrice > 0 &&
                 HeroZeroCandidatePolicy.IsFreshQuote(freshSpot.LastTradeTimeEpochMilliseconds, now, now);
-            candidateReady = call is not null && put is not null &&
+            balanced = HeroZeroCandidatePolicy.IsBalancedPair(call, put, options.Value.MaximumPremiumImbalancePercent);
+            candidateReady = balanced && call is not null && put is not null &&
                 call.Score >= options.Value.MinimumCandidateScore && put.Score >= options.Value.MinimumCandidateScore;
             inEntryWindow = IndexEntryWindowPolicy.AllowsEntry(localTime,
                 ParseTime(options.Value.EntryWindowStart), ParseTime(options.Value.EntryCutoff));
@@ -217,6 +223,7 @@ internal sealed partial class HeroZeroPaperTradingService(
         if (canEnter && !openedToday)
         {
             await OpenPairAsync(db, market, underlying.Id, call!, put!, entryLots, now,
+                options.Value.MaximumPremiumImbalancePercent,
                 cancellationToken);
             scope.ServiceProvider.GetRequiredService<LiveExecutionWakeSignal>().Notify();
             status = "Pair opened";
@@ -236,7 +243,7 @@ internal sealed partial class HeroZeroPaperTradingService(
             status = "Waiting for fresh quotes";
             explanation = "Selected legs could not be revalidated with fresh quotes; no pair opened.";
         }
-        else if (candidateReady && !depthReady)
+        else if (call is not null && put is not null && !depthReady)
         {
             status = "Waiting for market depth";
             explanation = "Candidates are visible, but fresh two-sided bid/ask evidence is required on both legs before entry. Unknown spread is not zero spread.";
@@ -259,6 +266,11 @@ internal sealed partial class HeroZeroPaperTradingService(
             status = "Waiting for quality";
             explanation = "Candidate liquidity/OI/volume quality is below the entry threshold.";
         }
+        else if (!balanced || matched is null)
+        {
+            status = "Waiting for balanced premiums";
+            explanation = $"No eligible CE and PE have entry premiums within {options.Value.MaximumPremiumImbalancePercent:0.#}% of the cheaper leg.";
+        }
         else
             explanation = $"Candidates are valid; waiting for a price-range expansion trigger. {string.Join(" ", expansion?.Reasons ?? Array.Empty<string>())}";
 
@@ -267,7 +279,8 @@ internal sealed partial class HeroZeroPaperTradingService(
         await evidenceRecorder.RecordAsync(market.Code, "hero-zero", "EntryDecision", status,
             explanation, now, new { expiry, spotQuote.LastPrice, candidateReady,
                 inEntryWindow, openedToday, call, put, expansion,
-                options.Value.MinimumCandidateScore, finalEntryFresh, depthReady, pairBudget, entryLots, targetPremium,
+                options.Value.MinimumCandidateScore, options.Value.MaximumPremiumImbalancePercent, balanced,
+                finalEntryFresh, depthReady, pairBudget, entryLots, targetPremium,
                 discovery.Observations }, cancellationToken);
         if (inEntryWindow && !openedToday)
         {
@@ -278,7 +291,8 @@ internal sealed partial class HeroZeroPaperTradingService(
                 JsonSerializer.Serialize(new { call = call?.Symbol, callScore = call?.Score,
                     put = put?.Symbol, putScore = put?.Score, candidateReady,
                     expansionPermitted = expansion?.Permitted, expansionReasons = expansion?.Reasons,
-                    opened = canEnter, explanation, finalEntryFresh, depthReady, pairBudget, entryLots, targetPremium,
+                    opened = canEnter, explanation, finalEntryFresh, depthReady, balanced,
+                    options.Value.MaximumPremiumImbalancePercent, pairBudget, entryLots, targetPremium,
                     discovery.Observations })));
             await db.SaveChangesAsync(cancellationToken);
         }
@@ -352,8 +366,11 @@ internal sealed partial class HeroZeroPaperTradingService(
 
     private static async Task OpenPairAsync(TradingDbContext db, TradingMarketDefinition market, Guid underlyingId,
         HeroZeroCandidate call, HeroZeroCandidate put, int lots, DateTimeOffset now,
-        CancellationToken cancellationToken)
+        decimal maximumImbalancePercent, CancellationToken cancellationToken)
     {
+        if (!HeroZeroCandidatePolicy.IsBalancedPair(call, put, maximumImbalancePercent) ||
+            !call.MarketDepthAvailable || !put.MarketDepthAvailable)
+            throw new InvalidOperationException("Hero Zero requires balanced, two-sided executable premiums.");
         var pairId = Guid.NewGuid().ToString("N");
         foreach (var candidate in new[] { call, put })
         {

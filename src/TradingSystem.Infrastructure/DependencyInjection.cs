@@ -356,6 +356,7 @@ public static class DependencyInjection
                                value.TargetPremium > 0 && value.MinimumPremium > 0 &&
                                value.MaximumPremium > value.MinimumPremium &&
                                value.MaximumSpreadPercent is > 0 and <= 30 &&
+                               value.MaximumPremiumImbalancePercent is >= 0 and <= 100 &&
                                value.MinimumCandidateScore is >= 0.5m and <= 1m &&
                                value.MaximumCombinedPremium > 0 &&
                                value.CombinedStopLossPercent is > 0 and <= 50 &&

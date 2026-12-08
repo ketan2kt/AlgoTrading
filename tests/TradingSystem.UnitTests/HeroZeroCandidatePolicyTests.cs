@@ -91,6 +91,73 @@ public sealed class HeroZeroCandidatePolicyTests
         Assert.Null(selected);
     }
 
+    [Fact]
+    public void PairSelectionFindsBalancedAlternativeInsteadOfIndependentlyBestLegs()
+    {
+        var expiry = new DateOnly(2026, 12, 8);
+        var inputs = new[]
+        {
+            Candidate("CE-BEST", "CE", 20m, 19.9m, 20m, 1000m, 1000m, 1m, expiry, 26000m),
+            Candidate("CE-MATCH", "CE", 24m, 23.9m, 24m, 1000m, 1000m, 1m, expiry, 26050m),
+            Candidate("PE", "PE", 26m, 25.9m, 26m, 1000m, 1000m, 1m, expiry, 25950m)
+        };
+        Assert.Equal("CE-BEST", HeroZeroCandidatePolicy.Select(inputs, "CE", 20m, 15m)!.Symbol);
+        var pair = HeroZeroCandidatePolicy.SelectPair(inputs, 20m, 15m, .55m, 25m);
+        Assert.NotNull(pair);
+        Assert.Equal("CE-MATCH", pair.Call.Symbol);
+        Assert.Equal("PE", pair.Put.Symbol);
+    }
+
+    [Theory]
+    [InlineData(20, 20, true)]
+    [InlineData(20, 25, true)]
+    [InlineData(25, 20, true)]
+    [InlineData(20, 25.01, false)]
+    [InlineData(30.6, 6.3, false)]
+    public void BalanceUsesCheaperLegAsReference(decimal callPrice, decimal putPrice, bool allowed)
+    {
+        var expiry = new DateOnly(2026, 12, 8);
+        var call = HeroZeroCandidatePolicy.Select([Candidate("CE", "CE", callPrice, callPrice, callPrice,
+            1000m, 1000m, 1m, expiry)], "CE", 20m, 15m);
+        var put = HeroZeroCandidatePolicy.Select([Candidate("PE", "PE", putPrice, putPrice, putPrice,
+            1000m, 1000m, 1m, expiry)], "PE", 20m, 15m);
+        Assert.Equal(allowed, HeroZeroCandidatePolicy.IsBalancedPair(call, put, 25m));
+    }
+
+    [Fact]
+    public void PairSelectionRejectsUnknownDepthExpiryMismatchAndMismatchedLots()
+    {
+        var expiry = new DateOnly(2026, 12, 8);
+        var call = Candidate("CE", "CE", 20m, 19.9m, 20m, 1000m, 1000m, 1m, expiry);
+        var put = Candidate("PE", "PE", 20m, 19.9m, 20m, 1000m, 1000m, 1m, expiry);
+        Assert.Null(HeroZeroCandidatePolicy.SelectPair([call, put with { Bid = 0m, Ask = 0m }], 20m, 15m, .55m, 25m));
+        Assert.Null(HeroZeroCandidatePolicy.SelectPair([call, put with { Expiry = expiry.AddDays(1) }], 20m, 15m, .55m, 25m));
+        Assert.Null(HeroZeroCandidatePolicy.SelectPair([call, put with { LotSize = 20 }], 20m, 15m, .55m, 25m));
+    }
+
+    [Fact]
+    public void RepricedPairMustStillBeBalancedBeforeOpening()
+    {
+        var expiry = new DateOnly(2026, 12, 8);
+        var call = Candidate("CE", "CE", 20m, 19.9m, 20m, 1000m, 1000m, 1m, expiry);
+        var put = Candidate("PE", "PE", 21m, 20.9m, 21m, 1000m, 1000m, 1m, expiry);
+        Assert.NotNull(HeroZeroCandidatePolicy.SelectPair([call, put], 20m, 15m, .55m, 25m));
+        Assert.Null(HeroZeroCandidatePolicy.SelectPair([call with { Premium = 30m, Bid = 29.9m, Ask = 30m }, put], 20m, 15m, .55m, 25m));
+    }
+
+    [Theory]
+    [InlineData("NIFTY", 65, 25000, 100)]
+    [InlineData("SENSEX", 20, 80000, 250)]
+    public void BalancedSelectionAppliesToBothExpiryMarkets(string market, int lot, decimal spot, decimal maxDistance)
+    {
+        var expiry = new DateOnly(2026, 12, 8);
+        var call = Candidate(market+"-CE", "CE", 20m, 19.9m, 20m, 1000m, 1000m, 1m, expiry, spot+50m) with { LotSize = lot };
+        var put = Candidate(market+"-PE", "PE", 21m, 20.9m, 21m, 1000m, 1000m, 1m, expiry, spot-50m) with { LotSize = lot };
+        Assert.NotNull(HeroZeroCandidatePolicy.SelectPair([call, put], 20m, 15m, .55m, 25m, spot, maxDistance));
+        Assert.Null(HeroZeroCandidatePolicy.SelectPair([call with { Premium=30m, Bid=29.9m, Ask=30m }, put],
+            20m, 15m, .55m, 25m, spot, maxDistance));
+    }
+
     [Theory]
     [InlineData("CE", 25100, "NEAR-CE")]
     [InlineData("PE", 24900, "NEAR-PE")]

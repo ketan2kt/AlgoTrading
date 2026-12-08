@@ -15,6 +15,7 @@ public sealed class HeroZeroOptions
     public decimal SensexTargetPremium { get; init; } = 50m;
     public decimal SensexMaximumPremium { get; init; } = 100m;
     public decimal MaximumSpreadPercent { get; init; } = 15m;
+    public decimal MaximumPremiumImbalancePercent { get; init; } = 25m;
     public decimal MinimumCandidateScore { get; init; } = 0.55m;
     public decimal MaximumCombinedPremium { get; init; } = 70m;
     public decimal CombinedStopLossPercent { get; init; } = 35m;
