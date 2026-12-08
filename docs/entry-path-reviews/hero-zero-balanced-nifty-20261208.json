@@ -1,0 +1,15 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-08T12:40:00Z",
+  "market": "nifty",
+  "from": "2026-11-23",
+  "to": "2026-11-23",
+  "removeStrategies": ["NoRegularEntryPathsRemoved"],
+  "historicalRegularEntries": 1,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 1,
+  "sessions": [{ "Date": "2026-11-23", "RegularEntries": 1 }],
+  "strategyBreakdown": [{ "strategy": "NiftyAutomation", "count": 1, "removed": false }],
+  "reusedEvidenceFrom": "2026-11-23 daily read-only diagnostics",
+  "limitation": "Regular entry paths are unchanged. Hero Zero pair selection changes, and normal historical replay excludes Hero Zero baskets. The user approved deployment after being informed that past profitable unequal-premium pairs would not be selected as-is and replacement outcomes are unknown. These counts are not a Hero Zero profitability comparison."
+}

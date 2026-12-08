@@ -46,7 +46,7 @@ public static class HeroZeroCandidatePolicy
     // independently sampled leg peaks or a fabricated midpoint.
     public static bool IsBalancedPair(HeroZeroCandidate? call, HeroZeroCandidate? put, decimal maximumImbalancePercent)
     {
-        if (call is null || put is null || maximumImbalancePercent < 0m ||
+        if (call is null || put is null || maximumImbalancePercent is < 0m or > 100m ||
             call.OptionType != "CE" || put.OptionType != "PE" || call.InstrumentId == put.InstrumentId ||
             call.Expiry != put.Expiry || call.LotSize <= 0 || call.LotSize != put.LotSize ||
             call.Premium <= 0m || put.Premium <= 0m) return false;

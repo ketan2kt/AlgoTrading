@@ -136,6 +136,16 @@ public sealed class HeroZeroCandidatePolicyTests
     }
 
     [Fact]
+    public void PairSelectionRejectsInvalidImbalanceLimit()
+    {
+        var expiry = new DateOnly(2026, 12, 8);
+        var call = Candidate("CE", "CE", 20m, 19.9m, 20m, 1000m, 1000m, 1m, expiry);
+        var put = Candidate("PE", "PE", 20m, 19.9m, 20m, 1000m, 1000m, 1m, expiry);
+        Assert.Null(HeroZeroCandidatePolicy.SelectPair([call, put], 20m, 15m, .55m, -1m));
+        Assert.Null(HeroZeroCandidatePolicy.SelectPair([call, put], 20m, 15m, .55m, 101m));
+    }
+
+    [Fact]
     public void RepricedPairMustStillBeBalancedBeforeOpening()
     {
         var expiry = new DateOnly(2026, 12, 8);
