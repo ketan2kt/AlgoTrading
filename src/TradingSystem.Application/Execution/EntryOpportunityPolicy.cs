@@ -10,6 +10,8 @@ public sealed record EntryOpportunity(string Market, string Strategy, Direction 
     ProfessionalExitPlan Management, bool TargetExtension)
 {
     public decimal? AcceptanceLevel { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? UnreclaimedRangeAtr { get; init; }
     public CompletedLevelRetest? RetestPattern { get; init; }
 }
 public sealed record EntryOpportunityReadiness(bool Permitted, string Stage, IReadOnlyList<string> Reasons);
@@ -31,7 +33,7 @@ public sealed record EntryOpportunityChoice<T>(T? Candidate, EntryOpportunity? O
 // have changed, and never backdate qualification from a later finished chart.
 public static class EntryOpportunityPolicy
 {
-    public const string Version = "entry-opportunity-v1-current-pattern-admission";
+    public const string Version = "entry-opportunity-v2-recovery-progress";
 
     public static EntryOpportunityChoice<T> Select<T>(string market, IReadOnlyList<StrategyPriceBar> bars,
         int intervalSeconds, IEnumerable<EntryOpportunityRoute<T>> routes,
@@ -61,17 +63,77 @@ public static class EntryOpportunityPolicy
             var sign=route.Direction==Direction.Buy?1m:-1m;
             if(route.Invalidation<=0m || sign*(price-route.Invalidation)<=0m)
             { reasons.Add($"{route.Strategy}: original pattern boundary is invalid.");continue; }
+            var checkProgress = intervalSeconds == 60 && route.RetestPattern is null &&
+                route.Playbook is EntryOpportunityPlaybook.Continuation or EntryOpportunityPlaybook.Reversal;
+            if (checkProgress && market == "nifty" && UnconfirmedBreak(bars, sign, atr) is { } reason)
+            {
+                reasons.Add($"{route.Strategy}: {reason}");
+                continue;
+            }
             var opportunity=new EntryOpportunity(market,route.Strategy,route.Direction,route.Playbook,
                 patternAt,patternAt.AddSeconds(2*intervalSeconds),price,
                 route.MinimumEntry??(route.Direction==Direction.Buy?route.Invalidation:price-FirstEntryTimingPolicy.MaximumTriggerExtensionAtr*atr),
                 route.MaximumEntry??(route.Direction==Direction.Sell?route.Invalidation:price+FirstEntryTimingPolicy.MaximumTriggerExtensionAtr*atr),
-                route.Invalidation,route.Management,route.TargetExtension) {AcceptanceLevel=route.AcceptanceLevel,RetestPattern=route.RetestPattern};
+                route.Invalidation,route.Management,route.TargetExtension) {AcceptanceLevel=route.AcceptanceLevel,RetestPattern=route.RetestPattern,
+                    UnreclaimedRangeAtr=checkProgress && market == "bank-nifty" ? BankRiskReference(bars, sign, atr) : null};
             if(!AllowsExecution(opportunity,patternAt,price,bars))
             { reasons.Add($"{route.Strategy}: price is outside the original accepted entry area.");continue; }
             return new(route.Candidate,opportunity,[..reasons,
                 $"{Version}: {route.Playbook}; this completed pattern passed current admission at {patternAt:O}."]);
         }
         return new(null,null,reasons);
+    }
+
+    private static bool Contiguous(IReadOnlyList<StrategyPriceBar> bars, int count)
+    {
+        if (bars.Count < count) return false;
+        for (var i = bars.Count - count + 1; i < bars.Count; i++)
+            if (bars[i].OpenTimeUtc - bars[i - 1].OpenTimeUtc != TimeSpan.FromMinutes(1)) return false;
+        return true;
+    }
+
+    private static decimal Extreme(IReadOnlyList<StrategyPriceBar> bars, decimal sign, int minutes) =>
+        bars.Skip(bars.Count - minutes - 1).Take(minutes).Max(b => sign > 0 ? b.High : -b.Low);
+
+    private static string? UnconfirmedBreak(IReadOnlyList<StrategyPriceBar> bars, decimal sign, decimal atr)
+    {
+        if (!Contiguous(bars, 31)) return null;
+        var close = sign * bars[^1].Close;
+        var clearance = close - Extreme(bars, sign, 30);
+        if (clearance <= 0m) return null;
+        var impulse = close - sign * bars[^10].Open;
+        // A fast retrace can look like trend acceleration. Require actual
+        // clearance only when the preceding twenty minutes went against it.
+        if (impulse >= 4m * atr && impulse > close - sign * bars[^30].Open && clearance < atr / 2m)
+            return "The ten-minute surge reversed earlier drift but barely cleared the half-hour range; wait for clearance or a retest.";
+        if (impulse >= atr || !Contiguous(bars, 61)) return null;
+        var remaining = Extreme(bars, sign, 60) - close;
+        return remaining >= 0m && remaining <= 2m * atr
+            ? "The local break made little progress into an unbroken hourly level; wait for clearance or a retest."
+            : null;
+    }
+
+    private static decimal? BankRiskReference(IReadOnlyList<StrategyPriceBar> bars, decimal sign, decimal atr)
+    {
+        var beforeShock = BankNiftyFailedAuctionPolicy.UnresolvedRangeAtr(bars);
+        if (!LacksAcceptance(bars, sign, atr)) return beforeShock;
+        return Math.Min(atr, beforeShock ?? atr);
+    }
+
+    private static bool LacksAcceptance(IReadOnlyList<StrategyPriceBar> bars, decimal sign, decimal atr)
+    {
+        if (!Contiguous(bars, 15)) return false;
+        var last = bars[^1];
+        var close = sign * last.Close;
+        var clearance = close - Extreme(bars, sign, 10);
+        if (close - sign * bars[^10].Open < 2m * atr)
+            return close <= Extreme(bars, sign, 5) && clearance <= -atr / 2m;
+
+        // A break on a long rejection wick is not acceptance: more was
+        // surrendered than both the candle body and the break retained.
+        var rejection = (sign > 0 ? last.High : -last.Low) - close;
+        return clearance > 0m && rejection >= atr / 2m && rejection > clearance &&
+            rejection > Math.Abs(last.Close - last.Open);
     }
 
     // Check the SAME attempt's frozen price area at execution. This does not
@@ -111,6 +173,6 @@ public static class EntryOpportunityPolicy
         strategy.Contains("reversal",StringComparison.OrdinalIgnoreCase)?EntryOpportunityPlaybook.Reversal:
         EntryOpportunityPlaybook.Continuation;
 
-    private static decimal Atr(StrategyPriceBar[] bars)=>bars.Skip(1).Select((b,i)=>Math.Max(b.High-b.Low,
+    internal static decimal Atr(StrategyPriceBar[] bars)=>bars.Skip(1).Select((b,i)=>Math.Max(b.High-b.Low,
         Math.Max(Math.Abs(b.High-bars[i].Close),Math.Abs(b.Low-bars[i].Close)))).DefaultIfEmpty(0m).Average();
 }

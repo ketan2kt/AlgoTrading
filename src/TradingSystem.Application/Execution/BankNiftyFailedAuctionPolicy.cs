@@ -10,7 +10,54 @@ namespace TradingSystem.Application.Execution;
 /// </summary>
 public static class BankNiftyFailedAuctionPolicy
 {
-    public const string Version = "bank-failed-auction-v1";
+    public const string Version = "bank-failed-auction-v2-two-sided-recovery";
+
+    // A violent break and immediate full reversal invalidate both sides of
+    // the local range. Rebuild it from the tape, not from whether a trade
+    // happened to fill. Freeze volatility before the shock inflates it.
+    internal static decimal? UnresolvedRangeAtr(IReadOnlyList<StrategyPriceBar> bars)
+    {
+        const int rangeMinutes = 30;
+        // Elapsed time alone is not acceptance. Only a confirmed escape or
+        // the end of the contiguous session invalidates a failed break.
+        var start = bars.Count - 1;
+        while (start > 0 &&
+               bars[start - 1].OpenTimeUtc.ToOffset(TimeSpan.FromHours(5.5)).Date ==
+               bars[^1].OpenTimeUtc.ToOffset(TimeSpan.FromHours(5.5)).Date &&
+               bars[start].OpenTimeUtc - bars[start - 1].OpenTimeUtc == TimeSpan.FromMinutes(1))
+            start--;
+        for (var i = bars.Count - 2; i >= start + rangeMinutes; i--)
+        {
+            var impulse = bars[i];
+            var reversal = bars[i + 1];
+            var up = impulse.Close > impulse.Open && reversal.Close < impulse.Low;
+            var down = impulse.Close < impulse.Open && reversal.Close > impulse.High;
+            if (!up && !down) continue;
+
+            var prior = bars.Skip(i - rangeMinutes).Take(rangeMinutes).ToArray();
+            var high = Extreme(prior, Direction.Buy);
+            var low = Extreme(prior, Direction.Sell);
+            if (up ? impulse.Close <= high : impulse.Close >= low) continue;
+            var reference = EntryOpportunityPolicy.Atr(prior[^15..]);
+            if (reference <= 0m || impulse.High - impulse.Low < 2m * reference ||
+                reversal.High - reversal.Low < 2m * reference) continue;
+
+            high = Math.Max(high, Math.Max(impulse.High, reversal.High));
+            low = Math.Min(low, Math.Min(impulse.Low, reversal.Low));
+            var cleared = false;
+            for (var j = i + 3; j < bars.Count; j++)
+            {
+                if ((bars[j - 1].Close > high && bars[j].Close > high) ||
+                    (bars[j - 1].Close < low && bars[j].Close < low))
+                {
+                    cleared = true;
+                    break;
+                }
+            }
+            if (!cleared) return reference;
+        }
+        return null;
+    }
 
     public static string? Rejection(IReadOnlyList<StrategyPriceBar> source,
         Direction direction, int intervalSeconds = 60)

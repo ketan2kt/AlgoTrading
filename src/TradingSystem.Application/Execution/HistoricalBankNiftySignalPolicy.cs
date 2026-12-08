@@ -167,7 +167,7 @@ public sealed class HistoricalBankNiftySignalPolicy(
         var admission = BankIndexOptionAdmissionPolicy.Evaluate(
             optionQuote.LastPrice, optionQuote.BidPrice, optionQuote.OfferPrice,
             contract.LotSize, contract.TickSize, optionStopPercent);
-        if (!admission.Permitted) return null;
+        if (!admission.Permitted || BankIndexOptionAdmissionPolicy.NeedsRangeRecovery(pending.EntryOpportunity, admission)) return null;
         var sizing = OptionRiskBudgetPolicy.Size(admission.Entry, admission.Stop,
             contract.LotSize, pending.Quantity / contract.LotSize, "NSE");
         if (sizing.Quantity == 0) return null;

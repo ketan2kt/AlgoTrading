@@ -1150,6 +1150,14 @@ internal sealed partial class MultiMarketPaperTradingService(
                 cancellationToken);
             return;
         }
+        if (BankIndexOptionAdmissionPolicy.NeedsRangeRecovery(selectedEntry.Opportunity, admission))
+        {
+            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                "BankRangeRecoveryPending", decision.Confidence,
+                ["The option risk is at least three times the reference one-minute ATR; the range break is still unconfirmed."],
+                cancellationToken);
+            return;
+        }
         var entry = admission.Entry;
         var stop = admission.Stop;
         var target = admission.Target;

@@ -10,6 +10,12 @@ public sealed record BankIndexOptionAdmissionDecision(
 
 public static class BankIndexOptionAdmissionPolicy
 {
+    // Only unresolved moves carry a range reference. The entry quote decides
+    // whether the premium risk warrants waiting for acceptance.
+    public static bool NeedsRangeRecovery(EntryOpportunity? opportunity, BankIndexOptionAdmissionDecision quote) =>
+        opportunity is { Market: "bank-nifty", UnreclaimedRangeAtr: > 0m } &&
+        quote.Permitted && quote.Entry - quote.Stop >= 3m * opportunity.UnreclaimedRangeAtr.Value;
+
     public static BankIndexOptionAdmissionDecision Evaluate(
         decimal lastPrice, decimal? bidPrice, decimal? offerPrice,
         int lotSize, decimal tickSize, decimal stopLossPercent)
