@@ -23,10 +23,13 @@ internal sealed class AnalysisEvidenceSpool(string directory)
         var pending = path + ".pending";
         var bytes = JsonSerializer.SerializeToUtf8Bytes(record);
         await using (var file = new FileStream(pending, FileMode.Create,
-            FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
         {
             await file.WriteAsync(bytes, token);
-            await file.FlushAsync(token);
+            // One explicit durable flush after the complete record. WriteThrough
+            // on every buffered write plus two subsequent flushes multiplies
+            // remote-volume round trips on the trading/capture path.
+            token.ThrowIfCancellationRequested();
             file.Flush(flushToDisk: true);
         }
         File.Move(pending, path, overwrite: false);

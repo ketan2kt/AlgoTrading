@@ -1,0 +1,135 @@
+using TradingSystem.Application.Broker;
+using TradingSystem.Infrastructure.MarketData;
+
+namespace TradingSystem.ContractTests;
+
+public sealed class EntryQuoteAcquisitionTests
+{
+    [Theory]
+    [InlineData("Groww", "Upstox")]
+    [InlineData("Upstox", "Groww")]
+    public async Task CachedOtherProviderCannotChangeTheAdmittedEntrySource(string expected, string other)
+    {
+        var clock = new Clock();
+        var request = new GrowwQuoteRequest("NSE", "FNO", "BANKNIFTY26DEC63200CE");
+        var cache = new ProtectionQuoteCache();
+        cache.Observe(new(Guid.NewGuid(), clock.Now, request, Quote(clock.Now) with { Source = other }));
+        var fetched = Quote(clock.Now) with { Source = expected };
+        var calls = 0;
+        var result = await EntryQuoteAcquisition.ReadAsync((_, _) =>
+        {
+            calls++;
+            return Task.FromResult(fetched);
+        }, cache, request, clock, TimeSpan.FromSeconds(5), null, default, expected);
+        Assert.Equal(1, calls);
+        Assert.False(result.CacheHit);
+        Assert.Equal(expected, result.Quote.Source);
+    }
+
+    [Theory]
+    [InlineData("NSE","NIFTY26DEC26000CE","Groww")]
+    [InlineData("NSE","BANKNIFTY26DEC63200CE","Groww")]
+    [InlineData("BSE","SENSEX26DEC84000CE","Groww")]
+    [InlineData("NSE","NIFTY26DEC26000CE","Upstox")]
+    [InlineData("NSE","BANKNIFTY26DEC63200CE","Upstox")]
+    [InlineData("BSE","SENSEX26DEC84000CE","Upstox")]
+    public async Task FreshExactBooksAvoidSlowReadsAndRetainOriginalReceipt(string exchange,string symbol,string provider)
+    {
+        var now=DateTimeOffset.UtcNow;
+        var request=new GrowwQuoteRequest(exchange,"FNO",symbol);
+        var original=now.AddSeconds(-3);
+        var quote=Quote(original) with {Source=provider};
+        var cache=new ProtectionQuoteCache();
+        cache.Observe(new(Guid.NewGuid(),original,request,quote));
+        var calls=0;
+        var result=await EntryQuoteAcquisition.ReadAsync((_,_)=>
+        {
+            calls++;
+            throw new InvalidOperationException("A fresh captured book must not await a broker read.");
+        },cache,request,TimeProvider.System,TimeSpan.FromSeconds(5),now.AddMinutes(1),default);
+        Assert.Equal(0,calls);
+        Assert.True(result.CacheHit);
+        Assert.Same(quote,result.Quote);
+        Assert.Equal(original,result.ReceivedAtUtc);
+    }
+
+    [Theory]
+    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+    public async Task StaleInvalidOrWrongContractBooksUseTheNormalGateway(int failure)
+    {
+        var now=DateTimeOffset.UtcNow;
+        var request=new GrowwQuoteRequest("NSE","FNO","BANKNIFTY26DEC63200CE");
+        var cache=new ProtectionQuoteCache();
+        var received=failure==0?now.AddSeconds(-5):now;
+        cache.Observe(new(Guid.NewGuid(),received,
+            failure==1?request with {TradingSymbol="BANKNIFTY26DEC63200PE"}:request,
+            Quote(received) with {BidQuantity=failure==2?0:150,
+                LastTradeTimeEpochMilliseconds=(failure==3?now.AddMinutes(1):received).ToUnixTimeMilliseconds()}));
+        var calls=0;var returned=Quote(now);
+        var result=await EntryQuoteAcquisition.ReadAsync((r,_)=>
+        {
+            Assert.Equal(request,r);calls++;return Task.FromResult(returned);
+        },cache,request,TimeProvider.System,TimeSpan.FromSeconds(5),null,default);
+        Assert.Equal(1,calls);
+        Assert.False(result.CacheHit);
+        Assert.Same(returned,result.Quote);
+        Assert.True(result.ReceivedAtUtc>=now);
+    }
+
+    [Fact]
+    public async Task SlowGatewayIsCancelledWithinTheEntryBudget()
+    {
+        var cancelled=false;
+        await Assert.ThrowsAsync<TimeoutException>(()=>EntryQuoteAcquisition.ReadAsync(async (_,token)=>
+        {
+            try {await Task.Delay(Timeout.Infinite,token);}
+            catch(OperationCanceledException){cancelled=token.IsCancellationRequested;throw;}
+            return Quote(DateTimeOffset.UtcNow);
+        },null,new("NSE","FNO","BANKNIFTY26DEC63200CE"),TimeProvider.System,
+            TimeSpan.FromMilliseconds(30),null,default));
+        Assert.True(cancelled);
+    }
+
+    [Fact]
+    public async Task AProviderReturningAfterItsCancelledBudgetCannotReviveTheEntry()
+    {
+        await Assert.ThrowsAsync<TimeoutException>(()=>EntryQuoteAcquisition.ReadAsync(async (_,_)=>
+        {
+            await Task.Delay(60,CancellationToken.None);return Quote(DateTimeOffset.UtcNow);
+        },null,new("NSE","FNO","BANKNIFTY26DEC63200CE"),TimeProvider.System,
+            TimeSpan.FromMilliseconds(10),null,default));
+    }
+
+    [Fact]
+    public async Task WallClockDeadlineStillAppliesWhenATimerCallbackIsDelayed()
+    {
+        var clock=new Clock();
+        await Assert.ThrowsAsync<TimeoutException>(()=>EntryQuoteAcquisition.ReadAsync((_,_)=>
+        {
+            clock.Now=clock.Now.AddSeconds(6);
+            return Task.FromResult(Quote(clock.Now));
+        },null,new("NSE","FNO","BANKNIFTY26DEC63200CE"),clock,TimeSpan.FromSeconds(5),null,default));
+    }
+
+    [Fact]
+    public async Task ExpiredOpportunityAndCallerCancellationNeverFetchOrUseAQuote()
+    {
+        Task<GrowwQuote> Fetch(GrowwQuoteRequest _,CancellationToken token)=>
+            throw new InvalidOperationException("The request must end before fetching.");
+        var request=new GrowwQuoteRequest("NSE","FNO","BANKNIFTY26DEC63200CE");
+        await Assert.ThrowsAsync<TimeoutException>(()=>EntryQuoteAcquisition.ReadAsync(Fetch,null,request,
+            TimeProvider.System,TimeSpan.FromSeconds(5),DateTimeOffset.UtcNow.AddSeconds(-1),default));
+        using var cancelled=new CancellationTokenSource();cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>EntryQuoteAcquisition.ReadAsync(Fetch,null,request,
+            TimeProvider.System,TimeSpan.FromSeconds(5),null,cancelled.Token));
+    }
+
+    private static GrowwQuote Quote(DateTimeOffset at)=>
+        new(100,at.ToUnixTimeMilliseconds(),99,150,101,150,null,null,null);
+
+    private sealed class Clock : TimeProvider
+    {
+        internal DateTimeOffset Now=new(2026,12,7,4,0,0,TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow()=>Now;
+    }
+}

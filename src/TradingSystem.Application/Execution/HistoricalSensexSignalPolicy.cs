@@ -77,9 +77,16 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
                 value.IntervalSeconds, value.Open, value.High, value.Low, value.Close,
                 value.Volume, "HistoricalReplay", value.OpenInterest)).ToArray());
         var thesis = ReconstructThesis(bars, futures);
+        var previous = frame.Market.CompletedBars.Where(value => value.Symbol == "SENSEX" &&
+                value.IntervalSeconds == settings.IntervalSeconds && value.OpenTimeUtc < bars[0].OpenTimeUtc)
+            .OrderByDescending(value => value.OpenTimeUtc).Take(2500)
+            .GroupBy(value => DateOnly.FromDateTime(value.OpenTimeUtc.ToOffset(IndiaOffset).DateTime))
+            .OrderByDescending(value => value.Key).Take(5).SelectMany(value => value)
+            .OrderBy(value => value.OpenTimeUtc).Select(ToBar).ToArray();
         var selection = SensexEntrySelectionPolicy.Evaluate(new(momentum.Direction,
             momentum.Confidence, "Index momentum breakout", momentum.Reasons), bars,
-            lifecycle, thesis, state, confirmation.Vwap, fast, slow, frame.OpenPositions.Count > 0);
+            lifecycle, thesis, state, confirmation.Vwap, fast, slow, frame.OpenPositions.Count > 0,
+            s=>SensexEntryOpportunityReadiness.Assess(s,bars,previous,lifecycle,confirmation.Vwap,settings.IntervalSeconds,now));
         if (selection.Candidate.Direction is not { } direction) return new([], "NoSignal");
         if (!selection.Supplemental && (lifecycle.Direction != direction ||
             !SensexSetupLifecyclePolicy.AllowsChampionEntry(lifecycle))) return new([], "SetupLifecycle");
@@ -93,12 +100,6 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
         var low = openingBars.Min(value => value.Low);
         var structure = MarketStructureQualityAnalyzer.Analyze(bars, direction, bars[^1].Close,
             confirmation.Vwap, atr / bars[^1].Close * 100m, high, low);
-        var previous = frame.Market.CompletedBars.Where(value => value.Symbol == "SENSEX" &&
-                value.IntervalSeconds == settings.IntervalSeconds && value.OpenTimeUtc < bars[0].OpenTimeUtc)
-            .OrderByDescending(value => value.OpenTimeUtc).Take(2500)
-            .GroupBy(value => DateOnly.FromDateTime(value.OpenTimeUtc.ToOffset(IndiaOffset).DateTime))
-            .OrderByDescending(value => value.Key).Take(5).SelectMany(value => value)
-            .OrderBy(value => value.OpenTimeUtc).Select(ToBar).ToArray();
         if (!NiftyPreQuoteEntryGatePolicy.Evaluate(time, bars, previous, direction, structure,
                 MultiTimeframeDecisionPolicy.Analyze(bars, direction, high, low),
                 settings.IntervalSeconds, atr, high, low,
@@ -154,6 +155,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
             selection.Candidate.Confidence, checked(contract.LotSize * settings.Lots))
         {
             LotSize = contract.LotSize, UnderlyingDirection = direction, ContractExpiryDate = contract.ExpiryDate,
+            EntryOpportunity = selection.Opportunity,
             StrategyDecisionAtUtc = now, RequiresDeferredQuoteAdmission = true, TriggerOnLastPrice = true,
             DeferredSensexProfessionalContext = professional,
             MaximumAdmissionQuoteDelaySeconds = settings.MaximumOptionAgeSeconds,
@@ -165,7 +167,8 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     public HistoricalReplayCandidate? AssessDeferredEntry(HistoricalReplayPortfolioFrame frame,
         HistoricalReplayCandidate pending, HistoricalReplayQuote optionQuote)
     {
-        if (!pending.RequiresDeferredQuoteAdmission || pending.DeferredSensexProfessionalContext is not { } context ||
+        if (!EntryOpportunityPolicy.AllowsReplayExecution(pending.EntryOpportunity,frame.Market,"SENSEX",pending.Symbol) ||
+            !pending.RequiresDeferredQuoteAdmission || pending.DeferredSensexProfessionalContext is not { } context ||
             !optionQuote.IsFreshAsOf(frame.Market.AvailableAtUtc, TimeSpan.FromSeconds(settings.MaximumOptionAgeSeconds)) ||
             pending.Symbol != optionQuote.Symbol || frame.Market.ObservedEvaluation is null && optionQuote.AvailableAtUtc <= pending.DecidedAtUtc ||
             optionQuote.AvailableAtUtc - pending.DecidedAtUtc > TimeSpan.FromSeconds(settings.MaximumOptionAgeSeconds) ||

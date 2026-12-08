@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using TradingSystem.Application.Execution;
 
 // Compares independently simulated portfolios, never sums removed losers as
@@ -67,9 +68,26 @@ internal static class EntryStudyComparison
             if (uncertain is null) throw new InvalidDataException("Incomplete execution has no supported uncertainty boundary.");
         }
         return new(root.GetProperty("windowStart").GetDateTimeOffset(), root.GetProperty("windowEnd").GetDateTimeOffset(),
-            root.GetProperty("contracts").GetInt32(), root.GetProperty("settings").GetRawText(),
+            root.GetProperty("contracts").GetInt32(), CanonicalSettings(root.GetProperty("settings")),
             root.GetProperty("inputCache").GetProperty("Key").GetString()!,
             result.CompletedPositions.ToArray(), uncertain, applicationSha);
+    }
+
+    internal static string CanonicalSettings(JsonElement settings)
+    {
+        // Archived Bank runners predate the explicit research-profile metadata.
+        // Their default was displayed-size=true. Normalize ONLY those omitted
+        // defaults; never compare paper-quantity research with strict execution.
+        var node = JsonNode.Parse(settings.GetRawText())!.AsObject();
+        if (node.ContainsKey("Dates"))
+        {
+            var displayed = node["RequireDisplayedFillSize"]?.GetValue<bool>() ?? true;
+            var expected = displayed ? "DisplayedSizeResearch" : "RecordedSidesPaperQuantityResearch";
+            var profile = node["ResearchProfile"]?.GetValue<string>() ?? expected;
+            if (profile != expected) throw new InvalidDataException("Inconsistent execution research profile.");
+            node["RequireDisplayedFillSize"] = displayed; node["ResearchProfile"] = profile;
+        }
+        return JsonSerializer.Serialize(node.OrderBy(p => p.Key, StringComparer.Ordinal).ToDictionary(p => p.Key, p => p.Value));
     }
 
     internal sealed record Comparison(bool Supported, string Scope, DateTimeOffset Start, DateTimeOffset End,
@@ -84,6 +102,13 @@ internal static class EntryStudyComparison
         // A unique earlier same-opportunity winner is not a lost opportunity.
         public EarlierWinner[] EarlierWinnerReplacements { get; init; } = [];
         public HistoricalReplayFill[] UnmatchedWinners { get; init; } = [];
+        // Keep strict identity counts above. A strategy-name change is not,
+        // by itself, a missed winning move. Only uniquely overlapping same-
+        // contract positions, with unchanged units and no extra entry capital,
+        // may demonstrate that the original after-cost profit was preserved.
+        public WinnerReplacement[] SameMoveWinnersPreserved { get; init; } = [];
+        public WinnerReplacement[] ReducedSameMoveWinners { get; init; } = [];
+        public HistoricalReplayFill[] UnresolvedWinningMoves { get; init; } = [];
         public int WinnersPreserved => RetainedWinners + EarlierWinnerReplacements.Length;
         public int ReducedSameEntryWinners => Changed.Count(c => c.Before.NetPnl > 0m && c.After.NetPnl < c.Before.NetPnl);
     }
@@ -91,6 +116,12 @@ internal static class EntryStudyComparison
     internal sealed record EarlierWinner(HistoricalReplayFill Before, HistoricalReplayFill After)
     {
         public decimal Difference => After.NetPnl-Before.NetPnl;
+    }
+    internal sealed record WinnerReplacement(HistoricalReplayFill Before,HistoricalReplayFill After)
+    {
+        public decimal Difference=>After.NetPnl-Before.NetPnl;
+        public decimal? EntryCapitalDifference=>After.OriginalEntryPremium*After.EntryUnits-Before.OriginalEntryPremium*Before.EntryUnits;
+        public bool SameFinalExit=>Before.ExitAtUtc==After.ExitAtUtc;
     }
 
     internal static Comparison Compare(Window before, Window after)
@@ -121,7 +152,12 @@ internal static class EntryStudyComparison
             .Select(fill => new Change(fill, nextByKey[Key(fill)], nextByKey[Key(fill)].NetPnl - fill.NetPnl)).ToArray();
         var netBefore = old.Sum(fill => fill.NetPnl); var netAfter = next.Sum(fill => fill.NetPnl);
         var components = replacements.Sum(fill => fill.NetPnl) - removed.Sum(fill => fill.NetPnl) + changed.Sum(fill => fill.Difference);
-        if (netAfter - netBefore != components) throw new InvalidDataException("Replacement accounting does not reconcile.");
+        // C# decimal has finite precision: summing repeating weighted prices
+        // in a different order can leave sub-paise aggregation residue. Keep
+        // the original values, but reconcile to 12 fractional rupee digits,
+        // ten orders of magnitude more precise than the reported currency.
+        if (decimal.Round(netAfter - netBefore, 12) != decimal.Round(components, 12))
+            throw new InvalidDataException("Replacement accounting does not reconcile to sub-paise precision.");
         var winners = removed.Where(fill => fill.NetPnl > 0m).ToArray();
         var possibleEarlier = winners.SelectMany(winner => replacements.Where(replacement =>
                 replacement.Symbol == winner.Symbol && replacement.Strategy == winner.Strategy &&
@@ -132,6 +168,15 @@ internal static class EntryStudyComparison
         // winners, or choose an advantageous match from several possibilities.
         var earlier = possibleEarlier.Where(pair => possibleEarlier.Count(p => Key(p.Before)==Key(pair.Before))==1 &&
             possibleEarlier.Count(p => Key(p.After)==Key(pair.After))==1).ToArray();
+        var overlaps=winners.SelectMany(w=>replacements.Where(n=>n.Symbol==w.Symbol &&
+                n.EntryUnits==w.EntryUnits && n.OriginalQuantity==w.OriginalQuantity &&
+                n.EntryAtUtc<=w.ExitAtUtc && n.ExitAtUtc>=w.EntryAtUtc)
+            .Select(n=>new WinnerReplacement(w,n))).ToArray();
+        var unique=overlaps.Where(p=>overlaps.Count(x=>Key(x.Before)==Key(p.Before))==1 &&
+            overlaps.Count(x=>Key(x.After)==Key(p.After))==1).ToArray();
+        var preserved=unique.Where(p=>p.After.NetPnl>=p.Before.NetPnl && p.Before.OriginalEntryPremium>0m &&
+            p.After.OriginalEntryPremium>0m && p.EntryCapitalDifference<=0m).ToArray();
+        var reduced=unique.Where(p=>p.After.NetPnl>0m && p.After.NetPnl<p.Before.NetPnl).ToArray();
         return new(supported, !supported ? "Unsupported" : fullWindow ? "CompletedModeledWindow" : "CommonCompletedPrefix",
             before.Start, end, netBefore, netAfter, netAfter-netBefore, removed, replacements, winners, changed,
             -removed.Where(fill => fill.NetPnl < 0m).Sum(fill => fill.NetPnl), winners.Sum(fill => fill.NetPnl),
@@ -141,6 +186,10 @@ internal static class EntryStudyComparison
             RetainedWinners = old.Count(fill => fill.NetPnl > 0m &&
                 nextByKey.TryGetValue(Key(fill), out var replacement) && replacement.NetPnl >= fill.NetPnl),
             EarlierWinnerReplacements = earlier,
+            SameMoveWinnersPreserved=preserved,
+            ReducedSameMoveWinners=reduced,
+            UnresolvedWinningMoves=winners.Where(w=>!preserved.Any(p=>Key(p.Before)==Key(w)) &&
+                !reduced.Any(p=>Key(p.Before)==Key(w))).ToArray(),
             UnmatchedWinners = winners.Where(w => !earlier.Any(pair => Key(pair.Before)==Key(w))).ToArray()
         };
     }

@@ -67,7 +67,6 @@ public sealed class HistoricalBankNiftySignalPolicy(
         var decision = BankNiftyEntrySelectionPolicy.Evaluate(candles);
         var current = session.Select(ToPriceBar).ToArray();
         if (decision.Direction is null) return [];
-        var direction = decision.Direction.Value;
         var previous = frame.Market.CompletedBars.Where(value =>
                 value.Symbol == "BANKNIFTY" &&
                 value.IntervalSeconds == candleIntervalSeconds &&
@@ -81,8 +80,15 @@ public sealed class HistoricalBankNiftySignalPolicy(
         var opening = session.Take(3).ToArray();
         var openingHigh = opening.Max(value => value.High);
         var openingLow = opening.Min(value => value.Low);
+        decision=BankNiftyEntrySelectionPolicy.Evaluate(candles,c=>
+        {
+            var gate=BankIndexPreQuoteGatePolicy.Evaluate(current,previous,c.Direction!.Value,atr,
+                openingHigh,openingLow,candleIntervalSeconds,completedRetest:c.RetestPattern);
+            return new(gate.Permitted,gate.RejectionOutcome,gate.Reasons);
+        });
+        if(decision.Direction is not {} direction)return [];
         var preQuote = BankIndexPreQuoteGatePolicy.Evaluate(current, previous,
-            direction, atr, openingHigh, openingLow, candleIntervalSeconds);
+            direction, atr, openingHigh, openingLow, candleIntervalSeconds,completedRetest:decision.RetestPattern);
         if (!preQuote.Permitted) return [];
         var previousExit = frame.ClosedTrades.Where(value => direction == Direction.Buy
                 ? value.Symbol.EndsWith("CE", StringComparison.Ordinal)
@@ -124,6 +130,7 @@ public sealed class HistoricalBankNiftySignalPolicy(
             decision.Confidence, checked(selected.LotSize * lots))
             {
                 LotSize = selected.LotSize,
+                EntryOpportunity = decision.Opportunity,
                 UnderlyingDirection = direction,
                 ContractExpiryDate = selected.ExpiryDate,
                 StrategyDecisionAtUtc = asOf,
@@ -141,7 +148,8 @@ public sealed class HistoricalBankNiftySignalPolicy(
         HistoricalReplayCandidate pending,
         HistoricalReplayQuote optionQuote)
     {
-        if (!pending.RequiresDeferredQuoteAdmission ||
+        if (!EntryOpportunityPolicy.AllowsReplayExecution(pending.EntryOpportunity,frame.Market,"BANKNIFTY",pending.Symbol) ||
+            !pending.RequiresDeferredQuoteAdmission ||
             !optionQuote.IsFreshAsOf(frame.Market.AvailableAtUtc, TimeSpan.FromSeconds(maximumOptionQuoteAgeSeconds)) ||
             pending.Symbol != optionQuote.Symbol ||
             frame.Market.ObservedEvaluation is null && optionQuote.AvailableAtUtc <= pending.DecidedAtUtc ||

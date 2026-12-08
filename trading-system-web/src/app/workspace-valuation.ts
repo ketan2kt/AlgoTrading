@@ -9,6 +9,16 @@ export interface WorkspacePositionValuation {
 }
 export interface WorkspaceValuationSnapshot {
   market:string; readAtUtc:string; observedAtUtc:string; positions:WorkspacePositionValuation[];
+  indexQuote?:WorkspaceIndexQuote|null;
+}
+export interface WorkspaceIndexQuote {market:string;price:number;provider:string;sourceAtUtc:string;receivedAtUtc:string;}
+export function indexQuoteFresh(q:WorkspaceIndexQuote,now=Date.now()):boolean {
+  const source=Date.parse(q.sourceAtUtc),receipt=Date.parse(q.receivedAtUtc);
+  return q.price>0 && Number.isFinite(q.price+source+receipt) && source<=receipt && receipt<=now+2000 &&
+    now-source<=30000 && now-receipt<=4000;
+}
+export function valuationPollDue(pending:boolean,attempt:number|undefined,last:WorkspaceValuationSnapshot|undefined,now:number):boolean {
+  return !pending && now-(attempt??0)>=1000 && (!last || now-Date.parse(last.observedAtUtc)>=1000);
 }
 export function quoteFresh(t:WorkspaceTradeOverlay, now=Date.now()):boolean {
   if(t.exitTimeUtc)return true;
@@ -33,8 +43,10 @@ export function applyWorkspaceValuation(view:TradingWorkspaceSnapshot, value:Wor
     const row=rows.get(t.signalId);
     if(row?.closedAtUtc)return {...t,exitTimeUtc:row.closedAtUtc,lifecycleStatus:'Closed · syncing',
       currentOptionPrice:null,exitPrice:null,realisedPnl:null,unrealisedPnl:null,openPnlEstimate:null,exitBreakdown:null};
-    if(row && value && Date.parse(value.readAtUtc)>=Date.parse(view.observedAtUtc) &&
-      (!t.positionAtUtc || Date.parse(row.positionAtUtc)>=Date.parse(t.positionAtUtc)))
+    // Chart reads and valuation reads are independent. Compare authoritative
+    // lifecycle versions, not the unrelated time a chart query started.
+    if(row && value && (t.positionAtUtc ? Date.parse(row.positionAtUtc)>=Date.parse(t.positionAtUtc) :
+      row.quantity===t.quantity && row.entryPrice===t.fillPrice && Date.parse(value.readAtUtc)>=Date.parse(view.observedAtUtc)))
       return {...t,currentOptionPrice:row.price,openPnlEstimate:row.pnl,unrealisedPnl:row.pnl?.net ?? null,
         quantity:row.quantity,fillPrice:row.entryPrice,quoteMark:row.quote,positionAtUtc:row.positionAtUtc};
     return {...t,currentOptionPrice:null,openPnlEstimate:null,unrealisedPnl:null,

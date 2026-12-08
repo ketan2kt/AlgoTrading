@@ -10,6 +10,8 @@ public sealed record IndexMomentumDecision(
     IReadOnlyList<string> Reasons)
 {
     public string EntryRoute { get; init; } = "momentum-breakout";
+    public EntryOpportunity? Opportunity { get; init; }
+    public CompletedLevelRetest? RetestPattern { get; init; }
 }
 
 /// <summary>

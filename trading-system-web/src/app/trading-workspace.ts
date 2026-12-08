@@ -74,6 +74,7 @@ export interface WorkspaceChartEntry {
 }
 
 export interface TradingWorkspaceSnapshot {
+  indexQuote?: import('./workspace-valuation').WorkspaceIndexQuote|null;
   completedTradePnl?: {tradingDate:string; netPnl:number; tradeCount:number} | null;
   paperMarketDataSource?: string;
   chartDisplay?: { source: string; isFresh: boolean; timestampUtc: string | null; lastPrice: number | null;

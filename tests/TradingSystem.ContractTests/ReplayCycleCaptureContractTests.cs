@@ -9,6 +9,51 @@ namespace TradingSystem.ContractTests;
 
 public sealed class ReplayCycleCaptureContractTests
 {
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("sensex")]
+    [InlineData("bank-nifty")]
+    public async Task IdenticalInputFastPathPreservesHeartbeatRevisionsAndProviderSwitches(string market)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "replay-fast-state-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var spool = new AnalysisEvidenceSpool(directory);
+            var clock = new Clock();
+            using var recorder = new TradingEngineEvidenceRecorder(new NoDatabase(), clock,
+                NullLogger<TradingEngineEvidenceRecorder>.Instance, spool);
+            var start = clock.Now;
+            await recorder.RecordReplaySnapshotAsync(market, "regular", "spot", "Groww", new { price = 100 }, default);
+            for (var seconds = 1; seconds < 60; seconds++)
+            {
+                clock.Now = start.AddSeconds(seconds);
+                await recorder.RecordReplaySnapshotAsync(market, "regular", "spot", "Groww", new { price = 100 }, default);
+            }
+            clock.Now = start.AddMinutes(1);
+            await recorder.RecordReplaySnapshotAsync(market, "regular", "spot", "Groww", new { price = 100 }, default);
+            clock.Now = start.AddSeconds(61);
+            await recorder.RecordReplaySnapshotAsync(market, "regular", "spot", "Groww", new { price = 101 }, default);
+            clock.Now = start.AddSeconds(62);
+            await recorder.RecordReplaySnapshotAsync(market, "regular", "spot", "Upstox", new { price = 101 }, default);
+            var frames = new List<ReplayInputFrame>();
+            await spool.FlushAsync((row, _) =>
+            {
+                frames.Add(JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson)!);
+                return Task.CompletedTask;
+            }, default);
+            frames = frames.OrderBy(f => f.Sequence).ToList();
+            Assert.Equal(4, frames.Count);
+            Assert.Empty(frames[1].Upserts);
+            Assert.Equal(start.AddMinutes(1), frames[1].ObservedAtUtc);
+            Assert.Single(frames[2].Upserts);
+            Assert.Equal("Upstox", frames[3].Source);
+            var tape = new ReplayInputTape();
+            foreach (var frame in frames) tape.Apply(frame);
+            Assert.Equal(101, JsonDocument.Parse(tape.Snapshot.Single().Json).RootElement.GetProperty("price").GetInt32());
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
     [Fact]
     public async Task ParallelMarketCyclesLinkOnlyTheirOwnDurableInputs()
     {
@@ -241,6 +286,7 @@ public sealed class ReplayCycleCaptureContractTests
     }
     private sealed class Clock : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => new(2026, 12, 3, 4, 0, 0, TimeSpan.Zero);
+        internal DateTimeOffset Now { get; set; } = new(2026, 12, 3, 4, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 }

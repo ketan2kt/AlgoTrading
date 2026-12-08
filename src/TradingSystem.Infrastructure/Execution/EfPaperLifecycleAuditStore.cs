@@ -55,6 +55,7 @@ internal sealed class EfPaperLifecycleAuditStore(
         var reasons = JsonSerializer.Serialize(new
         {
             supporting = signal.SupportingReasons,
+            opportunity = signal.Opportunity,
             indexConfirmationLevel = signal.IndexConfirmationLevel,
             invalidating = signal.InvalidatingReasons,
             entryType = signal.EntryType,

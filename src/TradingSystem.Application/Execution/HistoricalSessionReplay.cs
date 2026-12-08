@@ -75,6 +75,7 @@ public interface IHistoricalReplayEntryPolicy
 public sealed record HistoricalReplayCandidate(string Symbol, DateTimeOffset DecidedAtUtc,
     string Strategy, decimal Confidence, int Quantity)
 {
+    public EntryOpportunity? EntryOpportunity { get; init; }
     // Required for modeled partial exits: exchange option quantities must be
     // whole lots. Existing full-position research candidates may omit it.
     public int? LotSize { get; init; }

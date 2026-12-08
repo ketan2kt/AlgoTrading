@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
 using TradingSystem.Application.Broker;
+using TradingSystem.Application.MarketData;
 
 namespace TradingSystem.Infrastructure.Broker.Groww;
 
@@ -13,7 +14,8 @@ public sealed class GrowwReadOnlyGateway(
     IHttpClientFactory httpClientFactory,
     IGrowwAccessTokenProvider accessTokenProvider,
     IOptions<GrowwOptions> options,
-    TimeProvider? timeProvider = null, IHistoricalQuoteArchive? historicalQuotes = null) : IGrowwReadOnlyGateway, IDisposable
+    TimeProvider? timeProvider = null, IHistoricalQuoteArchive? historicalQuotes = null,
+    IWorkspaceIndexQuoteSink? displayQuotes = null) : IGrowwReadOnlyGateway, IDisposable
 {
     internal const string ApiClientName = "GrowwReadOnlyApi";
     internal const string InstrumentClientName = "GrowwInstrumentMaster";
@@ -70,6 +72,7 @@ public sealed class GrowwReadOnlyGateway(
             var quote = await GetQuoteCoreAsync(request, cancellationToken);
             var receivedAt = clock.GetUtcNow();
             quoteCache[cacheKey] = new CachedQuote(quote, receivedAt);
+            displayQuotes?.Observe(request, quote, receivedAt);
             historicalQuotes?.TryRecord(new(Guid.NewGuid(), receivedAt, request, quote));
             return quote;
         }
@@ -558,7 +561,7 @@ public sealed class GrowwReadOnlyGateway(
 
     private sealed record HistoricalPayload(
         [property: JsonPropertyName("candles")] JsonElement[]? Candles,
-        [property: JsonPropertyName("closing_price")] decimal ClosingPrice,
+        [property: JsonPropertyName("closing_price")] decimal? ClosingPrice,
         [property: JsonPropertyName("interval_in_minutes")] int IntervalInMinutes);
 
     private sealed record HistoricalExpiriesPayload(

@@ -37,6 +37,7 @@ public sealed class HistoricalNiftySignalPolicy(
     public string CodeVersion => $"nifty-signal-adapter-v23:{strategy.StrategyId}:{strategy.Version}/{EarlyContinuationEntryPolicy.NiftyVersion}/{OptionRiskBudgetPolicy.Version}/{FirstEntryTimingPolicy.Version}/{NiftyFinalEntryTimingPolicy.Version}/{NiftyEntryTrialProfile.Version}/{NiftyOpeningBreakFreshnessPolicy.Version}/entry-quality-context-v1/{EntryChainConsistencyPolicy.Version}/{NiftyCountertrendEntryPolicy.Version}/{SessionMoveQualityPolicy.Version}/{NiftyMorningEntryQualityPolicy.Version}/{RangeBreakoutRetestStrategy.ChoppyEntryVersion}/{MorningOpeningContextPolicy.Version}";
     public string ConfigurationManifest => System.Text.Json.JsonSerializer.Serialize(new
     {
+        EntryOpportunityVersion=EntryOpportunityPolicy.Version,
         spotSymbol, futuresSymbol, tradingDate, previousClose,
         openingRangeEnd, minimumSpotCandles, minimumFuturesCandles,
         candleIntervalSeconds, lots, optionSelection, admissionSettings,
@@ -151,13 +152,15 @@ public sealed class HistoricalNiftySignalPolicy(
             TradesByStrategyToday = tradesByStrategy,
             MarketStructure = MarketStructureAnalyzer.Analyze(recent)
         };
-        var signal = strategy.EvaluateDetailed(context).Signal;
-        var timingPermitted = signal is not null && FirstEntryTimingPolicy.Evaluate(recent,
-            signal.Direction).Permitted;
-        var earlyContinuation = EarlyContinuationEntryPolicy.EvaluateNifty(recent, vwap);
-        if (earlyContinuation.Direction is { } earlyDirection &&
-            (signal is null || signal.Direction == earlyDirection && !timingPermitted))
-            signal = EarlyContinuationEntryPolicy.ToSignal(context, earlyContinuation);
+        var sessionBars = spot.Select(ToStrategyBar).ToArray();
+        var previousBars = frame.Market.CompletedBars.Where(b=>b.Symbol==spotSymbol && b.IntervalSeconds==candleIntervalSeconds &&
+                b.OpenTimeUtc<spot[0].OpenTimeUtc)
+            .GroupBy(b=>DateOnly.FromDateTime(b.OpenTimeUtc.ToOffset(IndiaOffset).DateTime))
+            .OrderByDescending(g=>g.Key).Take(5).OrderBy(g=>g.Key).SelectMany(g=>g)
+            .OrderBy(b=>b.OpenTimeUtc).Select(ToStrategyBar).ToArray();
+        var discovered=strategy.EvaluateDetailed(context);
+        var signal = NiftyEntryOpportunityPolicy.Evaluate(context,discovered,sessionBars,previousBars,asOf,
+            discovered.Signal is {} selected?strategy.ConfirmedAlternatives(context,selected):[]).Signal;
         if (signal is null || !FirstEntryTimingPolicy.Evaluate(recent,
                 signal.Direction).Permitted) return [];
         frame.Market.LatestQuotes.TryGetValue(spotSymbol, out var spotQuote);
@@ -177,17 +180,6 @@ public sealed class HistoricalNiftySignalPolicy(
         // Production evaluates entry quality from the direction-neutral feature
         // snapshot, without substituting the strategy's proposed risk distance.
         var structure = NiftySignalFeaturePolicy.EntryStructure(context);
-        var sessionBars = spot.Select(ToStrategyBar).ToArray();
-        var previousSessions = frame.Market.CompletedBars
-            .Where(value => value.Symbol == spotSymbol &&
-                            value.IntervalSeconds == candleIntervalSeconds &&
-                            value.OpenTimeUtc < spot[0].OpenTimeUtc)
-            .GroupBy(value => DateOnly.FromDateTime(
-                value.OpenTimeUtc.ToOffset(IndiaOffset).DateTime))
-            .OrderByDescending(value => value.Key).Take(5)
-            .OrderBy(value => value.Key).SelectMany(value => value)
-            .OrderBy(value => value.OpenTimeUtc);
-        var previousBars = previousSessions.Select(ToStrategyBar).ToArray();
         var multiTimeframe = MultiTimeframeDecisionPolicy.Analyze(sessionBars,
             signal.Direction, openingHigh, openingLow);
         if (!NiftyPreQuoteEntryGatePolicy.Evaluate(
@@ -196,7 +188,7 @@ public sealed class HistoricalNiftySignalPolicy(
                 multiTimeframe, candleIntervalSeconds,
                 context.CurrentPrice * atr / 100m,
                 openingHigh, openingLow, relaxedNiftyEntries: true,
-                applyNiftyMorningQuality: true, strategy: signal.StrategyId).Permitted) return [];
+                applyNiftyMorningQuality: true, strategy: signal.StrategyId,completedRetest:signal.Opportunity?.RetestPattern).Permitted) return [];
         var underlyingRiskDistance = Math.Abs(signal.ProposedEntry -
             signal.ProposedStopLoss);
         if (underlyingRiskDistance <= 0m)
@@ -309,6 +301,7 @@ public sealed class HistoricalNiftySignalPolicy(
                 LotSize = contract.LotSize,
                 UnderlyingDirection = signal.Direction,
                 SignalRegime = signal.Regime,
+                EntryOpportunity = signal.Opportunity,
                 ContractExpiryDate = contract.ExpiryDate,
                 PlannedExitAtUtc = new DateTimeOffset(
                     tradingDate.ToDateTime(admissionSettings.ForcedExitTime),
@@ -325,6 +318,7 @@ public sealed class HistoricalNiftySignalPolicy(
             LotSize = contract.LotSize,
             UnderlyingDirection = signal.Direction,
             SignalRegime = signal.Regime,
+            EntryOpportunity = signal.Opportunity,
             ContractExpiryDate = contract.ExpiryDate
         }];
     }
@@ -334,7 +328,8 @@ public sealed class HistoricalNiftySignalPolicy(
         HistoricalReplayCandidate pending,
         HistoricalReplayQuote optionQuote)
     {
-        if (admissionSettings is null ||
+        if (!EntryOpportunityPolicy.AllowsReplayExecution(pending.EntryOpportunity,frame.Market,spotSymbol,pending.Symbol) ||
+            admissionSettings is null ||
             !optionQuote.IsFreshAsOf(frame.Market.AvailableAtUtc, TimeSpan.FromSeconds(admissionSettings.MaximumOptionQuoteAgeSeconds)) ||
             pending.DeferredNiftyAdmission is not { } frozen ||
             pending.Symbol != optionQuote.Symbol ||

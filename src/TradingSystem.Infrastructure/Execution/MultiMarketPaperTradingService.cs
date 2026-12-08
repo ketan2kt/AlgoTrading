@@ -404,16 +404,29 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
         var supplementalSensexEntry = false;
         var persistentDirectionalEntry = false;
+        Candle[] opportunityPrevious=[];
+        EntryOpportunity? entryOpportunity=null;
         if (market == TradingMarketCatalog.Sensex)
         {
             var hasActivePosition = await db.MarketPaperPositions.AsNoTracking()
                 .AnyAsync(value => value.Market == market.Code &&
                     value.Status == "Active", cancellationToken);
+            if(!hasActivePosition)
+            {
+                var candidates=await db.Candles.AsNoTracking().Where(c=>c.InstrumentId==underlying.Id &&
+                        c.IntervalSeconds==interval && c.Source==PaperDataSource.Of(gateway,market.Code) && c.OpenTimeUtc<sessionStartUtc)
+                    .OrderByDescending(c=>c.OpenTimeUtc).Take(2500).ToArrayAsync(cancellationToken);
+                opportunityPrevious=candidates.GroupBy(c=>DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(c.OpenTimeUtc,IndiaTimeZone).Date))
+                    .OrderByDescending(g=>g.Key).Take(5).SelectMany(g=>g).OrderBy(c=>c.OpenTimeUtc).ToArray();
+                await evidenceRecorder.RecordReplayCandlesAsync(market.Code,"regular","spot-prior-sessions",opportunityPrevious,cancellationToken);
+            }
+            var previousBars=opportunityPrevious.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
             var selection = SensexEntrySelectionPolicy.Evaluate(
                 new(decision.Direction, decision.Confidence, decision.Strategy,
                     decision.Reasons), priceBars, lifecycle!, persistentThesis,
                 marketStateV2!, sensexVwap, sensexFast, sensexSlow,
-                hasActivePosition);
+                hasActivePosition,s=>SensexEntryOpportunityReadiness.Assess(s,priceBars,previousBars,lifecycle!,sensexVwap,interval,now));
+            entryOpportunity=selection.Opportunity;
             if (selection.EarlyCandidate is { } early)
             {
                 db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code,
@@ -496,19 +509,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 return;
                 }
             }
-            var previousCandidates = await db.Candles.AsNoTracking().Where(value =>
-                    value.InstrumentId == underlying.Id && value.IntervalSeconds == interval &&
-                    value.Source == PaperDataSource.Of(gateway, market.Code) && value.OpenTimeUtc < sessionStartUtc)
-                .OrderByDescending(value => value.OpenTimeUtc).Take(2500)
-                .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
-            var previousSession = previousCandidates
-                .GroupBy(value => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(value.OpenTimeUtc,
-                    IndiaTimeZone).Date))
-                .OrderByDescending(group => group.Key).Take(5)
-                .OrderBy(group => group.Key).SelectMany(group => group.OrderBy(value => value.OpenTimeUtc))
-                .ToArray();
-            await evidenceRecorder.RecordReplayCandlesAsync(market.Code, "regular", "spot-prior-sessions",
-                previousSession, cancellationToken);
+            var previousSession = opportunityPrevious;
             var completedSessionBars = candles
                 .Where(value => value.OpenTimeUtc.AddSeconds(value.IntervalSeconds) <= now)
                 .Select(value => new StrategyPriceBar(value.OpenTimeUtc,
@@ -724,9 +725,9 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
 
         entryPhases[market.Code] = "OptionQuote";
-        var quote = await gateway.GetQuoteAsync(new(market.Exchange, market.ExecutionSegment,
-            execution.TradingSymbol), cancellationToken);
-        var quoteReceivedAt = timeProvider.GetUtcNow();
+        var entryQuote = await ReadEntryQuoteAsync(market, execution.TradingSymbol, entryOpportunity, latest.Source, cancellationToken);
+        var quote = entryQuote.Quote;
+        var quoteReceivedAt = entryQuote.ReceivedAtUtc;
         await evidenceRecorder.RecordReplaySnapshotAsync(market.Code, "regular", "entry-option-quote", quote.Source,
             new { execution.Id, execution.TradingSymbol, quote, receivedAtUtc = quoteReceivedAt }, cancellationToken);
         if (PaperDataSource.Of(gateway, market.Code) != latest.Source)
@@ -849,10 +850,23 @@ internal sealed partial class MultiMarketPaperTradingService(
                 sameSide.Count(x => x.Status != "Active" && x.RealisedPnl < 0));
         }
         var recordedStrategy = decision.Strategy;
+        if(entryOpportunity is {} intent && !await OpportunityStillValidAsync(db,market,underlying,latest,intent,priceBars,cancellationToken))
+        {
+            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
+                ["The same entry attempt expired or lost its approved price area."],cancellationToken);
+            return;
+        }
         var filledAt = timeProvider.GetUtcNow();
+        if(entryOpportunity is {} opportunityExpiry && filledAt>opportunityExpiry.ExpiresAtUtc)
+        {
+            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
+                ["The entry deadline passed during input persistence."],cancellationToken);
+            return;
+        }
         await evidenceRecorder.RecordCurrentReplayExecutionClockAsync("Entry", filledAt, cancellationToken);
         if (filledAt - quoteReceivedAt > TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds))
         {
+            lastEvaluated.TryRemove(market.Code,out _);
             await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "EntryQuoteExpired",
                 decision.Confidence, ["Entry processing outlived the quote freshness limit; re-evaluate on the next candle."], cancellationToken);
             return;
@@ -891,7 +905,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 evaluationStartedAtUtc = now,
                 quoteReceivedAtUtc = quoteReceivedAt,
                 paperEntryRecordedAtUtc = filledAt,
-                reasons = decision.Reasons
+                reasons = decision.Reasons, opportunity=entryOpportunity
             })));
         if (market == TradingMarketCatalog.Sensex)
         {
@@ -984,8 +998,21 @@ internal sealed partial class MultiMarketPaperTradingService(
         var opening = candles.Take(3).ToArray();
         var openingHigh = opening.Max(value => value.High);
         var openingLow = opening.Min(value => value.Low);
+        selectedEntry=BankNiftyEntrySelectionPolicy.Evaluate(candles,c=>
+        {
+            var gate=BankIndexPreQuoteGatePolicy.Evaluate(completed,previous,c.Direction!.Value,atr,
+                openingHigh,openingLow,interval,completedRetest:c.RetestPattern);
+            return new(gate.Permitted,gate.RejectionOutcome,gate.Reasons);
+        });
+        decision=new(selectedEntry.Direction,selectedEntry.Confidence,selectedEntry.EntryRoute,selectedEntry.Reasons);
+        if(decision.Direction is null)
+        {
+            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityNotReady",
+                decision.Confidence,decision.Reasons,cancellationToken);
+            return;
+        }
         var preQuote = BankIndexPreQuoteGatePolicy.Evaluate(completed, previous,
-            decision.Direction.Value, atr, openingHigh, openingLow, interval);
+            decision.Direction.Value, atr, openingHigh, openingLow, interval,completedRetest:selectedEntry.RetestPattern);
         if (preQuote.RejectionOutcome == "ChopConfirmationRejected")
         {
             await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
@@ -1091,10 +1118,11 @@ internal sealed partial class MultiMarketPaperTradingService(
             return;
         }
         entryPhases[market.Code] = "BankOptionQuoteAndAdmission";
-        var quote = await gateway.GetQuoteAsync(new(market.Exchange, market.ExecutionSegment,
-            execution.TradingSymbol), cancellationToken);
+        var entryQuote = await ReadEntryQuoteAsync(market, execution.TradingSymbol, selectedEntry.Opportunity, latest.Source, cancellationToken);
+        var quote = entryQuote.Quote;
+        var quoteReceivedAt=entryQuote.ReceivedAtUtc;
         await evidenceRecorder.RecordReplaySnapshotAsync(market.Code, "regular", "entry-option-quote", quote.Source,
-            new { execution.Id, execution.TradingSymbol, quote, receivedAtUtc = timeProvider.GetUtcNow() }, cancellationToken);
+            new { execution.Id, execution.TradingSymbol, quote, receivedAtUtc = quoteReceivedAt }, cancellationToken);
         if (PaperDataSource.Of(gateway, market.Code) != latest.Source)
         {
             lastEvaluated.TryRemove(market.Code, out _);
@@ -1134,7 +1162,26 @@ internal sealed partial class MultiMarketPaperTradingService(
                 decision.Confidence, ["Selected lots or option stop geometry are invalid."], cancellationToken);
             return;
         }
+        if(selectedEntry.Opportunity is {} intent && !await OpportunityStillValidAsync(db,market,underlying,latest,intent,completed,cancellationToken))
+        {
+            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
+                ["The same entry attempt expired or lost its approved price area."],cancellationToken);
+            return;
+        }
         var filledAt = timeProvider.GetUtcNow();
+        if(selectedEntry.Opportunity is {} opportunityExpiry && filledAt>opportunityExpiry.ExpiresAtUtc)
+        {
+            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
+                ["The entry deadline passed during input persistence."],cancellationToken);
+            return;
+        }
+        if(filledAt-quoteReceivedAt>TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds))
+        {
+            lastEvaluated.TryRemove(market.Code,out _);
+            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"EntryQuoteExpired",decision.Confidence,
+                ["Entry processing outlived the existing option-quote freshness budget."],cancellationToken);
+            return;
+        }
         await evidenceRecorder.RecordCurrentReplayExecutionClockAsync("Entry", filledAt, cancellationToken);
         var position = new MarketPaperPosition(Guid.NewGuid(), market.Code, underlying.Id,
             execution.Id, BankNiftyFailedSetupCooldownPolicy.Strategy, Direction.Buy,
@@ -1148,6 +1195,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 quantity, riskBudget, execution = execution.TradingSymbol, quoteSnapshot = quote,
                 appliedExitPlan = MarketOptionPositionPolicy.ExitPlan(market.Code, position.Strategy),
                 entryRoute = selectedEntry.EntryRoute,
+                opportunity = selectedEntry.Opportunity,
                 evaluationStartedAtUtc = now, paperEntryRecordedAtUtc = filledAt,
                 reasons = decision.Reasons, location = preQuote.Location.Context,
                 optionInterest = optionInterest.Reasons })));
@@ -1156,6 +1204,48 @@ internal sealed partial class MultiMarketPaperTradingService(
             new { position.Id, execution.TradingSymbol, entry, quantity, stop, target,
                 position.Strategy }, cancellationToken);
         liveWakeSignal.Notify();
+    }
+
+    private async Task<EntryQuoteAcquisition.Receipt> ReadEntryQuoteAsync(TradingMarketDefinition market,
+        string symbol, EntryOpportunity? opportunity, string source, CancellationToken token)
+    {
+        if (market != TradingMarketCatalog.Sensex && market != TradingMarketCatalog.BankNifty)
+        {
+            var quote = await gateway.GetQuoteAsync(new(market.Exchange, market.ExecutionSegment, symbol), token);
+            return new(quote, timeProvider.GetUtcNow(), false);
+        }
+        try
+        {
+            return await EntryQuoteAcquisition.ReadAsync(gateway.GetQuoteAsync, protectionQuotes,
+                new(market.Exchange,market.ExecutionSegment,symbol),timeProvider,
+                TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds),opportunity?.ExpiresAtUtc,token,source);
+        }
+        catch(TimeoutException)
+        {
+            // Retry the still-current setup on the next normal engine tick,
+            // rather than consuming its candle because one read timed out.
+            lastEvaluated.TryRemove(market.Code,out _);
+            throw;
+        }
+    }
+
+    private async Task<bool> OpportunityStillValidAsync(TradingDbContext db,TradingMarketDefinition market,
+        Instrument underlying,Candle original,EntryOpportunity opportunity,IReadOnlyList<StrategyPriceBar> known,
+        CancellationToken token)
+    {
+        IReadOnlyList<StrategyPriceBar> bars=known;
+        var now=timeProvider.GetUtcNow();
+        if(now>=opportunity.PatternAtUtc.AddSeconds(original.IntervalSeconds))
+            bars=(await db.Candles.AsNoTracking().Where(c=>c.InstrumentId==underlying.Id &&
+                    c.IntervalSeconds==original.IntervalSeconds && c.Source==original.Source &&
+                    c.OpenTimeUtc<=now.AddSeconds(-original.IntervalSeconds))
+                .OrderByDescending(c=>c.OpenTimeUtc).Take(30).Select(c=>new StrategyPriceBar(c.OpenTimeUtc,
+                    c.Open,c.High,c.Low,c.Close)).ToArrayAsync(token)).OrderBy(c=>c.OpenTimeUtc).ToArray();
+        var checkedAt=timeProvider.GetUtcNow();
+        var sourceChanged=PaperDataSource.Of(gateway,market.Code)!=original.Source;
+        await evidenceRecorder.RecordCurrentReplaySnapshotAsync("entry-revalidation",original.Source,
+            new ReplayEntryRevalidation(checkedAt,original.IntervalSeconds,bars,sourceChanged),token);
+        return !sourceChanged && bars.Count>0 && EntryOpportunityPolicy.AllowsExecution(opportunity,checkedAt,bars[^1].Close,bars);
     }
 
     private async Task ManagePositionsAsync(TradingDbContext db, TradingMarketDefinition market,

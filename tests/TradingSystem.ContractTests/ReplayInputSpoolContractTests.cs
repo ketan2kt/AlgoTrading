@@ -7,6 +7,54 @@ namespace TradingSystem.ContractTests;
 public sealed class ReplayInputSpoolContractTests
 {
     [Fact]
+    public async Task AllThreeConcurrentDurableStreamsRetainTheirExactTailsAfterRestart()
+    {
+        var directory=Path.Combine(Path.GetTempPath(),"all-market-durable-input-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            var at=new DateTimeOffset(2026,12,7,4,0,0,TimeSpan.Zero);
+            var spool=new AnalysisEvidenceSpool(directory);
+            var tailStore=new ReplayInputTailStore(Path.Combine(directory,"tails"));
+            var writers=new Dictionary<string,ReplayInputTape>
+                {["nifty"]=new(),["sensex"]=new(),["bank-nifty"]=new()};
+            await Task.WhenAll(writers.Select(async pair=>
+            {
+                for(var i=1;i<=20;i++)
+                {
+                    var frame=pair.Value.Prepare(pair.Key,"regular","spot","Groww",at.AddSeconds(i),
+                        [new("candle",JsonSerializer.Serialize(new {close=100m+i}))]);
+                    await tailStore.SaveAsync(frame,CancellationToken.None);
+                    await spool.AppendAsync(new(Guid.NewGuid(),"Information","ReplayInput."+pair.Key+".regular",
+                        "spot",frame.ObservedAtUtc,JsonSerializer.Serialize(frame)),CancellationToken.None);
+                    pair.Value.Apply(frame);
+                }
+            }));
+            var restarted=new AnalysisEvidenceSpool(directory);
+            await restarted.RecoverPendingAsync(CancellationToken.None);
+            var tapes=writers.Keys.ToDictionary(m=>m,_=>new ReplayInputTape());
+            var persisted=0;
+            while(restarted.HasPending)
+                await restarted.FlushAsync((row,_)=>
+                {
+                    var frame=JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson)!;
+                    tapes[frame.Market].Apply(frame);persisted++;
+                    return Task.CompletedTask;
+                },CancellationToken.None);
+            Assert.Equal(60,persisted);
+            var tails=await new ReplayInputTailStore(Path.Combine(directory,"tails"))
+                .ReadAsync(new(2026,12,7),CancellationToken.None);
+            Assert.Equal(3,tails.Count);
+            foreach(var pair in writers)
+            {
+                Assert.Equal(pair.Value.Head!.Hash,tapes[pair.Key].Head!.Hash);
+                Assert.Equal(pair.Value.Head.Hash,tails.Single(t=>t.Market==pair.Key).Head.Hash);
+                Assert.Equal("{\"close\":120}",tapes[pair.Key].Snapshot.Single().Json);
+            }
+        }
+        finally {if(Directory.Exists(directory))Directory.Delete(directory,recursive:true);}
+    }
+
+    [Fact]
     public async Task DurableInputSurvivesRecorderReconstructionAndReplaysExactly()
     {
         var directory = Path.Combine(Path.GetTempPath(), "replay-input-test-" + Guid.NewGuid().ToString("N"));

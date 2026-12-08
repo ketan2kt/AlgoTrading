@@ -15,6 +15,7 @@ public sealed record StrategySignal(
     // Optional display evidence; only populated by a policy that used this exact index threshold.
     public decimal? IndexConfirmationLevel { get; init; }
     public decimal? RetestChaseBoundary { get; init; }
+    public TradingSystem.Application.Execution.EntryOpportunity? Opportunity { get; init; }
 }
 
 public sealed record StrategyEvaluationContext(
@@ -59,6 +60,7 @@ public sealed record StrategyEvaluationResult(
 
 public interface ITradingStrategy
 {
+    IReadOnlyList<StrategySignal> ConfirmedAlternatives(StrategyEvaluationContext context,StrategySignal selected)=>[];
     string StrategyId { get; }
     string Version { get; }
     // Research fingerprints must distinguish different strategy options even

@@ -394,6 +394,9 @@ public sealed class CompositeTradingStrategy(IReadOnlyList<ITradingStrategy> str
             ? result : null;
     }
 
+    public IReadOnlyList<StrategySignal> ConfirmedAlternatives(StrategyEvaluationContext context,StrategySignal selected)=>
+        selected.StrategyId!=NiftyBreakoutRetestStrategy.Id && Retest(context,selected.Direction)?.Signal is {} signal?[signal]:[];
+
     private static bool IsExplorationEligible(StrategySignal signal,
         StrategyEvaluationContext context)
     {

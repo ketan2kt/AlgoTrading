@@ -10,6 +10,16 @@ function view(price = 10474, previous = 10000): TradingWorkspaceSnapshot {
 }
 
 describe('index day change', () => {
+  it.each(['nifty','sensex','bank-nifty'])('updates %s immediately without rewriting candles or trading health', marketCode=>{
+    const snapshot={...view(),marketCode,indexQuote:{market:marketCode,price:10550,provider:'Groww',
+      sourceAtUtc:'2026-11-05T04:01:03Z',receivedAtUtc:'2026-11-05T04:01:03.100Z'}};
+    const before=JSON.stringify(snapshot.candles),now=Date.parse('2026-11-05T04:01:03.200Z');
+    expect(indexChange(snapshot,now)?.price).toBe(10550);
+    expect(indexChange(snapshot,now)?.fresh).toBe(true);
+    expect(indexChange(snapshot,now+5000)?.fresh).toBe(false);
+    expect(JSON.stringify(snapshot.candles)).toBe(before);
+    expect(snapshot.observedAtUtc).toBe(view().observedAtUtc);
+  });
   it.each(['nifty','sensex','bank-nifty'])('uses %s display evaluation time without changing trading freshness', marketCode => {
     const snapshot: TradingWorkspaceSnapshot = {...view(), marketCode, isLive:false, isFresh:false,
       chartDisplay:{source:'Upstox',isFresh:false,quoteIsFresh:true,candlesAreFresh:false,
@@ -31,6 +41,15 @@ describe('index day change', () => {
     expect(snapshot.isFresh).toBe(false);
     snapshot.chartDisplay.timestampUtc='2026-11-05T04:00:00Z';
     expect(indexChange(snapshot)?.fresh).toBe(false);
+  });
+  it('does not let an older cached pulse override a recovered newer chart quote',()=>{
+    const snapshot={...view(),marketCode:'nifty',lastMarketTimestampUtc:'2026-11-05T04:01:02Z',indexQuote:{market:'nifty',price:9000,provider:'Upstox',
+      sourceAtUtc:'2026-11-05T04:01:00Z',receivedAtUtc:'2026-11-05T04:01:00Z'}};
+    expect(indexChange(snapshot,Date.parse(snapshot.observedAtUtc))?.price).toBe(10474);
+    expect(indexChange(snapshot,Date.parse(snapshot.observedAtUtc)+5000)?.fresh).toBe(false);
+    snapshot.indexQuote.sourceAtUtc='2026-11-05T04:01:03Z';snapshot.indexQuote.receivedAtUtc='2026-11-05T04:01:03Z';
+    snapshot.indexQuote.market='sensex';
+    expect(indexChange(snapshot,Date.parse(snapshot.observedAtUtc))?.price).toBe(10474);
   });
   it.each(['nifty','sensex','bank-nifty'])('updates %s from its own snapshot', market => {
     const snapshot = {...view(),marketCode:market};

@@ -65,6 +65,37 @@ public sealed class NiftyBreakoutRetestStrategyTests
     }
 
     [Fact]
+    public void ConfirmedAlternativeIsExposedWithoutReplacingTheAlreadySelectedPrimary()
+    {
+        var context=Setup(Direction.Buy,60);
+        var portfolio=new CompositeTradingStrategy([new Stub("first",Direction.Buy),new Stub("second",Direction.Buy)],
+            new NiftyBreakoutRetestStrategy(Options));
+        var selected=portfolio.Evaluate(context)!;
+        var alternative=Assert.Single(portfolio.ConfirmedAlternatives(context,selected));
+        Assert.Equal("first",selected.StrategyId);
+        Assert.Equal(NiftyBreakoutRetestStrategy.Id,alternative.StrategyId);
+        Assert.Equal(selected.Direction,alternative.Direction);
+        Assert.Empty(portfolio.ConfirmedAlternatives(context,selected with {Direction=Direction.Sell}));
+    }
+
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
+    public void RetestProofCannotBeReusedAfterInputsChangeOrBridgeAMissingMinute(Direction side)
+    {
+        var context=Setup(side,60);
+        var atr=context.CurrentPrice*context.AtrPercent/100m;
+        var patterns=CompletedLevelRetestPolicy.Find(context.RecentCandles,side,atr);
+        Assert.NotEmpty(patterns);
+        var pattern=patterns[0];
+        Assert.True(CompletedLevelRetestPolicy.Confirms(pattern,context.RecentCandles,side,atr));
+        Assert.False(CompletedLevelRetestPolicy.Confirms(pattern with {Pivot=pattern.Pivot+.01m},context.RecentCandles,side,atr));
+        var missing=context.RecentCandles.Where((_,i)=>i!=context.RecentCandles.Count-3).ToArray();
+        Assert.False(CompletedLevelRetestPolicy.Confirms(pattern,missing,side,atr));
+        Assert.Equal(context.ObservedAtUtc,pattern.ConfirmedAtUtc);
+    }
+
+    [Fact]
     public void CompletedRetestCanPassTheNormalNiftyReplayEntryChain()
     {
         var setup = Setup(Direction.Buy, 300);

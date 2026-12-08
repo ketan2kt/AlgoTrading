@@ -76,11 +76,11 @@ internal static class NormalSessionReplayStudy
                 expiry,decimal.Parse(s[prefix.Length..^2],System.Globalization.CultureInfo.InvariantCulture),lotSize,.05m)).ToArray();
         var admission = new NiftyOptionAdmissionSettings(true,1.5m,500m,100m,100m,10m,1m,8,5000m,200000m,1500m,
             new(9,15),new(15,0),new(15,15),settings.MaximumQuoteAgeSeconds,settings.MaximumQuoteAgeSeconds,true,.35m,1m,.60m,false);
-        IHistoricalReplayPortfolioPolicy entry = market=="nifty"
+        IHistoricalReplayPortfolioPolicy CreateEntry() => market=="nifty"
             ? new HistoricalNiftySignalPolicy(Guid.Empty,symbol,future,date,previousClose,new(9,30),4,2,60,lots,
                 contracts,new(),new MarketRegimeEngine(new()),IndexStrategyPortfolio.Create(new(){EnforceDailyTradeLimits=false},new()),admission)
             : new HistoricalSensexSignalPolicy(Guid.Empty,date,future,new(new(9,15),new(15,0),new(15,15),lots,60,10m,30),contracts);
-        var volumeEntry = new VolumeOnlyEntry(entry, future, volumes);
+        var volumeEntry = new VolumeOnlyEntry(CreateEntry(),CreateEntry(), future, volumes);
         IHistoricalReplayPortfolioPolicy policy = market=="nifty"
             ? new HistoricalNiftyPositionPolicy(volumeEntry,new(new(15,15),true,true,true,true,.60m,true,.55m,3,true,.80m,settings.MaximumQuoteAgeSeconds,settings.MaximumQuoteAgeSeconds,60,true),
                 ticks:contracts.ToDictionary(c=>c.TradingSymbol,c=>c.TickSize))
@@ -108,7 +108,7 @@ internal static class NormalSessionReplayStudy
     // futures timestamp + volume. Project the real volume INSIDE the entry adapter,
     // never into the engine/position-policy price history. Check every decision's
     // invariance to unused OHLC so a future consumer change fails this study loudly.
-    private sealed class VolumeOnlyEntry(IHistoricalReplayPortfolioPolicy inner,string future,
+    private sealed class VolumeOnlyEntry(IHistoricalReplayPortfolioPolicy inner,IHistoricalReplayPortfolioPolicy shadow,string future,
         SensexFutureVolumeBar[] volumes) : IHistoricalReplayPortfolioPolicy
     {
         public string CodeVersion => inner.CodeVersion+"/offline-recorded-volume-v1";
@@ -131,7 +131,9 @@ internal static class NormalSessionReplayStudy
             var projected=Project(frame,0m);
             var detailed = (inner as HistoricalSensexSignalPolicy)?.EvaluateDetailed(projected);
             var candidates=detailed?.Candidates ?? inner.Evaluate(projected);
-            var alternate=inner.Evaluate(Project(frame,12345m));
+            // Independent instances are essential for opportunity/thesis state:
+            // evaluating one instance twice is not an input-invariance test.
+            var alternate=shadow.Evaluate(Project(frame,12345m));
             if(JsonSerializer.Serialize(candidates)!=JsonSerializer.Serialize(alternate))
                 throw new InvalidOperationException("The entry policy consumed unavailable futures OHLC; volume-only comparison is unsupported.");
             PriceIndependenceChecks++;

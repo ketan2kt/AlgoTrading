@@ -615,7 +615,8 @@ public static class HistoricalPortfolioReplay
         {
             var at = observedContext?.ExecutionAt(PaperMarket(symbol), symbol, kind) ?? available;
             if (at > available || at < quote.AvailableAtUtc)
-                throw new InvalidDataException("Execution clock precedes its observed market input or follows availability.");
+                throw new InvalidDataException(FormattableString.Invariant(
+                    $"Execution clock precedes its observed market input or follows availability: {symbol} {kind}; execution={at:O}, quote={quote.AvailableAtUtc:O}, phase={available:O}."));
             return at;
         }
 

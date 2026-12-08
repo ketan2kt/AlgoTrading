@@ -163,6 +163,21 @@ public static class RangePlaybookV2
     {
         if (source.Count < 15 || state.State != IntradayMarketStateV2.StructuredRange)
             return Reject("The market is not a confirmed structured range.");
+        return EvaluateEdges(source);
+    }
+
+    // Bank has no futures VWAP input on its existing price-only path. Reuse
+    // its actual shared-context classification, never invent zero VWAP crosses.
+    public static RangePlaybookDecisionV2 EvaluatePriceContext(IReadOnlyList<StrategyPriceBar> source,SharedMarketContext state)
+    {
+        if(source.Count<15 || state.Regime!=SharedMarketRegime.BalancedRange ||
+            state.AsOf!=source[^1].OpenTimeUtc+(source[^1].OpenTimeUtc-source[^2].OpenTimeUtc))
+            return Reject("The price-only market context has not established a balanced range.");
+        return EvaluateEdges(source);
+    }
+
+    private static RangePlaybookDecisionV2 EvaluateEdges(IReadOnlyList<StrategyPriceBar> source)
+    {
         var bars = source.TakeLast(20).ToArray();
         var latest = bars[^1];
         var prior = bars.SkipLast(1).ToArray();

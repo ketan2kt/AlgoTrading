@@ -10,7 +10,7 @@ public sealed record FirstEntryTimingDecision(bool Permitted, decimal AtrExtensi
 public static class FirstEntryTimingPolicy
 {
     // Shared by Nifty production (paper/live) and historical signal replay.
-    public const string Version = "nifty-entry-timing-v4-accepted-impulse-reset";
+    public const string Version = "nifty-entry-timing-v5-pre-trigger-volatility";
     public const decimal MaximumTriggerExtensionAtr = .65m;
     public const decimal MaximumImpulseBodyAtr = 1.30m;
 
@@ -21,7 +21,7 @@ public static class FirstEntryTimingPolicy
         var sign = direction == Direction.Buy ? 1m : -1m;
         for (var i = Math.Max(14, bars.Length - 8); i < bars.Length - 1; i++)
         {
-            var atr = Atr(bars.Take(i + 1).TakeLast(15).ToArray());
+            var atr = Atr(bars.Take(i).TakeLast(15).ToArray());
             if (atr <= 0m || sign * (bars[i].Close - bars[i].Open) <= MaximumImpulseBodyAtr * atr)
                 continue;
             var after = bars.Skip(i + 1).ToArray();
@@ -50,7 +50,9 @@ public static class FirstEntryTimingPolicy
         ArgumentNullException.ThrowIfNull(source);
         if (source.Count < 15) return new(false, 0, 0, ["At least 15 completed candles are required for entry timing."]);
         var bars = source.TakeLast(Math.Min(30, source.Count)).ToArray();
-        var atr = Atr(bars.TakeLast(15).ToArray());
+        // The trigger cannot enlarge the volatility allowance against which
+        // its own body/extension is assessed. Use only preceding closed bars.
+        var atr = Atr(bars.SkipLast(1).TakeLast(15).ToArray());
         if (atr <= 0) return new(false, 0, 0, ["ATR is unavailable for entry timing."]);
         var latest = bars[^1];
         var prior = bars.SkipLast(1).TakeLast(8).ToArray();

@@ -190,6 +190,15 @@ verified improvement unavailable; never add a modeled difference to actual P&L
 or mix unchanged actual markets into a claimed full-replay result. Native final
 bars are not an as-of input tape: retain provider switches and candle/futures
 revisions as separate unresolved requirements where those versions are absent.
+
+For a separately labelled Bank paper-quantity sensitivity study use
+`EntryRunnerReplayStudy --bank-paper-quantity-window <directory> <date>
+<start-IST> <end-IST> <new-result.json>`. This retains recorded prices, modeled
+slippage/costs and ordinary bid/offer-or-LTP pricing, but does not require the
+displayed book to cover the whole configured quantity. It is NOT observed-paper
+parity or evidence of executable live fills. Compare both arms in this SAME
+profile; never mix its totals with the default displayed-size study. The default
+`--bank-window` remains unchanged. Missing prices still prevent a supported result.
 For a deployment whose successful CI run is visible by URL but not yet in GitHub's
 workflow-list index, pass its run number with `deploy -Ref main -RunId <number>`.
 The helper verifies the run's branch, event, commit, result and checked package

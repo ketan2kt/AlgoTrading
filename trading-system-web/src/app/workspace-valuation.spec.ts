@@ -1,4 +1,4 @@
-import {applyWorkspaceValuation,quoteFresh,quoteLabel,WorkspaceValuationSnapshot} from './workspace-valuation';
+import {applyWorkspaceValuation,quoteFresh,quoteLabel,valuationPollDue,WorkspaceValuationSnapshot} from './workspace-valuation';
 import {TradingWorkspaceSnapshot,WorkspaceTradeOverlay} from './trading-workspace';
 
 describe('independent display valuations',()=>{
@@ -29,8 +29,17 @@ describe('independent display valuations',()=>{
     expect(t.exitTimeUtc).toBe(at);expect(t.realisedPnl).toBeNull();expect(t.openPnlEstimate).toBeNull();
     expect(applyWorkspaceValuation({...view(),overlays:[t]},pulse()).overlays[0].exitTimeUtc).toBe(at);
   });
-  it('rejects older lifecycle/partial valuation and future or missing quote metadata',()=>{
+  it.each(['nifty','sensex','bank-nifty'])('does not confuse a slower chart request clock with %s lifecycle changes',market=>{
+    const v=view(market);v.observedAtUtc='2026-12-04T06:00:03Z';v.overlays[0].positionAtUtc=at;
+    const p=pulse(market);p.readAtUtc='2026-12-04T06:00:01Z';p.observedAtUtc='2026-12-04T06:00:03.5Z';
+    p.positions[0].quote={...p.positions[0].quote,sourceAtUtc:'2026-12-04T06:00:03Z',receivedAtUtc:'2026-12-04T06:00:03Z',evaluatedAtUtc:p.observedAtUtc};
+    const t=applyWorkspaceValuation(v,p).overlays[0];
+    expect(t.openPnlEstimate?.net).toBe(1400);expect(quoteFresh(t,ms+3700)).toBe(true);
+    expect(quoteFresh(t,ms+8000)).toBe(false);
+  });
+  it('rejects ambiguous versionless positions and future or missing quote metadata',()=>{
     const v=view();v.observedAtUtc='2026-12-04T06:00:03Z';
+    v.overlays[0].quantity=200;
     const t=applyWorkspaceValuation(v,pulse()).overlays[0];expect(t.openPnlEstimate).toBeNull();
     expect(quoteFresh(trade(),ms)).toBe(false);
     const p=pulse();p.positions[0].quote.sourceAtUtc='2026-12-04T06:00:01Z';
@@ -38,6 +47,17 @@ describe('independent display valuations',()=>{
   });
   it('does not change another market',()=>{
     const v=view('natural-gas');expect(applyWorkspaceValuation(v,pulse())).toBe(v);
+  });
+  it('keeps slow HTTP fallback within the freshness budget without overlapping requests',()=>{
+    const attempts:number[]=[];let pendingUntil=-1, last:WorkspaceValuationSnapshot|undefined,attempt:number|undefined;
+    for(let step=0;step<=16;step++){
+      const now=ms+step*1000;
+      if(pendingUntil>0 && now>=pendingUntil){last={...pulse(),observedAtUtc:new Date(pendingUntil).toISOString()};pendingUntil=-1;}
+      if(valuationPollDue(pendingUntil>now,attempt,last,now)){attempt=now;attempts.push(step);pendingUntil=now+1150;}
+    }
+    expect(attempts).toEqual([0,3,6,9,12,15]);
+    expect(valuationPollDue(true,undefined,undefined,ms)).toBe(false);
+    expect(valuationPollDue(false,ms,undefined,ms+999)).toBe(false);
   });
   it('keeps newer partial/add-on lifecycle state despite an earlier chart request clock',()=>{
     const v=view();v.overlays[0].positionAtUtc='2026-12-04T06:00:02Z';v.overlays[0].quantity=180;

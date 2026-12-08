@@ -37,6 +37,7 @@ internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQu
             signals = await (from s in db.Signals.AsNoTracking() join i in db.Instruments.AsNoTracking()
                 on s.InstrumentId equals i.Id where i.TradingSymbol == "NIFTY" && i.Exchange == "NSE" &&
                 i.Type == InstrumentType.Index && s.MarketDataTimestampUtc >= since && s.MarketDataTimestampUtc < end
+                && !db.PaperTradeResults.Any(r => r.SignalId == s.Id && r.ClosedAtUtc < start)
                 select s.Id).ToArrayAsync(token);
             var references = signals.SelectMany(id => new[] { $"{id:N}-ENTRY", $"{id:N}-ADDON", $"{id:N}-PARTIAL", $"{id:N}-EXIT" }).ToArray();
             var events = await db.PaperBrokerEvents.AsNoTracking().Where(e => references.Contains(e.ClientReference) &&

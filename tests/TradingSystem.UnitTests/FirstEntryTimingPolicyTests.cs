@@ -90,6 +90,20 @@ public sealed class FirstEntryTimingPolicyTests
     [Theory]
     [InlineData(Direction.Buy)]
     [InlineData(Direction.Sell)]
+    public void TriggerRangeCannotEnlargeItsOwnImpulseAllowance(Direction direction)
+    {
+        var bars = FlatBarsWithLatest(98.5m, 110m, 98m, 101.15m, direction);
+        var decision = FirstEntryTimingPolicy.Evaluate(bars, direction);
+        Assert.Equal(1.325m, decision.ImpulseBodyAtr);
+        Assert.False(decision.Permitted);
+        var wideWick = bars.ToArray();
+        wideWick[^1] = direction == Direction.Buy ? wideWick[^1] with { High = 200m } : wideWick[^1] with { Low = .1m };
+        Assert.Equal(decision.ImpulseBodyAtr, FirstEntryTimingPolicy.Evaluate(wideWick, direction).ImpulseBodyAtr);
+    }
+
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
     public void OversizedImpulseCannotBecomeFreshJustByWaitingForSmallerSameDirectionCandles(Direction direction)
     {
         var bars = Enumerable.Range(0, 20).Select(i => new StrategyPriceBar(

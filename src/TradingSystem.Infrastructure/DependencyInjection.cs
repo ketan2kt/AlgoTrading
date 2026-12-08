@@ -190,6 +190,21 @@ public static class DependencyInjection
         services.AddSingleton<UpstoxPaperQuoteCache>();
         services.AddSingleton<ProtectionQuoteCache>();
         services.AddScoped<IWorkspaceValuationReader, WorkspaceValuationReader>();
+        services.AddSingleton<WorkspaceValuationSnapshots>();
+        services.AddSingleton<IWorkspaceValuationSnapshots>(p => p.GetRequiredService<WorkspaceValuationSnapshots>());
+        services.AddSingleton<WorkspaceIndexQuoteCache>();
+        services.AddSingleton<IWorkspaceIndexQuoteSink>(p => p.GetRequiredService<WorkspaceIndexQuoteCache>());
+        services.AddHostedService<WorkspaceIndexQuoteWorker>();
+        services.AddHttpClient(UpstoxIndexStreamTransport.ClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(10);
+            client.MaxResponseContentBufferSize = 8192;
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(static _ => true);
+        services.AddSingleton<IUpstoxIndexSocketFactory, UpstoxIndexSocketFactory>();
+        services.AddSingleton<IUpstoxIndexStreamTransport, UpstoxIndexStreamTransport>();
+        services.AddSingleton<IWorkspaceIndexStreamOwner, WorkspaceIndexStreamOwner>();
+        services.AddHostedService<UpstoxIndexStreamingService>();
         services.AddHostedService<WorkspaceValuationWorker>();
         services.AddSingleton<PositionLifecycleGate>();
         services.AddSingleton<UpstoxPaperDataClient>();

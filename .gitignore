@@ -4,6 +4,7 @@
 .vscode/
 **/bin/
 **/obj/
+tools/EntryRunnerReplayStudy/__pycache__/
 **/TestResults/
 **/coverage/
 **/node_modules/

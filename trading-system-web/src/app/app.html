@@ -357,14 +357,14 @@
             </div>
             <div class="desk-session-summary">
               <span>Session P&amp;L <strong [class.good]="(displaySessionNet(view) ?? 0) > 0" [class.bad]="(displaySessionNet(view) ?? 0) < 0">{{displaySessionNet(view)==null ? 'Awaiting fresh quote' : '₹'+(displaySessionNet(view) | number:'1.0-0')}}</strong></span>
-              <span>Updated <time>{{(view.chartDisplay ? view.chartDisplay.timestampUtc : view.lastMarketTimestampUtc) | date:'HH:mm:ss':'Asia/Kolkata'}} IST</time></span>
+              <span>Updated <time>{{indexChange(view)?.timestampUtc | date:'HH:mm:ss':'Asia/Kolkata'}} IST</time></span>
             </div>
             @if (selectedMarket === 'natural-gas') { <div class="desk-safety-tools"><ng-container [ngTemplateOutlet]="paperStop" /></div> }
           </div>
 
           @if (chartHistoryMessage) { <small class="desk-history-message" role="status">{{ chartHistoryMessage }}</small> }
           @defer (on immediate) {
-            <app-nifty-chart [snapshot]="view" [timeframeMinutes]="chartTimeframeMinutes" [terminal]="selectedMarket !== 'natural-gas'" [controlsOpen]="chartToolsOpen" />
+            <app-nifty-chart [snapshot]="view" [displayNow]="marketClockNow" [timeframeMinutes]="chartTimeframeMinutes" [terminal]="selectedMarket !== 'natural-gas'" [controlsOpen]="chartToolsOpen" />
           } @placeholder { <div style="height:clamp(280px,50dvh,440px)">Loading chart…</div> }
           @error { <p role="alert">Chart could not load. Refresh the page to retry.</p> }
           <p class="chart-attribution">

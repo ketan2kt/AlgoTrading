@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using TradingSystem.Application.Execution;
@@ -60,7 +61,8 @@ internal static class ObservedSessionReplayStudy
     }
 
     public static async Task RunAsync(string journal, string manifestPath, string ledgerPath,
-        string policyRoot, string requestedBuild, string label, string output, string? counterfactualQuoteDirectory = null)
+        string policyRoot, string requestedBuild, string label, string output, string? counterfactualQuoteDirectory = null,
+        string? onlyMarket = null, DateTimeOffset? windowEndUtc = null)
     {
         if (File.Exists(output)) throw new IOException("Refusing to overwrite a replay result.");
         var watch = Stopwatch.StartNew();
@@ -69,12 +71,21 @@ internal static class ObservedSessionReplayStudy
             ?? throw new InvalidDataException("Dated capture manifest missing.");
         var receipt = manifest.PolicyReceipt ?? throw new InvalidDataException("Pre-open policy receipt missing.");
         if (!receipt.ValidFor(manifest.Date)) throw new InvalidDataException("Pre-open policy receipt is invalid.");
+        if (onlyMarket is not null and not ("nifty" or "sensex" or "bank-nifty"))
+            throw new InvalidDataException("Unknown observed replay market.");
+        var start = new DateTimeOffset(manifest.Date.ToDateTime(new TimeOnly(9, 15)), TimeSpan.FromHours(5.5));
+        var end = windowEndUtc ?? start.AddMinutes(375);
+        if (end <= start || end > start.AddMinutes(375) || (onlyMarket is null && windowEndUtc is not null))
+            throw new InvalidDataException("Observed replay window is outside the dated session.");
+        var partialWindow = end < start.AddMinutes(375);
         using var builds = new FileHistoricalPolicyBuildStore(TimeProvider.System, policyRoot);
         var useCurrentBuild = requestedBuild == "current" || requestedBuild.StartsWith("current:", StringComparison.Ordinal);
         var currentMarkets = requestedBuild == "current" ? new HashSet<string>(["NIFTY", "SENSEX", "BANKNIFTY"], StringComparer.Ordinal)
             : useCurrentBuild ? requestedBuild[8..].Split(',').ToHashSet(StringComparer.Ordinal) : [];
         if (currentMarkets.Any(x => x is not ("NIFTY" or "SENSEX" or "BANKNIFTY")))
             throw new InvalidDataException("Unknown current-policy market selector.");
+        if (onlyMarket is not null)
+            currentMarkets.IntersectWith([onlyMarket == "bank-nifty" ? "BANKNIFTY" : onlyMarket.ToUpperInvariant()]);
         var activeBuild = useCurrentBuild ? (await builds.CaptureCurrentAsync(default)).Id : requestedBuild;
         using var module = await builds.LoadAsync(activeBuild, default);
         using var originalModule = useCurrentBuild && (counterfactualQuoteDirectory is not null || currentMarkets.Count < 3)
@@ -83,26 +94,37 @@ internal static class ObservedSessionReplayStudy
             throw new InvalidDataException("Baseline must load the exact approved policy build that ran this session.");
         if (label == "baseline" && counterfactualQuoteDirectory is not null)
             throw new InvalidDataException("Original-policy verification cannot use counterfactual execution clocks.");
-        if (new FileInfo(journal).Length > 8L * 1024 * 1024 * 1024)
+        var journalFiles = Directory.Exists(journal)
+            ? Directory.GetFiles(journal, "*.ndjson*").Order(StringComparer.Ordinal).ToArray() : [journal];
+        if (journalFiles.Length is 0 or > 10000 || journalFiles.Sum(p => new FileInfo(p).Length) > 8L * 1024 * 1024 * 1024)
             throw new InvalidDataException("Observed input file exceeds its bounded scan allowance.");
         var frames = new List<ReplayInputFrame>();
-        foreach (var line in File.ReadLines(journal))
+        foreach (var path in journalFiles)
         {
-            if (frames.Count >= 1500000 || line.Length > 8 * 1024 * 1024)
-                throw new InvalidDataException("Observed replay input limit exceeded.");
-            frames.Add(JsonSerializer.Deserialize<ReplayInputFrame>(line, JsonOptions)
-                ?? throw new InvalidDataException("Empty observed input."));
+            using var raw = File.OpenRead(path);
+            using var zip = path.EndsWith(".gz", StringComparison.Ordinal) ? new GZipStream(raw, CompressionMode.Decompress) : null;
+            using var reader = new StreamReader(zip is null ? raw : zip);
+            while (reader.ReadLine() is { } line)
+            {
+                if (frames.Count >= 1500000 || line.Length > 8 * 1024 * 1024)
+                    throw new InvalidDataException("Observed replay input limit exceeded.");
+                using var header = JsonDocument.Parse(line);
+                if (onlyMarket is not null && header.RootElement.GetProperty("Market").GetString() != onlyMarket) continue;
+                if (partialWindow && header.RootElement.GetProperty("ObservedAtUtc").GetDateTimeOffset() > end) continue;
+                frames.Add(JsonSerializer.Deserialize<ReplayInputFrame>(line, JsonOptions)
+                    ?? throw new InvalidDataException("Empty observed input."));
+            }
         }
         timings["journalLoadSeconds"] = watch.Elapsed.TotalSeconds;
-        var start = new DateTimeOffset(manifest.Date.ToDateTime(new TimeOnly(9, 15)), TimeSpan.FromHours(5.5));
-        var end = start.AddMinutes(375);
         var policies = new Dictionary<string, IHistoricalReplayPortfolioPolicy>(StringComparer.Ordinal);
         var comparisonPolicies = new Dictionary<string, HistoricalEntryComparisonPolicy>(StringComparer.Ordinal);
         var entryDivergences = new List<object>();
+        var entryAdmissionDivergences = new List<object>();
         var timelines = new List<HistoricalObservedInputTimeline>();
         var metadata = new List<object>();
         foreach (var (market, symbol) in new[] { ("nifty", "NIFTY"), ("sensex", "SENSEX"), ("bank-nifty", "BANKNIFTY") })
         {
+            if (onlyMarket is not null && market != onlyMarket) continue;
             var began = watch.Elapsed;
             var selected = frames.Where(x => x.Market == market).ToArray();
             ReplayObservedInputReader.RequirePolicyBuild(selected, receipt.BuildId);
@@ -110,7 +132,13 @@ internal static class ObservedSessionReplayStudy
             var future = instruments.FirstOrDefault(x => x.Type == InstrumentType.Future)?.TradingSymbol;
             var timeline = HistoricalObservedInputTimeline.BuildWithProgress(selected, symbol, future,
                 (stage, count, ms) => Console.WriteLine($"{label} {market} {stage}: {count} observations, {ms}ms."));
-            if (!timeline.Integrity.SealedRecordedInputsIntact)
+            // Explicit prefixes are not full-session certificates. All chains,
+            // references and build/config identities in that prefix must still
+            // verify; only the intentionally absent end-of-day seal is allowed.
+            var verifiedPrefix = partialWindow && timeline.Integrity.VerifiedObservations > 0 &&
+                timeline.Integrity.UnsupportedObservations == 0 && timeline.Integrity.Issues.All(x =>
+                    x == "Input journal is not sealed through its recorded tails; individual usable observations remain available.");
+            if (!timeline.Integrity.SealedRecordedInputsIntact && !verifiedPrefix)
                 throw new InvalidDataException($"{market}: original journal is incomplete: {string.Join("; ", timeline.Integrity.Issues.Take(5))}");
             var firstPrior = timeline.Evaluations.Select(x => x.CompletedBars
                     .Where(b => b.Symbol == symbol && b.OpenTimeUtc < start).OrderBy(b => b.OpenTimeUtc).LastOrDefault())
@@ -137,6 +165,13 @@ internal static class ObservedSessionReplayStudy
                     {
                         Console.WriteLine($"{label} {index}: entry path diverged at {at:O}.");
                         entryDivergences.Add(new { at, index, before, after });
+                    }, (frame, pending, beforeAdmitted, afterAdmitted) =>
+                    {
+                        var revalidation = frame.Market.ObservedEvaluation?.RevalidationFor(symbol);
+                        entryAdmissionDivergences.Add(new { symbol, pending, beforeAdmitted, afterAdmitted,
+                            frame.Market.AvailableAtUtc, frame.Market.EvaluationAtUtc,
+                            executionAt = frame.Market.ObservedEvaluation?.ExecutionAt(symbol, pending.Symbol, "Entry"),
+                            revalidation, lastNativeBar = frame.Market.CompletedBars.LastOrDefault(b => b.Symbol == symbol) });
                     });
                 policies[symbol] = comparison;
                 comparisonPolicies[symbol] = comparison;
@@ -157,6 +192,7 @@ internal static class ObservedSessionReplayStudy
             var quoteLoad = watch.Elapsed;
             foreach (var symbol in new[] { "NIFTY", "SENSEX", "BANKNIFTY" })
             {
+                if (!policies.ContainsKey(symbol)) continue;
                 var allowed = manifest.Instruments.Where(x => x.Market == symbol).Select(x => x.TradingSymbol).ToHashSet(StringComparer.Ordinal);
                 Console.WriteLine($"{label} {symbol}: loading recorded replacement-contract quotes.");
                 var recordedQuotes = BankSessionReplayStudy.ReadQuotes(counterfactualQuoteDirectory,
@@ -215,13 +251,19 @@ internal static class ObservedSessionReplayStudy
         var actualReferenceClocks = new List<object>();
         var actual = ledger.RootElement.GetProperty("trades").EnumerateArray()
             .Where(t => t.GetProperty("closedAtUtc").ValueKind == JsonValueKind.String &&
+                (onlyMarket is null || string.Equals(t.GetProperty("market").GetString(), onlyMarket, StringComparison.OrdinalIgnoreCase)) &&
+                t.GetProperty("closedAtUtc").GetDateTimeOffset() <= end &&
                 !t.GetProperty("strategy").GetString()!.StartsWith("Hero Zero|", StringComparison.Ordinal) &&
                 !t.GetProperty("strategy").GetString()!.StartsWith("Expansion Pair|", StringComparison.Ordinal))
             .Select(t =>
             {
                 var ledgerClosed = t.GetProperty("closedAtUtc").GetDateTimeOffset();
                 var exitAt = ledgerClosed;
-                if (t.TryGetProperty("signalId", out var id) && id.ValueKind == JsonValueKind.String &&
+                // Nifty keys fills by signal; multi-market positions have no
+                // signal ID and key the same receipt by their position/trade ID.
+                var hasId = t.TryGetProperty("signalId", out var id) && id.ValueKind == JsonValueKind.String;
+                if (!hasId) hasId = t.TryGetProperty("tradeId", out id) && id.ValueKind == JsonValueKind.String;
+                if (hasId &&
                     Guid.TryParse(id.GetString(), out var signalId) && terminalClocks.TryGetValue(signalId, out var fillAt))
                 {
                     if (fillAt > ledgerClosed || ledgerClosed - fillAt > TimeSpan.FromMinutes(1))
@@ -237,16 +279,21 @@ internal static class ObservedSessionReplayStudy
             }).ToArray();
         var parity = HistoricalActualTradeParity.Evaluate(actual, result);
         timings["totalSeconds"] = watch.Elapsed.TotalSeconds;
-        using var journalStream = File.OpenRead(journal);
-        var journalHash = Convert.ToHexString(SHA256.HashData(journalStream));
+        var journalHashes = journalFiles.Select(path =>
+        {
+            using var stream = File.OpenRead(path);
+            return new { file = Path.GetFileName(path), sha256 = Convert.ToHexString(SHA256.HashData(stream)) };
+        }).ToArray();
         File.WriteAllText(output, JsonSerializer.Serialize(new { label, date = manifest.Date,
             scope = counterfactualQuoteDirectory is null
                 ? "Independent original-policy audit: exact pre-open configuration/build and recorded phase clocks/native revisions. Ledger read only after simulation; no seeded entries/fills."
                 : "Anchored all-three entry-policy comparison: preserve the original captured execution path until independently evaluated old/new actionable entry decisions diverge in that market. Only then do recorded alternate-contract quotes permit replacement entries and management at cycle completion. Original acquired quote phases keep priority. Same settings/native revisions/poll opportunities; modeled paper fills/costs. Does not model a new one-second engineering timer.",
-            policyBuild = activeBuild, capturedBuild = receipt.BuildId, currentMarkets, receipt.Fingerprint, journalHash,
+            onlyMarket, start, end, partialWindow,
+            windowScope = partialWindow ? "Explicit independently started prefix; not a full-day certificate. Open or unsupported positions must not be counted as completed verified P&L." : "Dated session; sealed input integrity required.",
+            policyBuild = activeBuild, capturedBuild = receipt.BuildId, currentMarkets, receipt.Fingerprint, journalHashes,
             engineVersion = HistoricalPortfolioReplay.EngineVersion, replayAssemblyMvid = typeof(HistoricalPortfolioReplay).Module.ModuleVersionId,
             timings, stageTimings = samples, metadata, execution, result, parity, actualReferenceClocks,
-            counterfactualQuoteReceipts, entryDivergences, evidence }, JsonOptions));
+            counterfactualQuoteReceipts, entryDivergences, entryAdmissionDivergences, evidence }, JsonOptions));
         Console.WriteLine($"{label} financial baseline parity: {parity.Passed}; actual {parity.ActualNetPnl:F2}, replay {parity.ReplayNetPnl:F2}, differences {parity.Differences.Count}.");
     }
 }

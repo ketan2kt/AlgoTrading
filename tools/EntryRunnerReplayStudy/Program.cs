@@ -5,6 +5,18 @@ using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
 
+if (args.Length == 4 && args[0] == "--replay-entry-matrix")
+{
+    EntryReplayMatrix.Run(args[1], args[2], args[3]);
+    return;
+}
+
+if (args.Length == 3 && args[0] is "--long-history-setups" or "--long-history-existing-setups")
+{
+    LongHistorySetupStudy.Run(args[1], args[2], args[0] == "--long-history-existing-setups");
+    return;
+}
+
 if (args.Length == 4 && args[0] == "--compare-entry-studies")
 {
     EntryStudyComparison.Run(args[1], args[2], args[3]);
@@ -20,6 +32,13 @@ if (args.Length == 6 && args[0] == "--audit-observed-fills")
 if (args.Length is 8 or 9 && args[0] == "--observed-session")
 {
     await ObservedSessionReplayStudy.RunAsync(args[1], args[2], args[3], args[4], args[5], args[6], args[7], args.Length == 9 ? args[8] : null);
+    return;
+}
+
+if (args.Length is 10 or 11 && args[0] == "--observed-market-window")
+{
+    await ObservedSessionReplayStudy.RunAsync(args[1], args[2], args[3], args[4], args[5], args[6], args[7],
+        args.Length == 11 ? args[10] : null, args[8], DateTimeOffset.Parse(args[9], System.Globalization.CultureInfo.InvariantCulture));
     return;
 }
 
@@ -44,6 +63,13 @@ if (args.Length is 6 or 7 && args[0] == "--normal-session")
 if (args.Length == 6 && args[0] == "--bank-window")
 {
     BankSessionReplayStudy.Run(args[1], "bounded-window", args[5], args[2], args[3], args[4]);
+    return;
+}
+
+if (args.Length == 6 && args[0] == "--bank-paper-quantity-window")
+{
+    BankSessionReplayStudy.Run(args[1], "recorded-sides-paper-quantity-research", args[5], args[2], args[3], args[4],
+        paperQuantityResearch: true);
     return;
 }
 

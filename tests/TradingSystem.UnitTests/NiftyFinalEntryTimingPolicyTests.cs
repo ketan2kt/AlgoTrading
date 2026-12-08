@@ -42,7 +42,9 @@ public sealed class NiftyFinalEntryTimingPolicyTests
             {
                 rejected++;
                 Assert.Equal("-9810.08", row.GetProperty("net").GetString());
-                Assert.InRange(result.AtrExtension, .7206m, .7207m);
+                // Same rejected fill, measured against preceding volatility;
+                // the refreshed trigger no longer changes its own denominator.
+                Assert.InRange(result.AtrExtension, .7083m, .7084m);
             }
         }
         Assert.Equal(1, rejected);

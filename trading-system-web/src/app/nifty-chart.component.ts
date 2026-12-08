@@ -1,4 +1,6 @@
 import { chartPalette } from './chart-palette';
+import { indexQuoteFresh } from './workspace-valuation';
+import { indexChange } from './index-change';
 import {
   AfterViewInit,
   Component,
@@ -198,6 +200,8 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   @Input() timeframeMinutes = 5;
   @Input() terminal = false;
   @Input() controlsOpen = false;
+  @Input() displayNow = Date.now();
+  private livePriceLine:IPriceLine|null=null;
   @ViewChild('chart', { static: true }) chartElement!: ElementRef<HTMLDivElement>;
 
   private chart: IChartApi | null = null;
@@ -295,13 +299,42 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
       borderVisible: false,
     });
     this.render();
+    this.renderLivePrice();
   }
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['terminal']) this.visibility=this.readVisibility();
     if (changes['timeframeMinutes']) this.hasFittedContent = false;
-    if (changes['snapshot']) this.render();
+    const prior=changes['snapshot']?.previousValue as TradingWorkspaceSnapshot|undefined;
+    const quoteOnly=prior && this.snapshot && Object.keys(this.snapshot).every(key=>key==='indexQuote' ||
+      this.snapshot![key as keyof TradingWorkspaceSnapshot]===prior[key as keyof TradingWorkspaceSnapshot]);
+    if (changes['snapshot'] && !quoteOnly) this.render();
     else if (changes['timeframeMinutes']) this.render();
+    this.renderLivePrice();
+  }
+
+  private renderLivePrice():void {
+    if(!this.series)return;
+    const quote=this.snapshot?.indexQuote;
+    const snapshotSource=this.snapshot?.chartDisplay?.timestampUtc ?? this.snapshot?.lastMarketTimestampUtc;
+    const newerSnapshot=!!quote && !!snapshotSource && Date.parse(snapshotSource)>Date.parse(quote.sourceAtUtc);
+    const fresh=quote && !newerSnapshot && indexQuoteFresh(quote,this.displayNow);
+    const snapshotQuote=!fresh && this.snapshot ? indexChange(this.snapshot,this.displayNow) : null;
+    const price=fresh ? quote.price : snapshotQuote?.fresh ? snapshotQuote.price : null;
+    this.axisLevels=this.axisLevels.filter(v=>v.title!=='LIVE');
+    if(price==null){
+      if(this.livePriceLine)this.series.removePriceLine(this.livePriceLine);
+      this.livePriceLine=null;
+      // A frozen candle must not masquerade as the current quote.
+      this.series.applyOptions({lastValueVisible:false,priceLineVisible:false});
+      return;
+    }
+    this.series.applyOptions({lastValueVisible:false,priceLineVisible:false});
+    const options={price,title:'LIVE',color:'#21734b',lineWidth:1 as const,
+      lineStyle:LineStyle.Dotted,axisLabelVisible:true};
+    if(this.livePriceLine)this.livePriceLine.applyOptions(options);
+    else this.livePriceLine=this.series.createPriceLine(options);
+    this.axisLevels.push({title:'LIVE',price,color:'#21734b'});
   }
 
   ngOnDestroy(): void {
@@ -503,6 +536,7 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
     if(key==='structureHistory' && this.visibility.structureHistory)this.visibility.structure=true;
     this.saveVisibility();
     this.render();
+    this.renderLivePrice();
   }
 
   protected resetIndicators():void {

@@ -192,6 +192,22 @@ public sealed class ReplayBlobStorage : BackgroundService, IReplayArchiveCache
                 elapsed.TotalSeconds, null));
     }
 
+    // Display socket has its OWN lease; never acquires, renews or releases the
+    // recorder/backup lease. Reuse the proven cancellation/renewal safety core.
+    internal async Task RunDisplayStreamOwnerAsync(Func<CancellationToken, Task> display, CancellationToken token)
+    {
+        if (container is null || recorder) throw new InvalidOperationException("Index display requires website private storage ownership.");
+        var blob = container.GetBlobClient("upstox-index-display-owner.json");
+        try { await blob.UploadAsync(BinaryData.FromString("{}"), overwrite: false, token); }
+        catch (RequestFailedException error) when (error.Status is 409 or 412) { }
+        var lease = blob.GetBlobLeaseClient();
+        try { await lease.AcquireAsync(TimeSpan.FromSeconds(60), cancellationToken: token); }
+        catch (RequestFailedException error) when (error.Status == 409) { return; }
+        await RunOwnedBackupAsync(display,
+            async renewalToken => { await lease.RenewAsync(cancellationToken: renewalToken); },
+            async releaseToken => { await lease.ReleaseAsync(cancellationToken: releaseToken); }, clock, token);
+    }
+
     private static readonly Action<ILogger, string, string, double, Exception?> BackupOwnership =
         LoggerMessage.Define<string, string, double>(LogLevel.Information, new EventId(6765, "ReplayBackupOwnership"),
             "Replay backup ownership {Stage}: {FailureType}; {SecondsSinceRenewal} seconds since confirmed lease.");

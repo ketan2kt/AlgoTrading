@@ -201,6 +201,18 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             if (observation.Engine is not ("regular" or "positions")) continue;
             var positionDecision = observation.Phase == "PositionDecision";
             var exactQuotes = ExactQuotes(cycle).ToArray();
+            // Nifty freezes its cycle clock before awaiting the spot query,
+            // while its strategy uses the queried candle's completed time. A
+            // query crossing a minute boundary may therefore contain a candle
+            // completed just after that initial clock. Advance only to this
+            // explicitly queried completion, never a passive later revision or
+            // an outcome timestamp. Submission keeps its separate raw clock.
+            if(indexSymbol=="NIFTY" && !positionDecision &&
+                exactBars.TryGetValue("spot-session",out var queried) && queried.Count>0)
+            {
+                var completedAt=queried.Max(b=>b.AvailableAtUtc);
+                if(completedAt>policyAt)policyAt=completedAt;
+            }
             if (positionDecision && indexSymbol != "NIFTY")
                 executionClocks.AddRange(exactQuotes.Where(x => x.Symbol != indexSymbol)
                     .Select(x => new ReplayExecutionClock("Management", observation.EngineAtUtc, x.Symbol)));
@@ -254,7 +266,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 var input = Parse<QuoteInput>(values.Single().Json);
                 var reference = cycle.Observation.Inputs.Single(x => x.Series == series);
                 if (input?.Quote is not { LastPrice: > 0 } quote || string.IsNullOrWhiteSpace(input.TradingSymbol)) continue;
-                var projected = new HistoricalReplayQuote(input.TradingSymbol, reference.ObservedAtUtc, quote.LastPrice)
+                var projected = new HistoricalReplayQuote(input.TradingSymbol, KnownAvailability(cycle,input,reference), quote.LastPrice)
                 {
                     Source = quote.Source, BidPrice = quote.BidPrice, OfferPrice = quote.OfferPrice,
                     BidQuantity = quote.BidQuantity, OfferQuantity = quote.OfferQuantity,
@@ -277,7 +289,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                     // Nifty acquires the option quote before awaiting risk,
                     // revalidation and paper submission. Its gateway freshness
                     // check belongs to that receipt, not the later fill clock.
-                    DateTimeOffset? checkedAt = indexSymbol == "NIFTY" ? reference.ObservedAtUtc :
+                    DateTimeOffset? checkedAt = indexSymbol == "NIFTY" ? quote.AvailableAtUtc :
                         cycle.Observation.Phase == "PositionDecision" ? cycle.Observation.EngineAtUtc : null;
                     foreach (var clock in cycle.Inputs.Where(x => x.Key.StartsWith("execution-clock-", StringComparison.Ordinal)))
                     {
@@ -288,7 +300,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                     }
                     if (checkedAt is { } check)
                     {
-                        if (check < reference.ObservedAtUtc || check > cycle.Observation.ObservedAtUtc)
+                        if (check < quote.AvailableAtUtc || check > cycle.Observation.ObservedAtUtc)
                             throw new InvalidDataException("Quote check clock is outside its observed phase.");
                         quote = quote with { SourceReceivedAtUtc = quote.SourceReceivedAtUtc ?? quote.AvailableAtUtc,
                             FreshnessCheckedAtUtc = check, FreshnessScopeAtUtc = cycle.Observation.ObservedAtUtc };
@@ -307,6 +319,26 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 var head = cycle.Observation.Inputs.Single(x => x.Series == "failed-setup-underlying");
                 if (quotes.TryGetValue((indexSymbol, head.ObservedAtUtc), out var quote)) yield return quote;
             }
+        }
+
+        DateTimeOffset KnownAvailability(ReplayResolvedDecision cycle,QuoteInput input,ReplayInputReference reference)
+        {
+            // Fast protection intentionally journals AFTER its durable close.
+            // Use an earlier availability only when TWO raw input receipts
+            // agree exactly: acquisition ReceivedAt and the execution clock.
+            // Never infer it from accepted fills, ledger outcomes or prices.
+            foreach(var value in cycle.Inputs.Where(x=>x.Key.StartsWith("execution-clock-",StringComparison.Ordinal)))
+            {
+                var clock=Parse<ReplayExecutionClock>(value.Value.Single().Json);
+                if((clock.Kind=="Entry")!=(reference.Series=="entry-option-quote") ||
+                    clock.Symbol is {} symbol && symbol!=input.TradingSymbol ||
+                    input.ReceivedAtUtc!=clock.AtUtc || clock.AtUtc>=reference.ObservedAtUtc)continue;
+                if(clock.AtUtc<cycle.Observation.CycleStartedAtUtc || clock.AtUtc>cycle.Observation.ObservedAtUtc ||
+                    input.Quote.ObservedAtUtc>clock.AtUtc)
+                    throw new InvalidDataException("Delayed quote receipt has no causal acquisition/execution clock.");
+                return clock.AtUtc;
+            }
+            return reference.ObservedAtUtc;
         }
 
         ReplayUnderlyingInputClock? ReadClock(ReplayResolvedDecision cycle, string series)

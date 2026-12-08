@@ -37,6 +37,19 @@ public sealed class ReplayInputTape
     public ReplayInputFrame? Head => last;
     public static bool HasValidIntegrity(ReplayInputFrame frame) => frame.Hash == Hash(frame);
 
+    // Capture can avoid preparing/hashing an identical poll which it would
+    // discard anyway before the heartbeat deadline. Compare exact previously
+    // validated bytes; never skip a revision, deletion, duplicate or source switch.
+    public bool HasSameInputState(string source, IReadOnlyList<ReplayInputValue> observed)
+    {
+        if (last is null || source != last.Source || observed.Count != values.Count) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in observed)
+            if (item is null || string.IsNullOrWhiteSpace(item.Key) || !seen.Add(item.Key) ||
+                !values.TryGetValue(item.Key, out var prior) || prior != item.Json) return false;
+        return true;
+    }
+
     // Reader-local checkpoints share immutable strings/frames but not mutable
     // dictionaries. Capture never uses these forks or changes its commit order.
     internal ReplayInputTape Fork() => new() { values = new(values, StringComparer.Ordinal), last = last, snapshot = snapshot };

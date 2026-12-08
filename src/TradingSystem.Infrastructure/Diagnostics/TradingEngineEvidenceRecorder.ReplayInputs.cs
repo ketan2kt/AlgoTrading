@@ -87,6 +87,15 @@ internal sealed partial class TradingEngineEvidenceRecorder
                 foreach (var input in inputs) merged[input.Key] = input;
                 inputs = merged.Values.ToArray();
             }
+            // A repeated 390-candle/prior-session read used to parse and hash
+            // the entire tape before discovering that there was nothing to
+            // append. Keep exact comparisons inside the same ordered lane.
+            if (tape.LastObservedAtUtc is { } lastAt && at >= lastAt &&
+                at - lastAt < TimeSpan.FromMinutes(1) && tape.HasSameInputState(source, inputs))
+            {
+                if (linkToCycle) LinkReplayInput(market, engine, tape.Head!);
+                return true;
+            }
             var frame = tape.Prepare(market, engine, series, source, at, inputs);
             // Repeated database reads do not create a second history copy or
             // overwhelm the shared spool. Input revisions/provider transitions

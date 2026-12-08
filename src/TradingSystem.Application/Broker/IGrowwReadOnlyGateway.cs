@@ -76,7 +76,7 @@ public sealed record GrowwHistoricalCandle(
 
 public sealed record GrowwHistoricalCandles(
     IReadOnlyList<GrowwHistoricalCandle> Candles,
-    decimal ClosingPrice,
+    decimal? ClosingPrice,
     int IntervalInMinutes)
 {
     public string Source { get; init; } = "Groww";

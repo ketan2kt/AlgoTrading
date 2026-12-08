@@ -8,7 +8,8 @@ using TradingSystem.Application.MarketData;
 namespace TradingSystem.Infrastructure.MarketData;
 
 internal sealed partial class WorkspaceValuationWorker(IServiceScopeFactory scopes, TimeProvider clock,
-    IOptions<LiveNiftyOptions> options, ILogger<WorkspaceValuationWorker> logger) : BackgroundService
+    IOptions<LiveNiftyOptions> options, ILogger<WorkspaceValuationWorker> logger,
+    WorkspaceValuationSnapshots? snapshots = null) : BackgroundService
 {
     protected override Task ExecuteAsync(CancellationToken token) => !options.Value.Enabled ? Task.CompletedTask :
         Task.WhenAll(MarketWorkspaceRefreshQueue.Markets.Select(market => RunAsync(market, token)));
@@ -28,6 +29,7 @@ internal sealed partial class WorkspaceValuationWorker(IServiceScopeFactory scop
                 timeout.CancelAfter(TimeSpan.FromSeconds(3));
                 await using var scope = scopes.CreateAsyncScope();
                 var value = await scope.ServiceProvider.GetRequiredService<IWorkspaceValuationReader>().GetAsync(market, timeout.Token);
+                snapshots?.Store(value);
                 readMs = stopwatch.ElapsedMilliseconds;
                 await scope.ServiceProvider.GetRequiredService<ILiveMarketDataPublisher>().PublishValuationAsync(value, timeout.Token);
                 if (stopwatch.ElapsedMilliseconds >= 1000) Slow(logger, market, readMs, stopwatch.ElapsedMilliseconds - readMs);

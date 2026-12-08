@@ -16,7 +16,7 @@ vi.mock('lightweight-charts',()=>({
     addSeries:(_type:unknown,options:any,pane=0)=>{
       const series={options,pane,setData:vi.fn(),applyOptions:vi.fn(),
         attachPrimitive:vi.fn(),detachPrimitive:vi.fn(),
-        priceScale:()=>({applyOptions:vi.fn()}),priceToCoordinate:(p:number)=>p%200,createPriceLine:vi.fn(),removePriceLine:vi.fn()};
+        priceScale:()=>({applyOptions:vi.fn()}),priceToCoordinate:(p:number)=>p%200,createPriceLine:vi.fn(()=>({applyOptions:vi.fn()})),removePriceLine:vi.fn()};
       mocks.series.push(series);return series;
     },
     priceScale:()=>({applyOptions:vi.fn(),width:()=>154}),panes:()=>[{getHeight:()=>500}, {setHeight:mocks.paneHeight}],
@@ -40,6 +40,33 @@ describe('shared index chart indicators',()=>{
     candles:Array.from({length:60},(_,i)=>({openTimeUtc:new Date(Date.parse('2026-11-19T03:45:00Z')+i*60000).toISOString(),
       intervalSeconds:60,open:100+offset+i,close:100+offset+i,high:101+offset+i,low:99+offset+i,volume:0,isClosed:true}))
   } as unknown as TradingWorkspaceSnapshot);
+  it.each(['nifty','sensex','bank-nifty'])('updates %s live price without rebuilding candles; expires and reconnects honestly',market=>{
+    const fixture=TestBed.createComponent(NiftyChartComponent),now=Date.parse('2026-11-19T05:00:00Z');
+    const view=snapshot(market);fixture.componentRef.setInput('snapshot',view);
+    fixture.componentRef.setInput('displayNow',now);fixture.detectChanges();
+    const series=mocks.series[0],reads=series.setData.mock.calls.length;
+    const value={...view,indexQuote:{market,price:150,provider:'Groww',sourceAtUtc:new Date(now).toISOString(),receivedAtUtc:new Date(now).toISOString()}};
+    fixture.componentRef.setInput('snapshot',value);fixture.detectChanges();
+    expect(series.setData).toHaveBeenCalledTimes(reads);
+    expect(series.createPriceLine).toHaveBeenLastCalledWith(expect.objectContaining({price:150,title:'LIVE'}));
+    const live=series.createPriceLine.mock.results.at(-1).value;
+    fixture.componentRef.setInput('displayNow',now+5000);fixture.detectChanges();
+    expect(series.removePriceLine).toHaveBeenCalledWith(live);
+    expect(series.applyOptions).toHaveBeenLastCalledWith({lastValueVisible:false,priceLineVisible:false});
+    fixture.componentRef.setInput('snapshot',{...value,indexQuote:{...value.indexQuote,price:160,
+      sourceAtUtc:new Date(now+5000).toISOString(),receivedAtUtc:new Date(now+5000).toISOString()}});fixture.detectChanges();
+    expect(series.setData).toHaveBeenCalledTimes(reads);
+    expect(series.createPriceLine).toHaveBeenLastCalledWith(expect.objectContaining({price:160,title:'LIVE'}));
+    const latestLine=series.createPriceLine.mock.results.at(-1).value;
+    const newer={...value,isLive:true,isFresh:true,observedAtUtc:new Date(now+5000).toISOString(),lastMarketTimestampUtc:new Date(now+5000).toISOString(),
+      candles:view.candles.map((c,i)=>i===view.candles.length-1 ? {...c,isClosed:false} : c)};
+    fixture.componentRef.setInput('snapshot',newer);fixture.detectChanges();
+    expect(latestLine.applyOptions).toHaveBeenLastCalledWith(expect.objectContaining({price:159,title:'LIVE'}));
+    expect(series.applyOptions).toHaveBeenLastCalledWith({lastValueVisible:false,priceLineVisible:false});
+    fixture.componentRef.setInput('displayNow',now+10000);fixture.detectChanges();
+    expect(series.applyOptions).toHaveBeenLastCalledWith({lastValueVisible:false,priceLineVisible:false});
+    expect(view.candles.at(-1)?.close).toBe(159);fixture.destroy();
+  });
   it.each(['nifty','sensex','bank-nifty'])('renders display-only overlays and the separate DMI pane for %s',market=>{
     const fixture=TestBed.createComponent(NiftyChartComponent);
     fixture.componentRef.setInput('snapshot',snapshot(market));fixture.componentRef.setInput('timeframeMinutes',1);

@@ -5,6 +5,31 @@ namespace TradingSystem.UnitTests;
 
 public sealed class ReplayInputTapeTests
 {
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("sensex")]
+    [InlineData("bank-nifty")]
+    public void FastUnchangedCheckCannotHideRevisionsRemovalDuplicatesOrProviderChanges(string market)
+    {
+        var tape = new ReplayInputTape();
+        ReplayInputValue[] inputs = [Value("a", 100), Value("b", 101)];
+        Assert.False(tape.HasSameInputState("Groww", inputs));
+        var frame = tape.Prepare(market, "regular", "spot", "Groww", At, inputs);
+        tape.Apply(frame);
+        Assert.True(tape.HasSameInputState("Groww", [inputs[1], inputs[0]]));
+        Assert.False(tape.HasSameInputState("Upstox", inputs));
+        Assert.False(tape.HasSameInputState("Groww", [inputs[0]]));
+        Assert.False(tape.HasSameInputState("Groww", [inputs[0], inputs[0]]));
+        Assert.False(tape.HasSameInputState("Groww", [inputs[0], Value("b", 102)]));
+        Assert.False(tape.HasSameInputState("Groww", [inputs[0], Value("c", 101)]));
+        Assert.Same(frame, tape.Head);
+        var heartbeat = tape.Prepare(market, "regular", "spot", "Groww", At.AddMinutes(1), inputs);
+        Assert.Empty(heartbeat.Upserts);
+        Assert.Equal(frame.StateHash, heartbeat.StateHash);
+        tape.Apply(heartbeat);
+        Assert.Equal(2, tape.Head!.Sequence);
+    }
+
     private static readonly DateTimeOffset At = new(2026, 12, 3, 4, 38, 0, TimeSpan.Zero);
     private static ReplayInputValue Value(string key, decimal close) => new(key, JsonSerializer.Serialize(new { close }));
     private static ReplayInputFrame Capture(ReplayInputTape tape, int seconds, params ReplayInputValue[] values)

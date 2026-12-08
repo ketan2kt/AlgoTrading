@@ -1,0 +1,116 @@
+using TradingSystem.Application.Strategies;
+using TradingSystem.Domain.Trading;
+
+namespace TradingSystem.Application.Execution;
+
+public enum EntryOpportunityPlaybook { Continuation, Reversal, RangeRejection, RangeEscape }
+public sealed record EntryOpportunity(string Market, string Strategy, Direction Direction,
+    EntryOpportunityPlaybook Playbook, DateTimeOffset PatternAtUtc, DateTimeOffset ExpiresAtUtc,
+    decimal Trigger, decimal MinimumEntry, decimal MaximumEntry, decimal Invalidation,
+    ProfessionalExitPlan Management, bool TargetExtension)
+{
+    public decimal? AcceptanceLevel { get; init; }
+    public CompletedLevelRetest? RetestPattern { get; init; }
+}
+public sealed record EntryOpportunityReadiness(bool Permitted, string Stage, IReadOnlyList<string> Reasons);
+public sealed record EntryOpportunityRoute<T>(T Candidate, Direction Direction, string Strategy,
+    EntryOpportunityPlaybook Playbook, decimal Invalidation, ProfessionalExitPlan Management,
+    bool TargetExtension)
+{
+    public decimal? AcceptanceLevel { get; init; }
+    public decimal? MinimumEntry { get; init; }
+    public decimal? MaximumEntry { get; init; }
+    public CompletedLevelRetest? RetestPattern { get; init; }
+}
+public sealed record EntryOpportunityChoice<T>(T? Candidate, EntryOpportunity? Opportunity,
+    IReadOnlyList<string> Reasons) where T : class;
+
+// Candidate discovery is independent of admission. An unqualified preliminary
+// route must not hide an already completed alternative pattern. Preserve a
+// currently qualified primary; never keep an earlier approval after its inputs
+// have changed, and never backdate qualification from a later finished chart.
+public static class EntryOpportunityPolicy
+{
+    public const string Version = "entry-opportunity-v1-current-pattern-admission";
+
+    public static EntryOpportunityChoice<T> Select<T>(string market, IReadOnlyList<StrategyPriceBar> bars,
+        int intervalSeconds, IEnumerable<EntryOpportunityRoute<T>> routes,
+        Func<T, EntryOpportunityReadiness> readiness) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(bars); ArgumentNullException.ThrowIfNull(routes);
+        ArgumentNullException.ThrowIfNull(readiness);
+        if (market is not ("nifty" or "sensex" or "bank-nifty")) throw new ArgumentOutOfRangeException(nameof(market));
+        if (intervalSeconds is not (60 or 300) || bars.Count < 2 ||
+            bars.Zip(bars.Skip(1)).Any(p => p.First.OpenTimeUtc >= p.Second.OpenTimeUtc) ||
+            bars.Any(b => b.Low <= 0m || b.High < Math.Max(b.Open,b.Close) || b.Low > Math.Min(b.Open,b.Close)))
+            return new(null,null,["No valid completed opportunity inputs."]);
+        var patternAt = bars[^1].OpenTimeUtc.AddSeconds(intervalSeconds);
+        var atr = Atr(bars.TakeLast(15).ToArray());
+        if (atr <= 0m) return new(null,null,["No positive opportunity price budget."]);
+        var reasons = new List<string>();
+        foreach (var route in routes)
+        {
+            var assessment=readiness(route.Candidate);
+            if (!assessment.Permitted)
+            {
+                reasons.Add($"{route.Strategy}: {assessment.Stage}.");
+                reasons.AddRange(assessment.Reasons);
+                continue;
+            }
+            var price=bars[^1].Close;
+            var sign=route.Direction==Direction.Buy?1m:-1m;
+            if(route.Invalidation<=0m || sign*(price-route.Invalidation)<=0m)
+            { reasons.Add($"{route.Strategy}: original pattern boundary is invalid.");continue; }
+            var opportunity=new EntryOpportunity(market,route.Strategy,route.Direction,route.Playbook,
+                patternAt,patternAt.AddSeconds(2*intervalSeconds),price,
+                route.MinimumEntry??(route.Direction==Direction.Buy?route.Invalidation:price-FirstEntryTimingPolicy.MaximumTriggerExtensionAtr*atr),
+                route.MaximumEntry??(route.Direction==Direction.Sell?route.Invalidation:price+FirstEntryTimingPolicy.MaximumTriggerExtensionAtr*atr),
+                route.Invalidation,route.Management,route.TargetExtension) {AcceptanceLevel=route.AcceptanceLevel,RetestPattern=route.RetestPattern};
+            if(!AllowsExecution(opportunity,patternAt,price,bars))
+            { reasons.Add($"{route.Strategy}: price is outside the original accepted entry area.");continue; }
+            return new(route.Candidate,opportunity,[..reasons,
+                $"{Version}: {route.Playbook}; this completed pattern passed current admission at {patternAt:O}."]);
+        }
+        return new(null,null,reasons);
+    }
+
+    // Check the SAME attempt's frozen price area at execution. This does not
+    // widen option stops, admit stale quotes or revive a different pattern.
+    public static bool AllowsExecution(EntryOpportunity opportunity, DateTimeOffset atUtc, decimal underlying,
+        IReadOnlyList<StrategyPriceBar> completedBars) =>
+        atUtc>=opportunity.PatternAtUtc && atUtc<=opportunity.ExpiresAtUtc &&
+        underlying>=opportunity.MinimumEntry && underlying<=opportunity.MaximumEntry &&
+        (opportunity.Direction==Direction.Buy?underlying>opportunity.Invalidation:underlying<opportunity.Invalidation) &&
+        (opportunity.AcceptanceLevel is not {} level ||
+            (opportunity.Direction==Direction.Buy?underlying>level:underlying<level)) &&
+        !completedBars.Where(b=>b.OpenTimeUtc>=opportunity.PatternAtUtc).Any(b=>
+            opportunity.Direction==Direction.Buy?b.Close<=opportunity.Invalidation:b.Close>=opportunity.Invalidation);
+
+    public static bool AllowsReplayExecution(EntryOpportunity? opportunity,HistoricalReplayFrame frame,string index,string? executionSymbol=null)
+    {
+        if(opportunity is null)return true; // Legacy approved modules retain their old contract.
+        var revalidation=frame.ObservedEvaluation?.RevalidationFor(index);
+        if(revalidation?.SourceChanged==true)return false;
+        // Production records an empty refresh when the original candle is
+        // still current. It then uses that attempt's original native close;
+        // an empty refresh is not a missing entry input or a rejected pattern.
+        var bars=revalidation?.Bars is {Count:>0} refreshed?refreshed.ToArray():frame.CompletedBars.Where(b=>b.Symbol==index && b.AvailableAtUtc<=frame.EvaluationAtUtc)
+            .OrderBy(b=>b.OpenTimeUtc).Select(b=>new StrategyPriceBar(b.OpenTimeUtc,b.Open,b.High,b.Low,b.Close)).ToArray();
+        if(bars.Length==0)return false;
+        // Match the production final-candle check. A separately merged quote
+        // feed is not the exact native candle source used by this entry gate.
+        // Broker/quote freshness remains enforced by the existing admission.
+        var at=executionSymbol is null?frame.AvailableAtUtc:
+            frame.ObservedEvaluation?.ExecutionAt(index,executionSymbol,"Entry")??frame.AvailableAtUtc;
+        return AllowsExecution(opportunity,at,bars[^1].Close,bars);
+    }
+
+    public static EntryOpportunityPlaybook Playbook(string strategy) =>
+        strategy.Contains("range-edge",StringComparison.OrdinalIgnoreCase)?EntryOpportunityPlaybook.RangeRejection:
+        strategy.Contains("range",StringComparison.OrdinalIgnoreCase)?EntryOpportunityPlaybook.RangeEscape:
+        strategy.Contains("reversal",StringComparison.OrdinalIgnoreCase)?EntryOpportunityPlaybook.Reversal:
+        EntryOpportunityPlaybook.Continuation;
+
+    private static decimal Atr(StrategyPriceBar[] bars)=>bars.Skip(1).Select((b,i)=>Math.Max(b.High-b.Low,
+        Math.Max(Math.Abs(b.High-bars[i].Close),Math.Abs(b.Low-bars[i].Close)))).DefaultIfEmpty(0m).Average();
+}

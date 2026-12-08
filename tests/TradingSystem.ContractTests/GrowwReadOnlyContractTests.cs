@@ -10,6 +10,24 @@ namespace TradingSystem.ContractTests;
 
 public sealed class GrowwReadOnlyContractTests
 {
+    [Theory]
+    [InlineData("NSE", "NIFTY")]
+    [InlineData("NSE", "BANKNIFTY")]
+    [InlineData("BSE", "SENSEX")]
+    public async Task HistoricalOptionsRetainValidCandlesWhenOptionalClosingPriceIsNull(string exchange, string underlying)
+    {
+        using var gateway = CreateGateway(_ => Json(HttpStatusCode.OK, """
+            {"status":"SUCCESS","payload":{"candles":[["2025-11-27T09:15:00",100,102,99,101,150,2000]],"closing_price":null,"interval_in_minutes":1}}
+            """));
+        var start = new DateTimeOffset(2025, 11, 27, 9, 15, 0, TimeSpan.FromHours(5.5));
+        var history = await gateway.GetHistoricalCandlesAsync(new(exchange, "FNO", underlying + "TESTCE",
+            start, start.AddMinutes(1), "1minute"), CancellationToken.None);
+        Assert.Null(history.ClosingPrice); // Missing metadata is not a manufactured price.
+        var candle = Assert.Single(history.Candles);
+        Assert.Equal(101m, candle.Close);
+        Assert.Equal(1, history.IntervalInMinutes);
+    }
+
     [Fact]
     public async Task SupplementalQuoteIsRateCappedAndNeverChangesTheTradingCacheOrDepthClock()
     {

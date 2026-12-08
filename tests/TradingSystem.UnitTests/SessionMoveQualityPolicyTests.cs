@@ -57,16 +57,29 @@ public sealed class SessionMoveQualityPolicyTests
     {
         var bars = direction == Direction.Buy
             ? Bars([(100m, 101m, 99m, 100m), (129m, 132m, 128m, 131m),
-                (131m, 132m, 131m, 131.5m), (132m, 134m, 132m, 133.8m),
-                (134m, 135m, 133.8m, 134.8m)])
+                (131m, 131.5m, 126m, 127m), (127m, 130.5m, 126.8m, 130m),
+                (130m, 135m, 129.8m, 134.8m)])
             : Bars([(100m, 101m, 99m, 100m), (68m, 72m, 68m, 69m),
-                (69m, 69m, 68m, 68.5m), (68m, 68m, 66m, 66.2m),
-                (66m, 66.2m, 65m, 65.2m)]);
+                (69m, 74m, 68.5m, 73m), (73m, 73.2m, 69.5m, 70m),
+                (70m, 70.2m, 65m, 65.2m)]);
 
         var decision = SessionMoveQualityPolicy.Evaluate(bars, direction, 10m);
 
         Assert.True(decision.Permitted, string.Join(" ", decision.Reasons));
         Assert.Contains(decision.Reasons, reason => reason.Contains("pullback"));
+    }
+
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
+    public void APreImpulseLowDoesNotBecomeAPullbackFromALaterExtreme(Direction direction)
+    {
+        var bars = Bars([(100m, 101m, 99m, 100m), (129m, 132m, 128m, 131m),
+            (131m, 132m, 131m, 131.5m), (132m, 134m, 132m, 133.8m),
+            (134m, 135m, 133.8m, 134.8m)]);
+        if (direction == Direction.Sell) bars = bars.Select(b => b with
+            { Open=200m-b.Open, High=200m-b.Low, Low=200m-b.High, Close=200m-b.Close }).ToArray();
+        Assert.False(SessionMoveQualityPolicy.Evaluate(bars, direction, 10m, requireCausalPullback: true).Permitted);
     }
 
     private static StrategyPriceBar[] Bars((decimal Open, decimal High, decimal Low, decimal Close)[] values)
@@ -75,4 +88,5 @@ public sealed class SessionMoveQualityPolicyTests
         return values.Select((value, index) => new StrategyPriceBar(start.AddMinutes(index),
             value.Open, value.High, value.Low, value.Close)).ToArray();
     }
+
 }

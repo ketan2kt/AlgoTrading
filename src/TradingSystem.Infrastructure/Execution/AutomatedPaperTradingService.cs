@@ -500,20 +500,14 @@ internal sealed partial class AutomatedPaperTradingService(
             MarketStructure = MarketStructureAnalyzer.Analyze(strategyContext.RecentCandles)
         };
         var shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext);
-        var strategyEvaluation = strategy.EvaluateDetailed(strategyContext);
+        var discovered=strategy.EvaluateDetailed(strategyContext);
+        var strategyEvaluation = NiftyEntryOpportunityPolicy.Evaluate(strategyContext,discovered,
+            candles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray(),
+            previousSessionCandles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray(),now,
+            discovered.Signal is {} selected?strategy.ConfirmedAlternatives(strategyContext,selected):[]);
         var signal = strategyEvaluation.Signal;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);
-        var earlyContinuation = EarlyContinuationEntryPolicy.EvaluateNifty(
-            strategyContext.RecentCandles, vwap);
-        if (earlyContinuation.Direction is { } earlyDirection &&
-            (signal is null || signal.Direction == earlyDirection &&
-                !FirstEntryTimingPolicy.Evaluate(strategyContext.RecentCandles,
-                    signal.Direction).Permitted))
-        {
-            signal = EarlyContinuationEntryPolicy.ToSignal(strategyContext, earlyContinuation);
-            shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext);
-        }
         // Observation-only challenger. It records a persistent multi-candle thesis but
         // cannot create or modify a StrategySignal, paper position, risk decision or order.
         await DirectionalThesisShadowAudit.RecordAsync(db, "nifty", instrument.Id,
@@ -621,7 +615,7 @@ internal sealed partial class AutomatedPaperTradingService(
             marketOptions.Value.CandleIntervalSeconds,
             strategyContext.CurrentPrice * strategyContext.AtrPercent / 100m,
             strategyContext.OpeningRangeHigh, strategyContext.OpeningRangeLow, relaxedNiftyEntries: true,
-            applyNiftyMorningQuality: true, strategy: signal.StrategyId);
+            applyNiftyMorningQuality: true, strategy: signal.StrategyId,completedRetest:signal.Opportunity?.RetestPattern);
         if (!preQuoteGate.Permitted)
         {
             await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
@@ -955,12 +949,14 @@ internal sealed partial class AutomatedPaperTradingService(
             checkedAtUtc = finalCheckedAt, latestCompletedAtUtc = finalBars.LastOrDefault()?.OpenTimeUtc,
             source = latestCandle.Source, sourceChanged = finalSourceChanged, decision = finalTiming
         };
-        if (finalSourceChanged || !finalTiming.Permitted)
+        var opportunityHeld=signal.Opportunity is not {} intent || EntryOpportunityPolicy.AllowsExecution(intent,
+            timeProvider.GetUtcNow(),finalBars.LastOrDefault()?.Close??latestCandle.Close,finalBars);
+        if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld)
         {
             if (finalSourceChanged) lastEvaluatedCandleUtc = null;
             var reasons = finalSourceChanged
                 ? new[] { "Paper provider changed before submission; refresh the entry inputs." }
-                : finalTiming.Reasons;
+                : !opportunityHeld?new[] {"The original entry opportunity expired or left its approved price area."}:finalTiming.Reasons;
             await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
                 latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
                 relativeVolume, regime, "EntryRevalidationRejected", reasons,

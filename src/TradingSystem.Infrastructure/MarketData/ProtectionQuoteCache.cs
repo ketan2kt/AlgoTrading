@@ -24,12 +24,21 @@ internal sealed class ProtectionQuoteCache
 
     public bool TryGet(GrowwQuoteRequest request, DateTimeOffset now, out GrowwQuote quote, DateTimeOffset? notBefore = null)
     {
+        var available = TryGetObservation(request, now, out var observation, notBefore);
+        quote = observation?.Quote!;
+        return available;
+    }
+
+    internal bool TryGetObservation(GrowwQuoteRequest request, DateTimeOffset now,
+        out HistoricalQuoteObservation observation, DateTimeOffset? notBefore = null, string? requiredSource = null)
+    {
         var candidate = observations.Where(x => x.Key.Item1 == request).Select(x => x.Value)
-            .Where(x => Valid(x, now) && (notBefore is null || x.ReceivedAtUtc >= notBefore &&
+            .Where(x => (requiredSource is null || x.Quote.Source == requiredSource) &&
+                Valid(x, now) && (notBefore is null || x.ReceivedAtUtc >= notBefore &&
                 GrowwQuoteTimestamp.ToUtc(x.Quote.LastTradeTimeEpochMilliseconds) >= notBefore))
             .OrderByDescending(x => GrowwQuoteTimestamp.ToUtc(x.Quote.LastTradeTimeEpochMilliseconds))
             .ThenByDescending(x => x.ReceivedAtUtc).FirstOrDefault();
-        quote = candidate?.Quote!;
+        observation = candidate!;
         return candidate is not null;
     }
 

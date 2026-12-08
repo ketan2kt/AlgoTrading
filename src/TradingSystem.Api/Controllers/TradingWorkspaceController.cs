@@ -11,11 +11,12 @@ public sealed class TradingWorkspaceController(ITradingWorkspaceReader reader) :
 {
     [HttpGet("{market}/valuation")]
     public async Task<ActionResult<WorkspaceValuationSnapshot>> GetValuation(string market,
-        [FromServices] IWorkspaceValuationReader valuations, CancellationToken token)
+        [FromServices] IWorkspaceValuationSnapshots valuations,
+        [FromServices] IWorkspaceIndexQuoteSink quotes, CancellationToken token)
     {
         if (market is not ("nifty" or "sensex" or "bank-nifty")) return NotFound();
         Response.Headers.CacheControl = "no-store";
-        return Ok(await valuations.GetAsync(market, token));
+        return Ok((await valuations.GetAsync(market, token)) with { IndexQuote = quotes.Read(market) });
     }
     [HttpGet("nifty")]
     public async Task<ActionResult<TradingWorkspaceSnapshot>> GetNifty(

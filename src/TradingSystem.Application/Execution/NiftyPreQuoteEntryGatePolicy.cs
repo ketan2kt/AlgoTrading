@@ -20,7 +20,7 @@ public static class NiftyPreQuoteEntryGatePolicy
         MultiTimeframeDecisionAssessment timeframes,
         int candleIntervalSeconds, decimal atrPoints,
         decimal openingRangeHigh, decimal openingRangeLow, bool relaxedNiftyEntries = false,
-        bool applyNiftyMorningQuality = false, string strategy = "")
+        bool applyNiftyMorningQuality = false, string strategy = "",CompletedLevelRetest? completedRetest=null)
     {
         var opening = MorningOpeningContextPolicy.Evaluate(localTime,
             completedSession, direction, candleIntervalSeconds, strategy);
@@ -46,6 +46,9 @@ public static class NiftyPreQuoteEntryGatePolicy
         var midday = MiddayChopConfirmationPolicy.Evaluate(localTime,
             completedSession, direction, structure, candleIntervalSeconds,
             includeOtherHours: true, relaxedNiftyEntries: relaxedNiftyEntries);
+        if(!midday.Permitted && !midday.ConfirmationInvalidated &&
+            CompletedLevelRetestPolicy.Confirms(completedRetest,completedSession,direction,atrPoints))
+            midday=new(true,true,["The specific completed breakout/retest supplies its own held-level confirmation; location, maturity and risk gates are unchanged."]);
         if (!midday.Permitted)
             return new(false, "ChopConfirmationRejected", midday.Reasons,
                 "", null);

@@ -45,40 +45,14 @@ public sealed class NiftyBreakoutRetestStrategy(PriceActionStrategyOptions optio
 
         // The range is frozen before the impulse. A later entry needs at
         // least two completed pullback bars and a new confirmation bar.
-        for (var back = 3; back <= 6; back++)
+        foreach (var pattern in CompletedLevelRetestPolicy.Find(bars,direction,atr))
         {
-            var impulseIndex = bars.Length - 1 - back;
-            var impulse = bars[impulseIndex];
-            var baseBars = bars.Skip(impulseIndex - 8).Take(8);
-            var level = direction == Direction.Buy ? baseBars.Max(b => b.High) : baseBars.Min(b => b.Low);
-            var breakDistance = sign * (impulse.Close - level);
-            if (breakDistance < .10m * atr || sign * (impulse.Close - impulse.Open) <= 0m ||
-                sign * (last.Close - level) > FirstEntryTimingPolicy.MaximumTriggerExtensionAtr * atr)
-                continue;
-
-            var pullback = bars[(impulseIndex + 1)..^1];
-            if (pullback.Any(b => sign * (b.Close - level) < 0m) ||
-                !pullback.Any(b => sign * (b.Close - b.Open) < 0m &&
-                    sign * (impulse.Close - b.Close) >= .25m * atr))
-                continue;
-            decimal NearEdge(StrategyPriceBar b) => direction == Direction.Buy ? b.Low : b.High;
-            if (pullback.Any(b => sign * (NearEdge(b) - level) < -.25m * atr))
-                continue;
-            var touch = Array.FindIndex(pullback, b => sign * (NearEdge(b) - level) <= .25m * atr);
-            if (touch < 0) continue;
-            var retest = pullback[touch..];
-            var pivot = direction == Direction.Buy ? retest.Max(b => b.High) : retest.Min(b => b.Low);
-            if (sign * (last.Close - pivot) <= 0m) continue;
-            var stop = direction == Direction.Buy
-                ? Math.Min(level, retest.Min(b => b.Low)) - .10m * atr
-                : Math.Max(level, retest.Max(b => b.High)) + .10m * atr;
-            if (stop <= 0m) continue;
-            var result = Signal(context, direction, stop, Score(context, true, true),
+            var result = Signal(context, direction, pattern.Stop, Score(context, true, true),
                 "The original breakout level held through a completed multi-candle pullback.",
                 "A new directional candle cleared the retest pivot without chasing the impulse.");
             if (result.Signal is { } signal)
-                return result with { Signal = signal with { IndexConfirmationLevel = pivot,
-                    RetestChaseBoundary = level + sign * FirstEntryTimingPolicy.MaximumTriggerExtensionAtr * atr } };
+                return result with { Signal = signal with { IndexConfirmationLevel = pattern.Pivot,
+                    RetestChaseBoundary = pattern.ChaseBoundary } };
         }
         return new(null, ["No completed multi-candle retest held the original breakout level."]);
     }

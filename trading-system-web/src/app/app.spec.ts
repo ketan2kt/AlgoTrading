@@ -25,6 +25,7 @@ type DailyNavigation = {
 
 @Component({ selector: 'app-nifty-chart', standalone: true, template: '' })
 class MockNiftyChartComponent {
+  @Input() displayNow=0;
   @Input({ required: true }) snapshot!: TradingWorkspaceSnapshot;
   @Input() timeframeMinutes = 5;
   @Input() terminal = false;
@@ -197,7 +198,7 @@ describe('App', () => {
       useValue: {
         getMarket: () => NEVER,
         updates$: () => NEVER,
-        valuations$:()=>NEVER, getValuation:()=>NEVER,
+        valuations$:()=>NEVER, indexQuotes$:()=>NEVER, getValuation:()=>NEVER,
         connect: () => Promise.resolve(),
         disconnect: () => Promise.resolve(),
       },
@@ -290,7 +291,7 @@ describe('App', () => {
           },
         }); },
         updates$: () => NEVER,
-        valuations$:()=>NEVER, getValuation:()=>NEVER,
+        valuations$:()=>NEVER, indexQuotes$:()=>NEVER, getValuation:()=>NEVER,
         connect: () => Promise.resolve(),
         disconnect: () => Promise.resolve(),
       },
@@ -429,7 +430,7 @@ describe('App', () => {
     });
     TestBed.overrideProvider(GrowwTokenService, { useValue: { getStatus: () => NEVER } });
     TestBed.overrideProvider(TradingWorkspaceService, {
-      useValue: { getMarket: () => NEVER, updates$: () => NEVER, valuations$:()=>NEVER, getValuation:()=>NEVER,
+      useValue: { getMarket: () => NEVER, updates$: () => NEVER, valuations$:()=>NEVER, indexQuotes$:()=>NEVER, getValuation:()=>NEVER,
         connect: () => Promise.resolve(), disconnect: () => Promise.resolve() },
     });
     TestBed.overrideProvider(PaperRiskService, { useValue: {

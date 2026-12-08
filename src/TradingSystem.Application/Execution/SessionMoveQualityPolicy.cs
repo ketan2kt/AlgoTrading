@@ -12,7 +12,7 @@ public sealed record SessionMoveQualityDecision(bool Permitted, decimal PeakMove
 /// </summary>
 public static class SessionMoveQualityPolicy
 {
-    public const string Version = "session-move-causal-nifty-v2";
+    public const string Version = "session-move-causal-all-index-v3";
     public const decimal MatureMoveAtr = 2.5m;
     public const decimal NearExtremeAtr = .35m;
     public const decimal RequiredPullbackAtr = .35m;
@@ -20,7 +20,7 @@ public static class SessionMoveQualityPolicy
     public static SessionMoveQualityDecision Evaluate(
         IReadOnlyList<StrategyPriceBar> fullSession,
         Direction direction,
-        decimal atr, bool relaxedNiftyEntries = false)
+        decimal atr, bool relaxedNiftyEntries = false, bool requireCausalPullback = false)
     {
         ArgumentNullException.ThrowIfNull(fullSession);
         if (fullSession.Count < 4 || atr <= 0m)
@@ -56,6 +56,7 @@ public static class SessionMoveQualityPolicy
         var pullbackObserved = direction == Direction.Buy
             ? pullbackBars.Any(value => value.Low <= sessionExtreme - requiredPullback)
             : pullbackBars.Any(value => value.High >= sessionExtreme + requiredPullback);
+        var specificResumption = false;
         if (relaxedNiftyEntries)
         {
             // A low before a later high is not a pullback from that high. Require
@@ -81,11 +82,40 @@ public static class SessionMoveQualityPolicy
             pullbackObserved = contiguous && (Enumerable.Range(1, 6).Any(FirstReclaim) ||
                 SharedMarketContextPolicy.AcceptedBreak(fullSession, direction));
         }
+        else if (requireCausalPullback)
+        {
+            // A bar's low before a subsequent higher high is not evidence of
+            // a retracement FROM that high. Require a completed actual decline
+            // (inverse for puts), followed by its FIRST pivot reclaim. This is
+            // the same causal ownership already used by Nifty, retaining these
+            // markets' original maturity/pullback thresholds.
+            var sign = direction == Direction.Buy ? 1m : -1m;
+            var tail = fullSession.TakeLast(8).ToArray();
+            var interval = tail.Length >= 2 ? tail[^1].OpenTimeUtc - tail[^2].OpenTimeUtc : TimeSpan.Zero;
+            var contiguous = interval.TotalSeconds is 60 or 300 &&
+                tail.Zip(tail.Skip(1)).All(p => p.Second.OpenTimeUtc - p.First.OpenTimeUtc == interval) &&
+                tail[0].OpenTimeUtc.ToOffset(TimeSpan.FromHours(5.5)).Date ==
+                    tail[^1].OpenTimeUtc.ToOffset(TimeSpan.FromHours(5.5)).Date;
+            bool FirstReclaim(int i)
+            {
+                var pivot = direction == Direction.Buy ? tail[i].High : tail[i].Low;
+                return sign * (tail[i - 1].Close - tail[i].Close) >= requiredPullback &&
+                    sign * (latest.Close - pivot) > 0m &&
+                    tail.Skip(i + 1).SkipLast(1).All(b => sign * (b.Close - pivot) <= 0m);
+            }
+            pullbackObserved = contiguous && Enumerable.Range(1, tail.Length - 2).Any(FirstReclaim);
+            // Reuse the already qualified compact-base/body-reclaim geometry.
+            // Its first reclaim may precede a later close through the old wick;
+            // it supplies causal resumption, not a bypass of the other gates.
+            specificResumption = EarlyContinuationEntryPolicy.EvaluateHeldBaseReclaim(fullSession).Direction == direction ||
+                EarlyContinuationEntryPolicy.EvaluateBodyReclaim(fullSession).Direction == direction;
+            pullbackObserved |= specificResumption;
+        }
         var resumed = direction == Direction.Buy
             ? latest.Close > latest.Open && latest.Close > pullbackBars.Max(value => value.High)
             : latest.Close < latest.Open && latest.Close < pullbackBars.Min(value => value.Low);
 
-        return pullbackObserved && resumed
+        return pullbackObserved && (resumed || specificResumption)
             ? new(true, peakMoveAtr, currentMoveAtr, distanceFromExtremeAtr,
                 [relaxedNiftyEntries
                     ? "A mature session move has a first completed pullback reclaim or two-close breakout acceptance, with direction-aligned resumption."

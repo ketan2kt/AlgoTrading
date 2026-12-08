@@ -10,7 +10,7 @@ using TradingSystem.Application.MarketData;
 namespace TradingSystem.Infrastructure.MarketData;
 
 // Presentation cache only: never writes trading candles, feed readiness, marks or orders.
-internal sealed class WorkspaceChartCache(TimeProvider clock)
+internal sealed class WorkspaceChartCache(TimeProvider clock, WorkspaceIndexQuoteCache? liveQuotes = null)
 {
     private sealed record Quote(decimal Price, DateTimeOffset At);
     private sealed record Bars(DateOnly Date, IReadOnlyList<WorkspaceCandle> Candles);
@@ -24,6 +24,7 @@ internal sealed class WorkspaceChartCache(TimeProvider clock)
         var now = clock.GetUtcNow();
         if (Code(market) is not { } code || price <= 0 || at > now || now - at > TimeSpan.FromSeconds(30)) return;
         quotes.AddOrUpdate(code, new Quote(price, at), (_, old) => at > old.At ? new Quote(price, at) : old);
+        liveQuotes?.Observe(code, price, "Upstox", at, now);
     }
 
     internal void Store(string code, DateOnly date, IReadOnlyList<WorkspaceCandle> candles)

@@ -126,6 +126,36 @@ public sealed class ObservedPaperReplayRegressionTests
         Assert.True(rules.Diverged);
     }
 
+    [Theory]
+    [InlineData("NIFTY")] [InlineData("SENSEX")] [InlineData("BANKNIFTY")]
+    public void OpportunityMetadataCannotUnlockAlternateQuotesForAnIdenticalRequest(string index)
+    {
+        var rules = new HistoricalEntryComparisonPolicy(index,
+            new MetadataPolicy(index, false), new MetadataPolicy(index, true));
+        var frame = new HistoricalReplayPortfolioFrame(new(At, [],
+            new Dictionary<string, HistoricalReplayQuote>()), null, []);
+        Assert.NotNull(Assert.Single(rules.Evaluate(frame)).EntryOpportunity);
+        Assert.False(rules.Diverged);
+        var pending = Assert.Single(rules.Evaluate(frame));
+        Assert.Null(rules.AssessDeferredEntry(frame, pending, new(pending.Symbol, At, 100)));
+        Assert.True(rules.Diverged); // Its actual rejection, not its annotation, changes execution.
+    }
+
+    private sealed class MetadataPolicy(string index, bool annotated) : IHistoricalReplayPortfolioPolicy
+    {
+        public string CodeVersion => "metadata-is-not-entry-divergence";
+        public IReadOnlyList<HistoricalReplayCandidate> Evaluate(HistoricalReplayPortfolioFrame frame) =>
+            [new(index + "100CE", frame.Market.AvailableAtUtc, CodeVersion, 1, 150)
+            {
+                EntryOpportunity = annotated ? new(index == "BANKNIFTY" ? "bank-nifty" : index.ToLowerInvariant(),
+                    CodeVersion, TradingSystem.Domain.Trading.Direction.Buy, EntryOpportunityPlaybook.Continuation,
+                    At, At.AddMinutes(2), 100, 95, 105, 95,
+                    MarketOptionPositionPolicy.ExitPlan("sensex", CodeVersion), false) : null
+            }];
+        public HistoricalReplayCandidate? AssessDeferredEntry(HistoricalReplayPortfolioFrame frame,
+            HistoricalReplayCandidate pending, HistoricalReplayQuote quote) => annotated ? null : pending;
+    }
+
     private sealed class AdmissionPolicy(string symbol, bool partial = false) : IHistoricalReplayPortfolioPolicy
     {
         public string CodeVersion => "observed-paper-regression";

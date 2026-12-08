@@ -26,10 +26,12 @@ internal sealed class ReplayInputTailStore(string directory)
             var tail = new Tail(frame.Market, frame.Engine, new(frame.Series, frame.Epoch, frame.Sequence,
                 frame.Hash, frame.Source, frame.ObservedAtUtc));
             await using (var file = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                4096, FileOptions.WriteThrough))
+                4096, FileOptions.Asynchronous))
             {
                 await JsonSerializer.SerializeAsync(file, tail, cancellationToken: token);
-                await file.FlushAsync(token);
+                // Preserve durable-before-rename ordering with one disk flush,
+                // rather than WriteThrough per chunk plus duplicate flushes.
+                token.ThrowIfCancellationRequested();
                 file.Flush(flushToDisk: true);
             }
             File.Move(pending, path, overwrite: true);

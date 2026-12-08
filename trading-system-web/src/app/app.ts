@@ -12,7 +12,7 @@ import { AdminPanelComponent } from './admin-panel.component';
 import { GrowwTokenService, GrowwTokenStatus } from './groww-token.service';
 import { SystemStatusService } from './system-status.service';
 import { mergeChartEntries, mergeWorkspaceSnapshot, OperationalAutomationReport, TradingWorkspaceSnapshot, WorkspaceTradeOverlay } from './trading-workspace';
-import {applyWorkspaceValuation, quoteFresh, quoteLabel, WorkspaceValuationSnapshot} from './workspace-valuation';
+import {applyWorkspaceValuation, quoteFresh, quoteLabel, valuationPollDue, WorkspaceIndexQuote, WorkspaceValuationSnapshot} from './workspace-valuation';
 import { compactContractName } from './contract-name';
 import { indexChange } from './index-change';
 import { activeTradeCount, CompletedDeskPortfolio } from './desk-portfolio';
@@ -49,6 +49,7 @@ export class App implements OnInit, OnDestroy {
   private readonly valuations=new Map<string,WorkspaceValuationSnapshot>();
   private readonly valuationRequests=new Set<string>();
   private readonly valuationAttempts=new Map<string,number>();
+  private readonly indexQuotes=new Map<string,WorkspaceIndexQuote>();
   protected readonly quoteFresh=quoteFresh;
   protected readonly quoteLabel=quoteLabel;
   protected tradeNet(t:WorkspaceTradeOverlay):number|null {
@@ -62,7 +63,7 @@ export class App implements OnInit, OnDestroy {
     const open=this.openViewNet(view);
     return open==null || !view.completedTradePnl ? null : view.completedTradePnl.netPnl+open;
   }
-  protected readonly indexChange = indexChange;
+  protected readonly indexChange = (view:TradingWorkspaceSnapshot)=>indexChange(view,this.marketClockNow);
   protected readonly deskMarketTabs: {code:TradingMarketCode; label:string}[] = [
     {code:'nifty',label:'Nifty'}, {code:'bank-nifty',label:'Bank Nifty'}, {code:'sensex',label:'Sensex'}
   ];
@@ -71,7 +72,7 @@ export class App implements OnInit, OnDestroy {
   protected marketClosedPnl(market:TradingMarketCode) { return this.completedPortfolio.readMarket(market); }
   protected marketTabQuote(market:TradingMarketCode) {
     const view=this.marketViews.get(market);
-    return view ? indexChange(view) : null;
+    return view ? indexChange(view,this.marketClockNow) : null;
   }
   protected terminalMenuOpen = false;
   protected chartToolsOpen = false;
@@ -87,11 +88,16 @@ export class App implements OnInit, OnDestroy {
   protected marketSnapshotLabel(market:TradingMarketCode):string {
     const view=this.marketViews.get(market);
     if (!view) return 'Loading positions';
+    const pulse=this.valuations.get(market);
+    if(pulse && this.marketClockNow-Date.parse(pulse.observedAtUtc)<4000){
+      return pulse.positions.some(p=>!p.closedAtUtc) ? 'Syncing positions' : 'No open positions';
+    }
     return this.recentView(view) ? 'No open positions' : 'Last snapshot · no open positions';
   }
   protected marketSnapshotStale(market:TradingMarketCode):boolean {
     const view=this.marketViews.get(market);
-    return !view || !this.recentView(view);
+    const pulse=this.valuations.get(market);
+    return !view || (!this.recentView(view) && (!pulse || this.marketClockNow-Date.parse(pulse.observedAtUtc)>=4000));
   }
   protected openTerminalTrade(market:TradingMarketCode, signalId:string):void {
     this.openMarket(market);
@@ -371,7 +377,7 @@ export class App implements OnInit, OnDestroy {
       if (!this.workspace || this.cachedPreview) this.loadWorkspace();
       void this.workspaceService.connect(market).catch(() => {
         if (this.selectedMarket !== market) return;
-        this.workspaceError = 'Live updates unavailable. Refresh to retry.';
+        this.workspaceError = 'Reconnecting live updates automatically; HTTP fallback remains active.';
         this.refreshView();
       });
     }
@@ -849,6 +855,7 @@ export class App implements OnInit, OnDestroy {
 
   private startWorkspace(): void {
     this.subscriptions.add(this.workspaceService.valuations$().subscribe(value=>this.acceptValuation(value)));
+    this.subscriptions.add(this.workspaceService.indexQuotes$().subscribe(value=>this.acceptIndexQuote(value)));
     this.loadValuations();
     this.loadTokenStatus();
     this.loadKillSwitch();
@@ -862,7 +869,7 @@ export class App implements OnInit, OnDestroy {
     );
     void this.workspaceService.connect(this.selectedMarket ?? 'nifty').catch(() => {
       this.workspaceError =
-        'Real-time dashboard connection is unavailable; manual refresh remains available.';
+        'Reconnecting live updates automatically; HTTP fallback remains active.';
       this.refreshView();
     });
   }
@@ -923,7 +930,8 @@ export class App implements OnInit, OnDestroy {
     const prior=this.marketViews.get(market);
     // A slower HTTP response must not roll back a later push (including position status).
     const older=!!prior && Date.parse(snapshot.observedAtUtc)<Date.parse(prior.observedAtUtc);
-    const view=applyWorkspaceValuation(older ? prior : mergeWorkspaceSnapshot(prior??null,snapshot),this.valuations.get(market));
+    const merged=older ? prior : mergeWorkspaceSnapshot(prior??null,snapshot);
+    const view=applyWorkspaceValuation({...merged,indexQuote:this.indexQuotes.get(market)},this.valuations.get(market));
     this.marketViews.set(market,view);
     if (!older) this.completedPortfolio.update(market,snapshot);
     if(notify && !older){this.processMarketNarrator(market,view);this.detectTradeAlerts(market,view);}
@@ -936,6 +944,7 @@ export class App implements OnInit, OnDestroy {
 
   private acceptValuation(value:WorkspaceValuationSnapshot):void {
     if(!this.user || !['nifty','sensex','bank-nifty'].includes(value.market))return;
+    if(value.indexQuote)this.acceptIndexQuote(value.indexQuote);
     const prior=this.valuations.get(value.market);
     if(prior && Date.parse(prior.readAtUtc)>Date.parse(value.readAtUtc))return;
     this.valuations.set(value.market,value);
@@ -944,12 +953,23 @@ export class App implements OnInit, OnDestroy {
       if(this.selectedMarket===market)this.workspace=this.withHistory(next);}
     this.refreshView();
   }
+  private acceptIndexQuote(value:WorkspaceIndexQuote):void {
+    if(!this.user || !['nifty','sensex','bank-nifty'].includes(value.market))return;
+    const source=Date.parse(value.sourceAtUtc),receipt=Date.parse(value.receivedAtUtc),now=Date.now();
+    if(!Number.isFinite(source+receipt+value.price) || value.price<=0 || source>receipt || receipt>now+2000)return;
+    const prior=this.indexQuotes.get(value.market);
+    if(prior && (source<Date.parse(prior.sourceAtUtc) || source===Date.parse(prior.sourceAtUtc) && receipt<=Date.parse(prior.receivedAtUtc)))return;
+    this.indexQuotes.set(value.market,value);
+    const market=value.market as TradingMarketCode, view=this.marketViews.get(market);
+    if(view){const next={...view,indexQuote:value};this.marketViews.set(market,next);
+      if(this.selectedMarket===market)this.workspace=this.workspace ? {...this.workspace,indexQuote:value} : next;}
+    this.refreshView();
+  }
   private loadValuations():void {
     if(!this.user)return;
     for(const market of ['nifty','sensex','bank-nifty']){
       const now=Date.now(), last=this.valuations.get(market);
-      if(this.valuationRequests.has(market) || now-(this.valuationAttempts.get(market)??0)<3000 ||
-        last && now-Date.parse(last.observedAtUtc)<3000)continue;
+      if(!valuationPollDue(this.valuationRequests.has(market),this.valuationAttempts.get(market),last,now))continue;
       this.valuationAttempts.set(market,now);this.valuationRequests.add(market);
       this.subscriptions.add(this.workspaceService.getValuation(market).pipe(finalize(()=>this.valuationRequests.delete(market)))
         .subscribe({next:value=>this.acceptValuation(value),error:()=>{/* Original quote clocks expire on the existing UI timer. */}}));
@@ -974,6 +994,7 @@ export class App implements OnInit, OnDestroy {
             this.user = null;
             this.marketViews.clear();
             this.valuations.clear();
+            this.indexQuotes.clear();
             this.valuationAttempts.clear();
             this.completedPortfolio.clear();
             this.workspace = null;

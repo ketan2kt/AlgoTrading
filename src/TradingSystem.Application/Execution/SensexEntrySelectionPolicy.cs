@@ -12,11 +12,14 @@ public sealed record SensexEntryCandidate(Direction? Direction,
 public sealed record SensexEntrySelection(SensexEntryCandidate Candidate,
     bool Supplemental, bool PersistentDirectional,
     SensexEarlyPullbackDecision? EarlyCandidate,
-    SensexPaperResearchEntryDecision? EarlyAssessment);
+    SensexPaperResearchEntryDecision? EarlyAssessment)
+{
+    public EntryOpportunity? Opportunity { get; init; }
+}
 
 public static class SensexEntrySelectionPolicy
 {
-    public const string Version = "sensex-entry-selection-v6-ready-body-reclaim/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion;
+    public const string Version = "sensex-entry-selection-v7-qualified-routes/" + EntryOpportunityPolicy.Version + "/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion;
     public const decimal MaximumPersistentEntryExtensionAtr = 1.50m;
 
     // The selected route, not the preliminary momentum candidate, owns the
@@ -43,6 +46,45 @@ public static class SensexEntrySelectionPolicy
     }
 
     public static SensexEntrySelection Evaluate(
+        SensexEntryCandidate primary,IReadOnlyList<StrategyPriceBar> bars,SensexSetupLifecycle lifecycle,
+        PersistentDirectionalThesisV1? thesis,MarketStateAssessmentV2 marketState,
+        decimal vwap,decimal fastEma,decimal slowEma,bool hasActivePosition,
+        Func<SensexEntrySelection,EntryOpportunityReadiness>? readiness=null)
+    {
+        var existing=EvaluateExisting(primary,bars,lifecycle,thesis,marketState,vwap,fastEma,slowEma,hasActivePosition);
+        if(hasActivePosition || bars.Count<2)return existing;
+        var candidates=new List<SensexEntrySelection>();
+        if(existing.Candidate.Direction is not null)candidates.Add(existing);
+        // An explicitly spent persistent/participation pattern remains spent;
+        // another route name must not revive its rejected extension on this bar.
+        var terminal=existing.Candidate.Direction is null && (existing.Supplemental || existing.PersistentDirectional ||
+            existing.Candidate.Strategy==DirectionalParticipationPolicy.SensexStrategy);
+        if(!terminal)
+        {
+            var early=SensexEarlyPullbackResearchPolicy.Evaluate(bars);
+            if(early.Direction is null)early=SensexPaperResearchEntryPolicy.DeriveLifecycleCandidate(lifecycle);
+            var assessment=SensexPaperResearchEntryPolicy.Evaluate(early.Direction,early.Confidence,lifecycle,hasActivePosition,thesis);
+            if(assessment.Permitted && early.Direction is {} side && existing.Candidate.Strategy!="Sensex controlled early pullback" &&
+                SensexFailedBreakoutEntryPolicy.LocalRejection(bars,side) is null &&
+                SensexFailedBreakoutEntryPolicy.Rejection(bars,side,marketState) is null)
+                candidates.Add(new(new(side,assessment.EffectiveConfidence,"Sensex controlled early pullback",
+                    [..early.Reasons,..assessment.Reasons]),true,false,early,assessment));
+        }
+        var interval=(int)(bars[^1].OpenTimeUtc-bars[^2].OpenTimeUtc).TotalSeconds;
+        var choice=EntryOpportunityPolicy.Select("sensex",bars,interval,candidates.Select(c=>
+            new EntryOpportunityRoute<SensexEntrySelection>(c,c.Candidate.Direction!.Value,c.Candidate.Strategy,
+                EntryOpportunityPolicy.Playbook(c.Candidate.Strategy),
+                c.Candidate.Direction==Direction.Buy?bars.TakeLast(5).Min(b=>b.Low):bars.TakeLast(5).Max(b=>b.High),
+                MarketOptionPositionPolicy.ExitPlan("sensex",c.Candidate.Strategy),
+                MarketOptionPositionPolicy.AllowsTargetExtension(c.Candidate.Strategy))),
+            readiness??(_=>new(true,"PatternConfirmed",[])));
+        return choice.Candidate is {} accepted?accepted with {Opportunity=choice.Opportunity,
+            Candidate=ReferenceEquals(accepted.Candidate,existing.Candidate)?accepted.Candidate:
+                accepted.Candidate with {Reasons=[..accepted.Candidate.Reasons,..choice.Reasons]}}:
+            existing with {Candidate=existing.Candidate with {Direction=null,Reasons=[..existing.Candidate.Reasons,..choice.Reasons]}};
+    }
+
+    private static SensexEntrySelection EvaluateExisting(
         SensexEntryCandidate primary,
         IReadOnlyList<StrategyPriceBar> bars,
         SensexSetupLifecycle lifecycle,

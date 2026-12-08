@@ -50,12 +50,14 @@ internal static class BankSessionReplayStudy
             var structure=current.Direction is {} side?BankNiftyEntryStructurePolicy.Evaluate(bars,side,atr,60,
                 bars[^1].OpenTimeUtc.AddMinutes(1),entryRoute:current.EntryRoute):null;
             rows.Add(new{at=bars[^1].OpenTimeUtc.AddMinutes(1),fast,slow,atr,current,primary,early,
-                earlyAuctionRejection,context,old,gate,structure});
+                earlyAuctionRejection,context,old,gate,structure,
+                chop=MiddayChopConfirmationPolicy.EvaluateObservedPath(bars,current.Direction??Direction.Buy,60)});
         }
         File.WriteAllText(output,JsonSerializer.Serialize(rows,JsonOptions));
     }
 
-    public static void Run(string directory, string label, string output, string? onlyDate = null, string? windowStart = null, string? windowEnd = null)
+    public static void Run(string directory, string label, string output, string? onlyDate = null, string? windowStart = null, string? windowEnd = null,
+        bool paperQuantityResearch = false)
     {
         var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(Path.Combine(directory,"bank-study-settings.json")))!;
         using var charts = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"chart-inputs.json")));
@@ -89,7 +91,7 @@ internal static class BankSessionReplayStudy
             var policy=new HistoricalMarketOptionPositionPolicy(entry,"bank-nifty","BANKNIFTY",
                 new(new TimeOnly(15,15),true,true,true,.55m,3,true,.80m,30,5,60,true),contracts);
             var parameters=new HistoricalReplayParameters(.10m,.10m,.0005m,.0005m,375,0)
-                {RequireDisplayedFillSize=true,AllowModeledHistoricalCosts=true};
+                {RequireDisplayedFillSize=!paperQuantityResearch,AllowModeledHistoricalCosts=true};
             typeof(HistoricalReplayParameters).GetProperty("AllowObservedBackupBooks",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(parameters,true);
             var evidence=new List<HistoricalReplayEntryEvidence>();
             var began=System.Diagnostics.Stopwatch.StartNew();
@@ -97,7 +99,10 @@ internal static class BankSessionReplayStudy
                 exchangeCode:"NSE",entryEvidence:evidence.Add,stopOnExecutionUncertainty:true);
             var complete = contracts.Length > 0 && result.MissingEntryQuoteCount == 0 &&
                 result.MissingExitQuoteCount == 0 && result.UnsupportedPartialCount == 0;
-            reports.Add(new{date,label,settings,contracts=contracts.Length,quotes=quotes.Length,
+            reports.Add(new{date,label,settings=new {settings.Dates,settings.ContractPrefix,settings.ContractExpiry,
+                    settings.LotSize,settings.Lots,settings.TickSize,settings.StopPercent,
+                    RequireDisplayedFillSize=parameters.RequireDisplayedFillSize,
+                    ResearchProfile=paperQuantityResearch?"RecordedSidesPaperQuantityResearch":"DisplayedSizeResearch"},contracts=contracts.Length,quotes=quotes.Length,
                 windowStart=replayStart,windowEnd=session[^1].AvailableAtUtc,
                 status=contracts.Length==0?"UnsupportedOpeningUniverse":complete?"ModeledWindowCompleted":"IncompleteExecution",
                 comparableModeledNet=complete?(decimal?)result.NetPnl:null,elapsedSeconds=began.Elapsed.TotalSeconds,
@@ -106,7 +111,9 @@ internal static class BankSessionReplayStudy
             Console.WriteLine($"{label} {date}: {result.CompletedPositions.Count} closed, net {result.NetPnl:F2}, missing entry {result.MissingEntryQuoteCount}, exit {result.MissingExitQuoteCount}, {began.Elapsed.TotalSeconds:F1}s");
             File.WriteAllText(output,JsonSerializer.Serialize(new{label,
                 applicationSha256=Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(HistoricalPortfolioReplay).Assembly.Location))),
-                scope="Offline native-chart Bank Nifty chronological policy replay. Opening-observed contract universe with explicitly supplied expiry/lot metadata, no original trade candidates, same modeled costs/slippage and assisted backup books. Missing OI receipts are reported unavailable by the existing policy, not synthesized. Configuration/inputs are not certified to match the original engine; compare arms, not actual ledger parity. Stop on execution uncertainty, not verified full-session P&L.",reports},JsonOptions));
+                scope=paperQuantityResearch
+                    ?"Offline recorded-side paper-quantity RESEARCH ONLY. Prices still require dated available quotes, but displayed size is NOT proof of execution for the configured quantity. Existing modeled slippage/costs and bid/offer conventions apply; this is NOT actual paper-ledger parity, original clock/input fidelity, a live-fill certificate or replacement for the default displayed-size profile. No missing prices or depth quantities are invented."
+                    :"Offline native-chart Bank Nifty chronological policy replay. Opening-observed contract universe with explicitly supplied expiry/lot metadata, no original trade candidates, same modeled costs/slippage and assisted backup books. Missing OI receipts are reported unavailable by the existing policy, not synthesized. Configuration/inputs are not certified to match the original engine; compare arms, not actual ledger parity. Stop on execution uncertainty, not verified full-session P&L.",reports},JsonOptions));
         }
     }
 

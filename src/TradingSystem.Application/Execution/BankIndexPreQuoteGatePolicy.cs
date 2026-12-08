@@ -18,18 +18,22 @@ public static class BankIndexPreQuoteGatePolicy
         IReadOnlyList<StrategyPriceBar> completedSession,
         IReadOnlyList<StrategyPriceBar> previousSession,
         Direction direction, decimal atr,
-        decimal openingRangeHigh, decimal openingRangeLow, int candleIntervalSeconds = 60)
+        decimal openingRangeHigh, decimal openingRangeLow, int candleIntervalSeconds = 60,CompletedLevelRetest? completedRetest=null)
     {
+        var context = SharedMarketContextPolicy.Analyze(completedSession, candleIntervalSeconds);
         var chop = MiddayChopConfirmationPolicy.EvaluateObservedPath(completedSession,
             direction, candleIntervalSeconds);
+        if(!chop.Permitted && !chop.ConfirmationInvalidated &&
+            CompletedLevelRetestPolicy.Confirms(completedRetest,completedSession,direction,atr))
+            chop=new(true,true,["The specific completed breakout/retest supplies its own held-level confirmation; all location, maturity, OI and execution gates remain mandatory."]);
         if (!chop.Permitted && !chop.ConfirmationInvalidated &&
-            SharedMarketContextPolicy.Analyze(completedSession, candleIntervalSeconds).Direction == direction &&
+            context.Direction == direction &&
             EarlyContinuationEntryPolicy.EvaluateHeldBaseReclaim(completedSession).Direction == direction)
             chop = new(true, true,
                 ["The established direction has a completed held-base reclaim inside its pre-trigger budget; the specific one-minute resumption is ready without another five-minute wait."]);
         if (chop.Applies && chop.Permitted && chop.ConfirmationLevel is { } level &&
             chop.ConfirmedAtUtc is { } confirmedAt &&
-            SharedMarketContextPolicy.Analyze(completedSession, candleIntervalSeconds).Direction == direction)
+            context.Direction == direction)
         {
             // Retaining a broader directional thesis does not preserve an entry
             // whose specific confirmation has failed in locally rotating trade.
@@ -57,7 +61,15 @@ public static class BankIndexPreQuoteGatePolicy
             return new(false, "MarketLocationRejected", location.Reasons,
                 location, null, null);
 
-        var move = SessionMoveQualityPolicy.Evaluate(completedSession, direction, atr);
+        // A NEW completed five-minute acceptance owns a new entry pattern.
+        // Do not delay that reversal until a later reclaim, but never reuse an
+        // older bucket merely because its broader directional thesis persists.
+        var newlyConfirmed = chop.Applies && chop.Permitted && !chop.ConfirmationInvalidated &&
+            chop.ConfirmationLevel is { } acceptedLevel && chop.ConfirmedAtUtc == context.AsOf &&
+            completedSession.Count > 0 && (direction == Direction.Buy
+                ? completedSession[^1].Close > acceptedLevel : completedSession[^1].Close < acceptedLevel);
+        var move = SessionMoveQualityPolicy.Evaluate(completedSession, direction, atr,
+            requireCausalPullback: context.Direction != direction && !newlyConfirmed);
         var mature = MatureEdgeEntryPolicy.Evaluate(move,
             MultiTimeframeDecisionPolicy.Analyze(completedSession, direction,
                 openingRangeHigh, openingRangeLow), direction, completedSession, candleIntervalSeconds);

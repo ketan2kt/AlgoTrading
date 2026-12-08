@@ -77,7 +77,22 @@ public sealed record WorkspacePositionValuation(Guid TradeId, DateTimeOffset Pos
     DateTimeOffset? ClosedAtUtc, decimal? Price, WorkspacePnlEstimate? Pnl, WorkspaceQuoteMark Quote,
     int Quantity, decimal EntryPrice);
 public sealed record WorkspaceValuationSnapshot(string Market, DateTimeOffset ReadAtUtc,
-    DateTimeOffset ObservedAtUtc, IReadOnlyList<WorkspacePositionValuation> Positions);
+    DateTimeOffset ObservedAtUtc, IReadOnlyList<WorkspacePositionValuation> Positions)
+{
+    public WorkspaceIndexQuote? IndexQuote { get; init; }
+}
+public sealed record WorkspaceIndexQuote(string Market, decimal Price, string Provider,
+    DateTimeOffset SourceAtUtc, DateTimeOffset ReceivedAtUtc);
+public interface IWorkspaceIndexQuoteSink
+{
+    WorkspaceIndexQuote? Read(string market);
+    void Observe(TradingSystem.Application.Broker.GrowwQuoteRequest request,
+        TradingSystem.Application.Broker.GrowwQuote quote, DateTimeOffset receivedAtUtc);
+}
+public interface IWorkspaceValuationSnapshots
+{
+    Task<WorkspaceValuationSnapshot> GetAsync(string market, CancellationToken token);
+}
 public interface IWorkspaceValuationReader
 {
     Task<WorkspaceValuationSnapshot> GetAsync(string market, CancellationToken token);
@@ -164,6 +179,7 @@ public interface ITradingWorkspaceReader
 public interface ILiveMarketDataPublisher
 {
     Task PublishValuationAsync(WorkspaceValuationSnapshot value, CancellationToken token) => Task.CompletedTask;
+    Task PublishIndexQuoteAsync(WorkspaceIndexQuote value, CancellationToken token) => Task.CompletedTask;
     Task PublishAsync(string market, TradingWorkspaceSnapshot snapshot, CancellationToken cancellationToken);
     Task PublishNiftyAsync(TradingWorkspaceSnapshot snapshot, CancellationToken cancellationToken);
 }

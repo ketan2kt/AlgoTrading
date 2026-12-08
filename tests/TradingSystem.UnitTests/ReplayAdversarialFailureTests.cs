@@ -167,6 +167,44 @@ public sealed class ReplayAdversarialFailureTests
     }
 
     [Theory]
+    [InlineData("NIFTY",false)]
+    [InlineData("SENSEX",false)]
+    [InlineData("BANKNIFTY",false)]
+    [InlineData("NIFTY",true)]
+    [InlineData("SENSEX",true)]
+    [InlineData("BANKNIFTY",true)]
+    public void AfterCommitProtectionQuoteUsesOnlyAnExactlyMatchingCausalReceipt(string index,bool futureQuote)
+    {
+        var symbol=index+"100CE";
+        var acquired=Open.AddMinutes(30);
+        var written=acquired.AddSeconds(2);
+        var available=written.AddSeconds(1);
+        var source=acquired.AddSeconds(futureQuote?1:-1);
+        var engine=index=="NIFTY"?"regular":"positions";
+        var quote=new ReplayInputTape().Prepare(Code(index),engine,"management-option-quote","Groww",written,
+            [new("snapshot",JsonSerializer.Serialize(new {TradingSymbol=symbol,receivedAtUtc=acquired,
+                quote=new TradingSystem.Application.Broker.GrowwQuote(100,source.ToUnixTimeMilliseconds(),99,150,101,150,null,null,null)
+                    {ObservedAtUtc=source}}))]);
+        var clock=new ReplayInputTape().Prepare(Code(index),engine,"execution-clock-Exit","SystemClock",written,
+            [new("snapshot",JsonSerializer.Serialize(new ReplayExecutionClock("Exit",acquired,symbol)))]);
+        var observation=new ReplayDecisionObservation(Guid.NewGuid(),Code(index),engine,"management",acquired,
+            available,acquired,"PositionDecision","Observed","{}",[Ref(quote),Ref(clock)],[]) {PolicyAtUtc=acquired};
+        var phase=new ReplayInputTape().Prepare(Code(index),engine,"decision-events","System",available,
+            [new("observation",JsonSerializer.Serialize(observation))]);
+        if(futureQuote)
+        {
+            Assert.Throws<InvalidDataException>(()=>HistoricalObservedInputTimeline.Build([quote,clock,phase],index,null));
+            return;
+        }
+        var timeline=HistoricalObservedInputTimeline.Build([quote,clock,phase],index,null);
+        var exact=Assert.Single(Assert.Single(timeline.Evaluations).ObservedQuotes);
+        Assert.Equal(acquired,exact.AvailableAtUtc);
+        Assert.Equal(acquired,exact.FreshnessCheckedAtUtc);
+        Assert.True(exact.IsFreshAsOf(available,TimeSpan.FromSeconds(5)));
+        Assert.False(exact.IsFreshAsOf(acquired.AddSeconds(5).AddTicks(1),TimeSpan.FromSeconds(5)));
+    }
+
+    [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
     [InlineData("BANKNIFTY")]
@@ -210,6 +248,24 @@ public sealed class ReplayAdversarialFailureTests
         Assert.False(timeline.Evaluations[0].CompletesAcquisitionCycle);
         Assert.True(timeline.Evaluations[1].EvaluateEntry);
         Assert.True(timeline.Evaluations[1].CompletesAcquisitionCycle);
+    }
+
+    [Fact]
+    public void NiftyQueryCrossingAMinuteUsesOnlyItsExplicitlyQueriedCompletedCandle()
+    {
+        var at=Open.AddMinutes(1);
+        var spot=new ReplayInputTape().Prepare("nifty","regular","spot-session","Groww",at.AddMilliseconds(20),
+            [new("c",JsonSerializer.Serialize(new {Source="Groww",OpenTimeUtc=Open,IntervalSeconds=60,
+                Open=100,High=101,Low=99,Close=100,Volume=10L,IsValid=true}))]);
+        var observation=new ReplayDecisionObservation(Guid.NewGuid(),"nifty","regular","entry",
+            at.AddMilliseconds(-80),at.AddMilliseconds(40),at.AddMilliseconds(40),
+            "EntryDecision","Observed","{}",[Ref(spot)],[]){PolicyAtUtc=at.AddMilliseconds(-80)};
+        var decision=new ReplayInputTape().Prepare("nifty","regular","decision-events","System",observation.ObservedAtUtc,
+            [new("observation",JsonSerializer.Serialize(observation))]);
+        var tick=Assert.Single(HistoricalObservedInputTimeline.Build([spot,decision],"NIFTY",null).Evaluations);
+        Assert.Equal(at,tick.PolicyAtUtc);
+        Assert.Equal(observation.CycleStartedAtUtc,tick.CycleStartedAtUtc);
+        Assert.Empty(tick.ExecutionClocks); // A valid input is not permission to invent a fill.
     }
 
     private sealed class WindowPolicy(string symbol) : IHistoricalReplayPortfolioPolicy

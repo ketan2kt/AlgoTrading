@@ -16,7 +16,7 @@ namespace TradingSystem.Infrastructure.MarketData;
 // Read-only API surface. No order, account, token-renewal or arming operations.
 internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, IConfiguration configuration,
     IServiceScopeFactory scopes, UpstoxPaperQuoteCache quotes, TimeProvider clock,
-    IHistoricalQuoteArchive? archive = null) : IDisposable
+    IHistoricalQuoteArchive? archive = null, IWorkspaceIndexQuoteSink? displayQuotes = null) : IDisposable
 {
     private readonly SemaphoreSlim catalogGate = new(1, 1);
     private readonly SemaphoreSlim quoteGate = new(1, 1);
@@ -77,6 +77,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
             {
                 quotes.Observe(identity, quote, at);
                 if (!identities.TryGetValue(identity, out var mapped)) return;
+                displayQuotes?.Observe(mapped, quote with { Source = "Upstox", ObservedAtUtc = at }, received);
                 var hasPrior = recorded.TryGetValue(identity, out var prior);
                 if (hasPrior && at <= prior.Observed) return;
                 var liquidity = hasPrior && prior.Quote.BidPrice == quote.BidPrice && prior.Quote.OfferPrice == quote.OfferPrice &&
