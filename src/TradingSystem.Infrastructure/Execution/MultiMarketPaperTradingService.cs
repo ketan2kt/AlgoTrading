@@ -639,6 +639,28 @@ internal sealed partial class MultiMarketPaperTradingService(
                 return;
             }
 
+            if (interval == 60 && decision.Strategy == DirectionalParticipationPolicy.SensexStrategy)
+            {
+                // The original decision, not a specific strike or process-local
+                // timer, owns the retry boundary across restarts and feed switches.
+                var saved = await db.MarketStrategyAudits.AsNoTracking()
+                    .Where(a => a.Market == market.Code && a.UnderlyingInstrumentId == underlying.Id &&
+                        a.CandleTimeUtc >= sessionStartUtc && a.CandleTimeUtc <= latest.OpenTimeUtc &&
+                        a.Outcome == SensexContinuationEntryPolicy.Deferred)
+                    .OrderByDescending(a => a.CandleTimeUtc).Select(a => a.ReasonsJson)
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (saved is not null && SensexContinuationEntryPolicy.BlocksRetry(
+                    JsonSerializer.Deserialize<SensexContinuationHold>(saved), decision.Strategy,
+                    decision.Direction.Value, priceBars))
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        SensexContinuationEntryPolicy.Waiting, decision.Confidence,
+                        ["Same-side Sensex continuation is waiting for a reclaim or a reset of the prior move."],
+                        cancellationToken);
+                    return;
+                }
+            }
+
             var lastOppositeExit = await (from priorPosition in db.MarketPaperPositions.AsNoTracking()
                 join executionInstrument in db.Instruments.AsNoTracking()
                     on priorPosition.ExecutionInstrumentId equals executionInstrument.Id
@@ -831,6 +853,16 @@ internal sealed partial class MultiMarketPaperTradingService(
         SensexReasoningSnapshot? reasoning = null;
         if (market == TradingMarketCatalog.Sensex)
         {
+            if (interval == 60 && SensexContinuationEntryPolicy.Assess(decision.Strategy,
+                decision.Direction.Value, priceBars, quote.BidPrice, quote.OfferPrice, stop, quantity) is { } hold)
+            {
+                await evidenceRecorder.RecordReplayEventAsync(market.Code, "regular", "EntryDecision",
+                    SensexContinuationEntryPolicy.Deferred, latest.OpenTimeUtc, hold, cancellationToken);
+                db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id, latest.OpenTimeUtc,
+                    SensexContinuationEntryPolicy.Deferred, decision.Confidence, JsonSerializer.Serialize(hold)));
+                await db.SaveChangesAsync(cancellationToken);
+                return;
+            }
             var recentCutoff = now.AddMinutes(-60);
             var sameSide = await (from p in db.MarketPaperPositions.AsNoTracking()
                 join i in db.Instruments.AsNoTracking() on p.ExecutionInstrumentId equals i.Id

@@ -145,6 +145,18 @@ internal static class NormalSessionReplayStudy
             return candidates;
         }
         public HistoricalReplayCandidate? AssessDeferredEntry(HistoricalReplayPortfolioFrame frame,
-            HistoricalReplayCandidate pending,HistoricalReplayQuote quote) => inner.AssessDeferredEntry(Project(frame,0m),pending,quote);
+            HistoricalReplayCandidate pending,HistoricalReplayQuote quote)
+        {
+            var admitted = inner.AssessDeferredEntry(Project(frame,0m),pending,quote);
+            // Sensex quote admission can arm a cross-strike retry hold. Advance
+            // both independent instances before comparing the next minute.
+            if (inner is HistoricalSensexSignalPolicy)
+            {
+                var other = shadow.AssessDeferredEntry(Project(frame,12345m),pending,quote);
+                if (JsonSerializer.Serialize(admitted) != JsonSerializer.Serialize(other))
+                    throw new InvalidOperationException("Sensex admission consumed unavailable futures OHLC.");
+            }
+            return admitted;
+        }
     }
 }

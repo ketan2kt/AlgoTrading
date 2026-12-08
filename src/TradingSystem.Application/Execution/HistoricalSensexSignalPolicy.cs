@@ -26,12 +26,13 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     private StrategyPriceBar[] cachedThesisBars = [];
     private SensexFutureVolumeBar[] cachedThesisVolumes = [];
     private PersistentDirectionalThesisV1? cachedThesis;
+    private SensexContinuationHold? continuationHold;
     public bool ProductionPolicyParityVerified => settings.IntervalSeconds is 60 or 300;
     public string? ObservedInputClockVersion => HistoricalObservedEvaluation.ClockVersion;
     public string CodeVersion => "sensex-normal-entry-v9-confirmation-ready/" + SensexStalledTrendEntryPolicy.Version +
         "/" + SensexWeakRetryEntryPolicy.Version + "/" + SensexMaturePullbackConfirmationPolicy.Version +
         "/" + OptionRiskBudgetPolicy.Version + "/" + SensexEntrySelectionPolicy.Version +
-        "/" + MorningOpeningContextPolicy.Version;
+        "/" + MorningOpeningContextPolicy.Version + "/" + SensexContinuationEntryPolicy.Version;
     public string ConfigurationManifest => JsonSerializer.Serialize(new
     {
         underlyingInstrumentId, tradingDate, futuresSymbol, settings, priorSessionThesis,
@@ -88,6 +89,9 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
             lifecycle, thesis, state, confirmation.Vwap, fast, slow, frame.OpenPositions.Count > 0,
             s=>SensexEntryOpportunityReadiness.Assess(s,bars,previous,lifecycle,confirmation.Vwap,settings.IntervalSeconds,now));
         if (selection.Candidate.Direction is not { } direction) return new([], "NoSignal");
+        if (settings.IntervalSeconds == 60 && SensexContinuationEntryPolicy.BlocksRetry(
+            continuationHold, selection.Candidate.Strategy, direction, bars))
+            return new([], SensexContinuationEntryPolicy.Waiting);
         if (!selection.Supplemental && (lifecycle.Direction != direction ||
             !SensexSetupLifecyclePolicy.AllowsChampionEntry(lifecycle))) return new([], "SetupLifecycle");
         var atr = Atr(session.TakeLast(15).ToArray());
@@ -183,7 +187,22 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
             contract.TickSize, contract.LotSize, context));
         var sizing = OptionRiskBudgetPolicy.Size(admission.Entry, admission.Stop,
             contract.LotSize, pending.Quantity / contract.LotSize, "BSE");
-        return !admission.Permitted || sizing.Quantity == 0 ? null : pending with
+        if (!admission.Permitted || sizing.Quantity == 0) return null;
+        if (settings.IntervalSeconds == 60 && pending.Strategy == DirectionalParticipationPolicy.SensexStrategy &&
+            pending.UnderlyingDirection is { } side)
+        {
+            var decisionAt = pending.StrategyDecisionAtUtc ?? pending.DecidedAtUtc;
+            var bars = frame.Market.CompletedBars.Where(b => b.Symbol == "SENSEX" && b.IntervalSeconds == 60 &&
+                    b.AvailableAtUtc <= decisionAt && b.AvailableAtUtc > decisionAt.AddMinutes(-31))
+                .OrderBy(b => b.OpenTimeUtc).Select(ToBar).ToArray();
+            if (SensexContinuationEntryPolicy.Assess(pending.Strategy, side, bars,
+                quote.BidPrice, quote.OfferPrice, admission.Stop, sizing.Quantity) is { } hold)
+            {
+                continuationHold = hold;
+                return null;
+            }
+        }
+        return pending with
         {
             Quantity = sizing.Quantity,
             DecidedAtUtc = optionQuote.AvailableAtUtc, PlannedStopPrice = admission.Stop,
