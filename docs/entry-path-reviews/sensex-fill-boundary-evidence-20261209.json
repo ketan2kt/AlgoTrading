@@ -1,0 +1,33 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-09T12:17:41Z",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicallyRemoved": 0,
+  "historicallyRetained": 7,
+  "market": "sensex",
+  "from": "2026-12-09",
+  "to": "2026-12-09",
+  "historicalRegularEntries": 7,
+  "sessions": [
+    {
+      "Date": "2026-12-09",
+      "RegularEntries": 7
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 4,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex controlled early pullback",
+      "count": 3,
+      "removed": false
+    }
+  ],
+  "evidence": "Closed regular positions in the saved 9 December actual-ledger diagnostics. No strategy is removed. Only a failed, confirmed early-pullback breakout can be rejected at fill; the 13:26 call is one such individual rejection.",
+  "limitation": "Retained paths are not retained individual trades. On the identical recorded quotes, modeled net improved from -16462.17 to -4382.40 including two replacements. The original replay did not reproduce two actual winners. Across 19 comparable historical windows all 52 modeled winners remained unchanged."
+}

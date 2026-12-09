@@ -1,0 +1,36 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-09T12:17:41Z",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicallyRemoved": 0,
+  "historicallyRetained": 4,
+  "market": "nifty",
+  "from": "2026-12-07",
+  "to": "2026-12-09",
+  "historicalRegularEntries": 4,
+  "sessions": [
+    {
+      "Date": "2026-12-07",
+      "RegularEntries": 4
+    },
+    {
+      "Date": "2026-12-08",
+      "RegularEntries": 0
+    },
+    {
+      "Date": "2026-12-09",
+      "RegularEntries": 0
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 4,
+      "removed": false
+    }
+  ],
+  "evidence": "December 7–8: audited production diagnostics in nifty-recovery-progress-20261208.json. Reconciled December 7 against the saved daily ledger and December 9 against the sealed session's actual regular ledger (zero Nifty fills).",
+  "limitation": "Path counts describe whole strategies, not hypothetical timely fills. Historical broker receipt times cannot be moved back; no additional Nifty trade or P&L is assumed."
+}
