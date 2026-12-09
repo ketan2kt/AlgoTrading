@@ -194,10 +194,38 @@ internal static class ObservedSessionReplayStudy
             {
                 if (!policies.ContainsKey(symbol)) continue;
                 var allowed = manifest.Instruments.Where(x => x.Market == symbol).Select(x => x.TradingSymbol).ToHashSet(StringComparer.Ordinal);
+                if (symbol == "SENSEX") allowed.Add(symbol);
                 Console.WriteLine($"{label} {symbol}: loading recorded replacement-contract quotes.");
                 var recordedQuotes = BankSessionReplayStudy.ReadQuotes(counterfactualQuoteDirectory,
                     manifest.Date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), symbol, symbol, allowed);
-                quotePaths.Add(recordedQuotes);
+                if (symbol == "SENSEX")
+                {
+                    // Old sessions lack the new fill-time spot receipt. Join
+                    // independently captured index ticks to every eligible
+                    // execution clock, not just positions in the final ledger.
+                    var ticks = recordedQuotes.Where(q => q.Symbol == symbol && q.SourceAtUtc.HasValue)
+                        .OrderBy(q => q.AvailableAtUtc).ToArray();
+                    var times = ticks.Select(q => q.AvailableAtUtc).ToArray();
+                    SensexFillSpotSample AsOf(DateTimeOffset at)
+                    {
+                        var i = Array.BinarySearch(times, at);
+                        i = i < 0 ? ~i - 1 : i;
+                        while (i+1 < ticks.Length && times[i+1] <= at) i++;
+                        HistoricalReplayQuote? best = null;
+                        for (; i >= 0 && times[i] >= at.AddSeconds(-5); i--)
+                        {
+                            var q = ticks[i];
+                            if (q.SourceAtUtc <= q.AvailableAtUtc && q.SourceAtUtc >= at.AddSeconds(-5) &&
+                                (best is null || q.SourceAtUtc > best.SourceAtUtc)) best = q;
+                        }
+                        return new(best);
+                    }
+                    observed = observed.Select(o => o.Market != symbol || o.ExecutionClocks.Count == 0 ? o :
+                        o with {ExecutionClocks = o.ExecutionClocks.Select(c => c.Kind == "Entry" && c.SensexSpot is null
+                            ? c with {SensexSpot = AsOf(c.AtUtc)} : c).ToArray()}).ToArray();
+                    quotePaths.Add(recordedQuotes.Where(q => q.Symbol != symbol).ToArray());
+                }
+                else quotePaths.Add(recordedQuotes);
                 counterfactualQuoteReceipts.Add(new { symbol, receipt = ReplayStudyQuoteCache.LastReceipt });
                 Console.WriteLine($"{label} {symbol}: {recordedQuotes.Length} recorded quotes; cache {ReplayStudyQuoteCache.LastReceipt?.Hit}; read {ReplayStudyQuoteCache.LastReceipt?.ReadSeconds:F2}s.");
             }

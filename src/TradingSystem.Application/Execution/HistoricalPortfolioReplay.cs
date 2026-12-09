@@ -585,6 +585,21 @@ public static class HistoricalPortfolioReplay
         {
             if (observedPaperExecution) at = ExecutionAt(entry.Symbol, "Entry", at, quote);
             if (!CanFill(quote, entry.Quantity, buy: true)) return;
+            if (entry.SensexResumptionBreak is { } breakout)
+            {
+                var sampled = observedContext?.Clocks.Where(c => c.Market == "SENSEX")
+                    .SelectMany(c => c.ExecutionClocks).LastOrDefault(c =>
+                        c.Kind == "Entry" && c.Symbol == entry.Symbol && c.AtUtc == at)?.SensexSpot;
+                // Preserve an explicitly absent production observation. For legacy
+                // and modeled sessions use only an actual as-of cash-index tick.
+                var spot = sampled is not null ? sampled.Quote : latest.GetValueOrDefault("SENSEX");
+                if (breakout.Lost(spot, at))
+                {
+                    pendingEntries.Remove(entry.Symbol);
+                    RecordEntry(entry, at, "Entry rejected", "ResumptionBreakLostBeforeEntry");
+                    return;
+                }
+            }
             var price = BuyReferencePrice(quote) * (1m + parameters.EntrySlippagePercent);
             var deadline = entry.PlannedExitAtUtc ?? entry.DecidedAtUtc.AddMinutes(parameters.MaximumHoldMinutes);
             if (entry.PlannedStopPrice is { } stop && (stop <= 0m || stop >= price) ||

@@ -888,6 +888,9 @@ internal sealed partial class MultiMarketPaperTradingService(
                 ["The same entry attempt expired or lost its approved price area."],cancellationToken);
             return;
         }
+        var breakout = market == TradingMarketCatalog.Sensex
+            ? SensexBreakoutAtFill.Freeze(recordedStrategy, decision.Direction.Value, priceBars, interval) : null;
+        var spotSample = breakout is not null ? new SensexFillSpotSample(protectionQuotes?.SensexSpot) : null;
         var filledAt = timeProvider.GetUtcNow();
         if(entryOpportunity is {} opportunityExpiry && filledAt>opportunityExpiry.ExpiresAtUtc)
         {
@@ -895,7 +898,13 @@ internal sealed partial class MultiMarketPaperTradingService(
                 ["The entry deadline passed during input persistence."],cancellationToken);
             return;
         }
-        await evidenceRecorder.RecordCurrentReplayExecutionClockAsync("Entry", filledAt, cancellationToken);
+        await evidenceRecorder.RecordCurrentReplayExecutionClockAsync("Entry", filledAt, cancellationToken, spotSample);
+        if (breakout?.Lost(spotSample?.Quote, filledAt) == true)
+        {
+            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "ResumptionBreakLostBeforeEntry",
+                decision.Confidence, [$"Fresh Sensex spot {spotSample!.Quote!.LastPrice} lost the breakout level {breakout.Level} and signal candle boundary {breakout.CandleBoundary} before entry."], cancellationToken);
+            return;
+        }
         if (filledAt - quoteReceivedAt > TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds))
         {
             lastEvaluated.TryRemove(market.Code,out _);

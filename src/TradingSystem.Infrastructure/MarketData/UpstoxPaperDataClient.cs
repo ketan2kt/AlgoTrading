@@ -116,7 +116,10 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         {
             if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
             var cacheKey = key + ":" + day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            if (!histories.TryGetValue(cacheKey, out var saved) || day == Today && clock.GetUtcNow() - saved.At >= TimeSpan.FromSeconds(15))
+            if (!histories.TryGetValue(cacheKey, out var saved) || day == Today &&
+                (clock.GetUtcNow() - saved.At >= TimeSpan.FromSeconds(15) ||
+                 request.Exchange == "NSE" && PaperMarketDataGateway.Market(request.GrowwSymbol) == "NIFTY" &&
+                 saved.At < NiftyClosedMinuteRefresh.CloseAt(request.EndUtc)))
             {
                 var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 var path = day == Today ? $"intraday/{Uri.EscapeDataString(key)}/minutes/1" :

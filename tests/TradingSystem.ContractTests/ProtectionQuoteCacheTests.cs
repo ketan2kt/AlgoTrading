@@ -5,6 +5,29 @@ namespace TradingSystem.ContractTests;
 
 public sealed class ProtectionQuoteCacheTests
 {
+    [Fact]
+    public void BackupEnvelopeIsNotAnExecutableGrowwBookAndCashUsesTheBrokerClock()
+    {
+        var at = new DateTimeOffset(2026,12,9,7,56,39,TimeSpan.Zero);
+        var cache = new ProtectionQuoteCache();
+        var cash = new GrowwQuoteRequest("BSE", "CASH", "SENSEX");
+        var spot = new GrowwQuote(84450.69m, null, null, null, null, null, null, null, null);
+        void Index(decimal price, DateTimeOffset source, DateTimeOffset received) =>
+            cache.Observe(new(Guid.NewGuid(), received, cash, spot with { LastPrice = price })
+                { Source = HistoricalQuoteObservation.UpstoxSnapshot, BrokerObservedAtUtc = source });
+        Index(84450.69m, at.AddMilliseconds(-100), at);
+        Index(84470, at.AddSeconds(-1), at.AddMilliseconds(1));
+        Index(84480, at.AddSeconds(2), at);
+        Assert.Equal(84450.69m, cache.SensexSpot!.LastPrice);
+        Assert.Equal(at.AddMilliseconds(-100), cache.SensexSpot.SourceAtUtc);
+        Assert.False(cache.TryGet(cash, at, out _)); // never convert index LTP into executable depth
+        var option = new GrowwQuoteRequest("NSE", "FNO", "NIFTY26DEC25900PE");
+        cache.Observe(new(Guid.NewGuid(), at, option, new(178m, at.ToUnixTimeMilliseconds(),
+            177.95m, 650, 178m, 650, 1200, 3000, null)) {Source = HistoricalQuoteObservation.UpstoxSnapshot});
+        Assert.False(cache.TryGetObservation(option, at, out _, requiredSource: "Groww"));
+        Assert.True(cache.TryGetObservation(option, at, out var book, requiredSource: "Upstox"));
+        Assert.Equal("Upstox", book.Quote.Source);
+    }
     [Theory]
     [InlineData("NSE", "NIFTY26DEC26000CE")]
     [InlineData("NSE", "BANKNIFTY26DEC63200CE")]

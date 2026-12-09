@@ -20,8 +20,8 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
     ILogger<GrowwNiftyFuturesMarketDataService> logger) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
-    private DateOnly? bootstrappedSession;
-    private DateTimeOffset? lastFuturesHistoryRefreshUtc;
+    private readonly Dictionary<string, DateOnly> bootstrapped = new(StringComparer.Ordinal);
+    private readonly NiftyClosedMinuteRefresh refresh = new();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -73,27 +73,35 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
         var sessionStart = new DateTimeOffset(sessionStartIndia,
             IndiaTimeZone.GetUtcOffset(sessionStartIndia)).ToUniversalTime();
         var historyRefreshed = false;
-        if (now > sessionStart &&
-            (lastFuturesHistoryRefreshUtc is null ||
-             now - lastFuturesHistoryRefreshUtc >= TimeSpan.FromSeconds(30)))
+        var provider = PaperDataSource.Of(gateway);
+        var close = NiftyClosedMinuteRefresh.CloseAt(now);
+        if (close > sessionStart && refresh.Begin(now, provider))
         {
             var importer = scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>();
-            var futureHistory = await gateway.GetHistoricalCandlesAsync(new("NSE", "FNO",
+            var bootstrap = bootstrapped.GetValueOrDefault(provider) != session;
+            var needSpot = bootstrap || provider == "Upstox";
+            // Independent gateway reads; a single DbContext still imports sequentially.
+            var futureTask = gateway.GetHistoricalCandlesAsync(new("NSE", "FNO",
                 future.GrowwSymbol, sessionStart, now, "1minute"), cancellationToken);
+            var spotTask = needSpot ? gateway.GetHistoricalCandlesAsync(new("NSE", "CASH",
+                index.GrowwSymbol, bootstrap ? sessionStart.AddDays(-7) : sessionStart, now, "1minute"),
+                cancellationToken) : null;
+            if (spotTask is not null) await Task.WhenAll(futureTask, spotTask);
+            var futureHistory = await futureTask;
             await importer.ImportAsync(future, futureHistory, now, cancellationToken);
-            lastFuturesHistoryRefreshUtc = now;
             historyRefreshed = true;
-
-            if (bootstrappedSession != session || PaperDataSource.Of(gateway) == "Upstox")
+            var expectedOpen = TimeZoneInfo.ConvertTime(close.AddMinutes(-1), IndiaTimeZone)
+                .ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+            var current = futureHistory.Source == provider && futureHistory.Candles.Any(x => x.SourceTimestamp == expectedOpen);
+            if (spotTask is not null)
             {
-                var startIndia = indiaNow.Date.AddDays(-7).AddHours(9).AddMinutes(15);
-                var start = new DateTimeOffset(startIndia,
-                    IndiaTimeZone.GetUtcOffset(startIndia)).ToUniversalTime();
-                var indexHistory = await gateway.GetHistoricalCandlesAsync(new("NSE", "CASH",
-                    index.GrowwSymbol, start, now, "1minute"), cancellationToken);
+                var indexHistory = await spotTask;
                 await importer.ImportAsync(index, indexHistory, now, cancellationToken);
-                bootstrappedSession = session;
+                if (bootstrap && indexHistory.Source == provider && indexHistory.Candles.Count > 0)
+                    bootstrapped[provider] = session;
+                current &= indexHistory.Source == provider && indexHistory.Candles.Any(x => x.SourceTimestamp == expectedOpen);
             }
+            if (current && PaperDataSource.Of(gateway) == provider) refresh.Confirm();
         }
 
         var quote = await gateway.GetQuoteAsync(new("NSE", "FNO", future.TradingSymbol),

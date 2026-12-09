@@ -78,7 +78,13 @@ public sealed record HistoricalObservedEvaluationContext(IReadOnlyList<Historica
 }
 
 // Raw clock sampled before execution; no accepted quantity, price or outcome.
-public sealed record ReplayExecutionClock(string Kind, DateTimeOffset AtUtc, string? Symbol = null);
+public sealed record ReplayExecutionClock(string Kind, DateTimeOffset AtUtc, string? Symbol = null)
+{
+    // Null on old journals; a present sample with no quote means none was observed.
+    public SensexFillSpotSample? SensexSpot { get; init; }
+}
+
+public sealed record SensexFillSpotSample(HistoricalReplayQuote? Quote);
 
 public sealed record ReplayEntryRevalidation(DateTimeOffset AtUtc, int IntervalSeconds,
     IReadOnlyList<TradingSystem.Application.Strategies.StrategyPriceBar> Bars, bool SourceChanged);

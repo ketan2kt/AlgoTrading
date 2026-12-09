@@ -150,10 +150,25 @@ public sealed class ObservedPaperReplayRegressionTests
                 EntryOpportunity = annotated ? new(index == "BANKNIFTY" ? "bank-nifty" : index.ToLowerInvariant(),
                     CodeVersion, TradingSystem.Domain.Trading.Direction.Buy, EntryOpportunityPlaybook.Continuation,
                     At, At.AddMinutes(2), 100, 95, 105, 95,
-                    MarketOptionPositionPolicy.ExitPlan("sensex", CodeVersion), false) : null
+                    MarketOptionPositionPolicy.ExitPlan("sensex", CodeVersion), false) : null,
+                SensexResumptionBreak = annotated && index == "SENSEX" ? new(
+                    TradingSystem.Domain.Trading.Direction.Buy, 100, 95, At) : null
             }];
         public HistoricalReplayCandidate? AssessDeferredEntry(HistoricalReplayPortfolioFrame frame,
-            HistoricalReplayCandidate pending, HistoricalReplayQuote quote) => annotated ? null : pending;
+            HistoricalReplayCandidate pending, HistoricalReplayQuote quote) =>
+                pending.EntryOpportunity is not null || pending.SensexResumptionBreak is not null ? null : pending;
+    }
+
+    [Fact]
+    public void SameArchivedAndRevisedAdmissionConstraintsDoNotUnlockReplacementTrades()
+    {
+        var rules = new HistoricalEntryComparisonPolicy("SENSEX",
+            new MetadataPolicy("SENSEX", true), new MetadataPolicy("SENSEX", true));
+        var frame = new HistoricalReplayPortfolioFrame(new(At, [],
+            new Dictionary<string, HistoricalReplayQuote>()), null, []);
+        var pending = Assert.Single(rules.Evaluate(frame));
+        Assert.Null(rules.AssessDeferredEntry(frame, pending, new(pending.Symbol, At, 100)));
+        Assert.False(rules.Diverged);
     }
 
     private sealed class AdmissionPolicy(string symbol, bool partial = false) : IHistoricalReplayPortfolioPolicy

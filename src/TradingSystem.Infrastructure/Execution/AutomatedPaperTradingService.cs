@@ -169,7 +169,6 @@ internal sealed partial class AutomatedPaperTradingService(
 
         var sessionStart = ToUtc(indiaNow.Date, new TimeOnly(9, 15));
         var sessionEnd = ToUtc(indiaNow.Date, new TimeOnly(15, 30));
-        var sessionSignals = await LoadSessionSignalsAsync(db, instrument.Id, sessionStart, sessionEnd, cancellationToken);
         // Recovery must include unresolved positions opened on an earlier session. Limiting this
         // query to today would orphan any explicitly approved carry-forward paper position.
         var recoveryStart = sessionStart.AddDays(-options.Value.PositionRecoveryLookbackDays);
@@ -331,23 +330,6 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
-        var candles = await db.Candles.AsNoTracking().Where(value =>
-                value.InstrumentId == instrument.Id && value.Source == DataSource &&
-                value.IntervalSeconds == marketOptions.Value.CandleIntervalSeconds &&
-                value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd)
-            .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
-        cycleInputs["spotCandleCount"] = candles.Count;
-        await evidenceRecorder.RecordReplayCandlesAsync("nifty", "regular", "spot-session",
-            candles, cancellationToken);
-        cycleInputs["minimumSpotCandles"] = options.Value.MinimumSignalCandles;
-        if (candles.Count < options.Value.MinimumSignalCandles)
-        {
-            state.Record("WarmingUp", false,
-                $"Waiting for minimum pattern data: {candles.Count}/{options.Value.MinimumSignalCandles} completed candles.",
-                tradeState.TradesToday, tradeState.RealisedPnl);
-            return;
-        }
-
         var sessionDate = DateOnly.FromDateTime(indiaNow.Date);
         cyclePhase = "FuturesConfirmation";
         var confirmationFuture = await db.Instruments.AsNoTracking().Where(value =>
@@ -365,11 +347,28 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         cycleInputs["futureSymbol"] = confirmationFuture.TradingSymbol;
         cycleInputs["futureInstrumentId"] = confirmationFuture.Id;
-        var confirmationCandles = await db.Candles.AsNoTracking().Where(value =>
-                value.InstrumentId == confirmationFuture.Id && value.Source == DataSource &&
+        // One DB snapshot and the same provider as the accepted spot observation.
+        // A future imported while the spot query was in flight must not be paired
+        // with an older spot snapshot (or a different provider after failover).
+        var source = latest!.Source;
+        var rows = await db.Candles.AsNoTracking().Where(value =>
+                (value.InstrumentId == instrument.Id || value.InstrumentId == confirmationFuture.Id) &&
+                value.Source == source &&
                 value.IntervalSeconds == marketOptions.Value.CandleIntervalSeconds &&
                 value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd)
             .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
+        var candles = rows.Where(c => c.InstrumentId == instrument.Id).ToList();
+        var confirmationCandles = rows.Where(c => c.InstrumentId == confirmationFuture.Id).ToList();
+        cycleInputs["spotCandleCount"] = candles.Count;
+        await evidenceRecorder.RecordReplayCandlesAsync("nifty", "regular", "spot-session", candles, cancellationToken);
+        cycleInputs["minimumSpotCandles"] = options.Value.MinimumSignalCandles;
+        if (candles.Count < options.Value.MinimumSignalCandles)
+        {
+            state.Record("WarmingUp", false,
+                $"Waiting for minimum pattern data: {candles.Count}/{options.Value.MinimumSignalCandles} completed candles.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return;
+        }
         cycleInputs["futureCandleCount"] = confirmationCandles.Count;
         await evidenceRecorder.RecordReplayCandlesAsync("nifty", "regular", "future-confirmation",
             confirmationCandles, cancellationToken);
@@ -392,7 +391,7 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
         var candleDecisionTime = latestCandle.OpenTimeUtc.AddSeconds(latestCandle.IntervalSeconds);
-        if (sessionSignals.Any(value => value.MarketDataTimestampUtc == candleDecisionTime))
+        if (recoverySignals.Any(value => value.MarketDataTimestampUtc == candleDecisionTime))
         {
             state.Record("Scanning", true,
                 "This completed candle already has a durable signal decision; duplicate evaluation was suppressed.",
@@ -402,7 +401,7 @@ internal sealed partial class AutomatedPaperTradingService(
 
         cyclePhase = "PreviousSessionAndAlignedFeatures";
         var previousCandidates = await db.Candles.AsNoTracking().Where(value =>
-                value.InstrumentId == instrument.Id && value.Source == DataSource &&
+                value.InstrumentId == instrument.Id && value.Source == source &&
                 value.IntervalSeconds == marketOptions.Value.CandleIntervalSeconds &&
                 value.OpenTimeUtc < sessionStart)
             .OrderByDescending(value => value.OpenTimeUtc).Take(2500)
@@ -629,6 +628,17 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        if (signal.Opportunity is { } originalIntent && timeProvider.GetUtcNow() > originalIntent.ExpiresAtUtc)
+        {
+            const string reason = "Signal deadline passed before option-interest and quote acquisition.";
+            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                relativeVolume, regime, "EntryDeadlineExpired", [reason], signal, null, null,
+                cancellationToken, shadowStructure);
+            state.Record("EntryDeadlineExpired", false, reason, tradeState.TradesToday, tradeState.RealisedPnl,
+                signalId: signal.SignalId, direction: signal.Direction.ToString());
+            return;
+        }
         var underlyingRiskDistance = Math.Abs(signal.ProposedEntry - signal.ProposedStopLoss);
         if (underlyingRiskDistance <= 0m)
             underlyingRiskDistance = strategyContext.CurrentPrice * strategyContext.AtrPercent / 100m;
@@ -792,11 +802,29 @@ internal sealed partial class AutomatedPaperTradingService(
         }
 
         var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
-        var quote = await growwGateway.GetQuoteAsync(new GrowwQuoteRequest(
-            "NSE", "FNO", selectedOption.TradingSymbol), cancellationToken);
+        EntryQuoteAcquisition.Receipt receipt;
+        var quoteAgeLimit = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
+        try
+        {
+            receipt = await EntryQuoteAcquisition.ReadAsync(growwGateway.GetQuoteAsync, protectionQuotes,
+                new("NSE", "FNO", selectedOption.TradingSymbol), timeProvider, quoteAgeLimit,
+                signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc, cancellationToken, latestCandle.Source);
+        }
+        catch (TimeoutException)
+        {
+            const string reason = "No current option quote within the entry deadline and freshness budget.";
+            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr, relativeVolume,
+                regime, "EntryQuoteTimeout", [reason], signal, selectedOption, null, cancellationToken, shadowStructure);
+            state.Record("EntryQuoteTimeout", false, reason, tradeState.TradesToday, tradeState.RealisedPnl,
+                signalId: signal.SignalId, optionSymbol: selectedOption.TradingSymbol);
+            return;
+        }
+        var quote = receipt.Quote;
         await evidenceRecorder.RecordReplaySnapshotAsync("nifty", "regular", "entry-option-quote", quote.Source,
-            new { selectedOption.TradingSymbol, selectedOption.InstrumentId, quote, receivedAtUtc = timeProvider.GetUtcNow() }, cancellationToken);
-        if (DataSource != latestCandle.Source)
+            new { selectedOption.TradingSymbol, selectedOption.InstrumentId, quote, receivedAtUtc = receipt.ReceivedAtUtc,
+                receipt.CacheHit }, cancellationToken);
+        if (DataSource != latestCandle.Source || quote.Source != latestCandle.Source)
         {
             lastEvaluatedCandleUtc = null;
             throw new GrowwApiException("Paper provider changed; refresh the setup from the new candle stream.", "PAPER_SOURCE_CHANGED");
@@ -946,14 +974,27 @@ internal sealed partial class AutomatedPaperTradingService(
             checkedAtUtc = finalCheckedAt, latestCompletedAtUtc = finalBars.LastOrDefault()?.OpenTimeUtc,
             source = latestCandle.Source, sourceChanged = finalSourceChanged, decision = finalTiming
         };
+        var submitAt = timeProvider.GetUtcNow();
+        // The journal write above can yield during broker failover. Never
+        // submit on the previous provider after that wait.
+        if (!finalSourceChanged && DataSource != latestCandle.Source)
+        {
+            finalSourceChanged = true;
+            await evidenceRecorder.RecordCurrentReplaySnapshotAsync("entry-revalidation", latestCandle.Source,
+                new ReplayEntryRevalidation(submitAt, latestCandle.IntervalSeconds, finalBars, true), cancellationToken);
+        }
+        var receiptExpired = receipt.ReceivedAtUtc > submitAt || submitAt - receipt.ReceivedAtUtc > quoteAgeLimit;
         var opportunityHeld=signal.Opportunity is not {} intent || EntryOpportunityPolicy.AllowsExecution(intent,
-            timeProvider.GetUtcNow(),finalBars.LastOrDefault()?.Close??latestCandle.Close,finalBars);
-        if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld)
+            submitAt,finalBars.LastOrDefault()?.Close??latestCandle.Close,finalBars);
+        if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld || receiptExpired)
         {
             if (finalSourceChanged) lastEvaluatedCandleUtc = null;
             var reasons = finalSourceChanged
                 ? new[] { "Paper provider changed before submission; refresh the entry inputs." }
-                : !opportunityHeld?new[] {"The original entry opportunity expired or left its approved price area."}:finalTiming.Reasons;
+                : receiptExpired ? new[] {"The option quote expired before submission."}
+                : !opportunityHeld ? new[] {submitAt > signal.Opportunity!.ExpiresAtUtc
+                    ? "The original entry opportunity expired before submission."
+                    : "Price left the original entry opportunity's approved area."} : finalTiming.Reasons;
             await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
                 latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
                 relativeVolume, regime, "EntryRevalidationRejected", reasons,

@@ -10,6 +10,7 @@ public sealed class HistoricalEntryComparisonPolicy(string market,
     : IHistoricalReplayPortfolioPolicy
 {
     public bool Diverged { get; private set; }
+    private readonly Dictionary<string, HistoricalReplayCandidate> originalRequests = new(StringComparer.Ordinal);
     public string CodeVersion => revised.CodeVersion;
     public string ConfigurationManifest => revised.ConfigurationManifest;
     public bool ProductionPolicyParityVerified => original.ProductionPolicyParityVerified && revised.ProductionPolicyParityVerified;
@@ -20,6 +21,7 @@ public sealed class HistoricalEntryComparisonPolicy(string market,
         if (Diverged) return revised.Evaluate(frame);
         var before = original.Evaluate(frame);
         var after = revised.Evaluate(frame);
+        foreach (var request in before) originalRequests[request.Symbol] = request;
         // Opportunity metadata describes an otherwise identical request. It is
         // enforced by deferred admission, not permission to switch quote paths.
         // Comparing record identity here would unlock alternate quotes before
@@ -39,7 +41,7 @@ public sealed class HistoricalEntryComparisonPolicy(string market,
     }
 
     private static HistoricalReplayCandidate RequestIdentity(HistoricalReplayCandidate candidate) =>
-        candidate with { EntryOpportunity = null };
+        candidate with { EntryOpportunity = null, SensexResumptionBreak = null };
 
     private T Query<T>(Func<IHistoricalReplayPortfolioPolicy, T> query)
     {
@@ -55,7 +57,12 @@ public sealed class HistoricalEntryComparisonPolicy(string market,
         HistoricalReplayQuote optionQuote)
     {
         if (Diverged) return revised.AssessDeferredEntry(frame, pending, optionQuote);
-        var before = original.AssessDeferredEntry(frame, pending with { EntryOpportunity = null }, optionQuote);
+        originalRequests.TryGetValue(pending.Symbol, out var originalRequest);
+        var before = original.AssessDeferredEntry(frame, pending with
+        {
+            EntryOpportunity = originalRequest?.EntryOpportunity,
+            SensexResumptionBreak = originalRequest?.SensexResumptionBreak
+        }, optionQuote);
         var after = revised.AssessDeferredEntry(frame, pending, optionQuote);
         // Metadata alone is not divergence, but its execution gate can genuinely
         // change admission. Record that decision before subsequent replacements

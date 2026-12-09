@@ -32,7 +32,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     public string CodeVersion => "sensex-normal-entry-v9-confirmation-ready/" + SensexStalledTrendEntryPolicy.Version +
         "/" + SensexWeakRetryEntryPolicy.Version + "/" + SensexMaturePullbackConfirmationPolicy.Version +
         "/" + OptionRiskBudgetPolicy.Version + "/" + SensexEntrySelectionPolicy.Version +
-        "/" + MorningOpeningContextPolicy.Version + "/" + SensexContinuationEntryPolicy.Version;
+        "/" + MorningOpeningContextPolicy.Version + "/" + SensexContinuationEntryPolicy.Version + "/" + SensexBreakoutAtFill.Version;
     public string ConfigurationManifest => JsonSerializer.Serialize(new
     {
         underlyingInstrumentId, tradingDate, futuresSymbol, settings, priorSessionThesis,
@@ -160,6 +160,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
         {
             LotSize = contract.LotSize, UnderlyingDirection = direction, ContractExpiryDate = contract.ExpiryDate,
             EntryOpportunity = selection.Opportunity,
+            SensexResumptionBreak = SensexBreakoutAtFill.Freeze(selection.Candidate.Strategy, direction, bars, settings.IntervalSeconds),
             StrategyDecisionAtUtc = now, RequiresDeferredQuoteAdmission = true, TriggerOnLastPrice = true,
             DeferredSensexProfessionalContext = professional,
             MaximumAdmissionQuoteDelaySeconds = settings.MaximumOptionAgeSeconds,
@@ -171,6 +172,13 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     public HistoricalReplayCandidate? AssessDeferredEntry(HistoricalReplayPortfolioFrame frame,
         HistoricalReplayCandidate pending, HistoricalReplayQuote optionQuote)
     {
+        // On a recorded synchronous paper fill the execution clock is already
+        // known. Reject at admission too so the comparison unlocks replacement
+        // trades only when the two strategies actually diverge.
+        if (pending.SensexResumptionBreak is { } breakout &&
+            frame.Market.ObservedEvaluation?.Clocks.Where(c => c.Market == "SENSEX")
+                .SelectMany(c => c.ExecutionClocks).LastOrDefault(c => c.Symbol == pending.Symbol && c.Kind == "Entry")
+                is { SensexSpot: { } sample } clock && breakout.Lost(sample.Quote, clock.AtUtc)) return null;
         if (!EntryOpportunityPolicy.AllowsReplayExecution(pending.EntryOpportunity,frame.Market,"SENSEX",pending.Symbol) ||
             !pending.RequiresDeferredQuoteAdmission || pending.DeferredSensexProfessionalContext is not { } context ||
             !optionQuote.IsFreshAsOf(frame.Market.AvailableAtUtc, TimeSpan.FromSeconds(settings.MaximumOptionAgeSeconds)) ||

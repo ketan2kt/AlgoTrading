@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using TradingSystem.Application.Broker;
+using TradingSystem.Application.Execution;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
@@ -8,10 +9,34 @@ namespace TradingSystem.Infrastructure.MarketData;
 internal sealed class ProtectionQuoteCache
 {
     private readonly ConcurrentDictionary<(GrowwQuoteRequest, string), HistoricalQuoteObservation> observations = new();
+    private HistoricalReplayQuote? sensexSpot;
+    internal HistoricalReplayQuote? SensexSpot => Volatile.Read(ref sensexSpot);
 
     public void Observe(HistoricalQuoteObservation observation)
     {
         if (observation.Source == HistoricalQuoteObservation.GrowwRestFallback) return;
+        if (observation.Request is { Exchange: "BSE", Segment: "CASH", TradingSymbol: "SENSEX" } &&
+            observation.Source is "GrowwFeedSample" or HistoricalQuoteObservation.GrowwQuoteReceipt or HistoricalQuoteObservation.UpstoxSnapshot)
+        {
+            var next = HistoricalQuoteProjection.ToReplay(observation, "SENSEX");
+            if (next.SourceAtUtc is { } stamp && stamp <= next.AvailableAtUtc && next.LastPrice > 0)
+            {
+                HistoricalReplayQuote? old;
+                do
+                {
+                    old = SensexSpot;
+                    if (old is not null && (old.SourceAtUtc > stamp ||
+                        old.SourceAtUtc == stamp && old.AvailableAtUtc >= next.AvailableAtUtc)) break;
+                } while (!ReferenceEquals(Interlocked.CompareExchange(ref sensexSpot, next, old), old));
+            }
+        }
+        // The backup collector's raw GrowwQuote DTO can retain its default
+        // provider. The archive envelope identifies the actual upstream feed.
+        if (observation.Source == HistoricalQuoteObservation.UpstoxSnapshot && observation.Quote.Source != "Upstox" &&
+            observation.Request is { Exchange: "NSE", Segment: "FNO", TradingSymbol: var symbol } &&
+            symbol.Length > 5 && symbol.StartsWith("NIFTY", StringComparison.Ordinal) && char.IsAsciiDigit(symbol[5]) &&
+            (symbol.EndsWith("CE", StringComparison.Ordinal) || symbol.EndsWith("PE", StringComparison.Ordinal)))
+            observation = observation with { Quote = observation.Quote with { Source = "Upstox" } };
         var key = (observation.Request, observation.Quote.Source);
         observations.AddOrUpdate(key, observation, (_, old) =>
         {
