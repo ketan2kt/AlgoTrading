@@ -1,4 +1,19 @@
-# Current handover — 10 December 2026: AIBud hold and Sarthico replay retirement
+# Current handover — 10 December 2026
+
+## Shared Nifty entry release and the other two markets
+
+Nifty's shared paper/live peer-turn entry is on main. The ASP.NET Core Identity security audit initially blocked the release; patched packages/runtime 10.0.16 and SDK 10.0.405 passed [all four CI jobs](https://github.com/ketan2kt/AlgoTrading/actions/runs/48570668264) on `f44e92f`. [Website-only deployment dispatched](https://github.com/ketan2kt/AlgoTrading/actions/runs/48571538055); completion was not checked. No new Bank Nifty or Sensex strategy, recorder or live-switch change was included.
+
+**Bank Nifty/Sensex repeated-turn entry, 10-lot incremental study:** Joined external chart signals against dated, settled regular paper trades, 26 October–10 December 2026. Incumbents retain same-minute priority. Additions require a free index position and fewer than three prior fills, from 09:15 until before 15:00 IST. Existing trades that overlap a modeled new position are displaced rather than double-counted. This is a position-slot estimate, not a run of every production decision, depth, capital, re-entry, stop and partial-exit rule. An unpriced eligible addition excludes the index-day, not just the missing trade. No earlier Sarthico ledger exists for 2024–25.
+
+| Market | Comparable chart/ledger sessions | Incremental net using research exits | Changes |
+|---|---:|---:|---|
+| Bank Nifty | 26/32 | ₹0 | No additional fills or displaced trades on comparable dates. Six other dates unpriced. Dec 10's 12:20 signal was already occupied. |
+| Sensex | 23/32 | +₹56,399.95 | Dec 4 10:29 83,800 CE +₹27,926.14; Dec 7 09:43 84,000 PE +₹30,094.75. The latter displaced the 09:58 winner +₹2,968.26 and the 10:14 loser −₹1,347.32. Nine other dates unpriced. |
+
+If the same two Sensex trades instead exit in full at the first observed 10% premium target, fill and fee estimates are +₹14,331.89 and +₹10,042.73. Dec 7's later loser now still fits: incremental +₹21,406.36, not +₹56,399.95. One-minute traded highs first passed the threshold at 10:35 and 10:00 respectively; they are not executable bid receipts. Additional historically booked winners collided on five unpriced Sensex days under the research holding times. Do not extend the totals to those days or recommend either addition based on this evidence.
+
+## AIBud hold and Sarthico replay retirement
 
 - **AIBud (operational):** Linux App Service plan `aibud-linux-b1` is on Free F1; website and PostgreSQL remain stopped. The two custom domain bindings were detached; DNS, certificates and database contents were left alone. Azure Logic App `aibud-database-hold` checks hourly. Its managed identity may only read/stop the AIBud PostgreSQL resource. Verified a successful real run with the stopped server skipped. To resume, disable that workflow **before** starting PostgreSQL. F1 cannot host the detached custom domains; upgrade first if restoring them.
 - **Sarthico:** standalone recorder app and dedicated B1 plan were removed and verified absent. Website and its separate plan remain. Isolated local branch `codex/retire-replay`: remove hosted recording, archival subscriptions, replay inputs from strategy cycles, replay jobs/API/UI and independent-recorder deployment. Fresh charts, executable held-option quotes, position protection, P&L, trade decisions and `EngineEvidence` remain. No market-session website rollout or production archive purge.
