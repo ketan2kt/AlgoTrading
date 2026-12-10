@@ -159,6 +159,8 @@ internal sealed partial class AutomatedPaperTradingService(
 
         var sessionStart = ToUtc(indiaNow.Date, new TimeOnly(9, 15));
         var sessionEnd = ToUtc(indiaNow.Date, new TimeOnly(15, 30));
+        var peerRanges = now>=sessionStart.AddMinutes(-15) && now<=sessionEnd
+            ? scope.ServiceProvider.GetService<PeerTurnSessionRanges>()?.Get(sessionStart) : null;
         // Recovery must include unresolved positions opened on an earlier session. Limiting this
         // query to today would orphan any explicitly approved carry-forward paper position.
         var recoveryStart = sessionStart.AddDays(-options.Value.PositionRecoveryLookbackDays);
@@ -334,11 +336,12 @@ internal sealed partial class AutomatedPaperTradingService(
         // A future imported while the spot query was in flight must not be paired
         // with an older spot snapshot (or a different provider after failover).
         var source = latest!.Source;
+        var latestClosedOpen=now.AddSeconds(-marketOptions.Value.CandleIntervalSeconds);
         var rows = await db.Candles.AsNoTracking().Where(value =>
                 (value.InstrumentId == instrument.Id || value.InstrumentId == confirmationFuture.Id) &&
                 value.Source == source &&
                 value.IntervalSeconds == marketOptions.Value.CandleIntervalSeconds &&
-                value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd)
+                value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd && value.OpenTimeUtc<=latestClosedOpen)
             .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
         var candles = rows.Where(c => c.InstrumentId == instrument.Id).ToList();
         var confirmationCandles = rows.Where(c => c.InstrumentId == confirmationFuture.Id).ToList();
@@ -478,10 +481,25 @@ internal sealed partial class AutomatedPaperTradingService(
         };
         var shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext);
         var discovered=strategy.EvaluateDetailed(strategyContext);
+        var sessionBars=candles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
+        var previousBars=previousSessionCandles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
+        var alternatives=discovered.Signal is {} selected?strategy.ConfirmedAlternatives(strategyContext,selected):[];
         var strategyEvaluation = NiftyEntryOpportunityPolicy.Evaluate(strategyContext,discovered,
-            candles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray(),
-            previousSessionCandles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray(),now,
-            discovered.Signal is {} selected?strategy.ConfirmedAlternatives(strategyContext,selected):[]);
+            sessionBars,previousBars,now,alternatives);
+        // Closed bars only. Existing accepted entries retain priority and do not wait on peer history.
+        if(strategyEvaluation.Signal is null && tradeState.OpenPositions.Count==0 && tradeState.TradesToday<3 &&
+            strategyContext.CandleIntervalSeconds==60 && strategyContext.RegimeTradingPermitted && candleDecisionTime<=now)
+        {
+            if(peerRanges is null)cycleInputs["peerTurn"]="Waiting for 20 complete shared reference sessions";
+            else if(peerRanges.Nifty==instrument.Id &&
+                NiftyPeerTurnEntryPolicy.Latest(sessionBars,sessionStart,candleDecisionTime,peerRanges.NiftyRange) is {} turn)
+            {
+                var peer=await ReadPeerTurnAsync(db,strategyContext,turn,peerRanges,cancellationToken);
+                if(peer is not null)
+                    strategyEvaluation=NiftyEntryOpportunityPolicy.Evaluate(strategyContext,discovered,
+                        sessionBars,previousBars,now,[..alternatives,peer]);
+            }
+        }
         var signal = strategyEvaluation.Signal;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);

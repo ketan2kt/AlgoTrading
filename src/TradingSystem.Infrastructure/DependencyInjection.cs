@@ -448,6 +448,7 @@ public static class DependencyInjection
                 "Automated paper-trading settings are invalid.")
             .ValidateOnStart();
         services.AddSingleton<PaperAutomationState>();
+        services.AddSingleton<PeerTurnSessionRanges>();
         services.AddSingleton<IPaperAutomationReader>(provider =>
             provider.GetRequiredService<PaperAutomationState>());
         services.AddSingleton<AutomatedPaperTradingService>();

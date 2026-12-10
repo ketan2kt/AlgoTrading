@@ -1,0 +1,58 @@
+using TradingSystem.Application.Execution;
+using TradingSystem.Application.Strategies;
+using TradingSystem.Domain.Trading;
+
+namespace TradingSystem.UnitTests;
+
+public sealed class NiftyPeerTurnEntryPolicyTests
+{
+    private static readonly DateTimeOffset Open=IndexEntrySession.Start(new DateOnly(2026,12,10));
+    private static StrategyPriceBar[] Bars(params decimal[] closes) => closes.Select((c,i)=>
+        new StrategyPriceBar(Open.AddMinutes(i),i==0?100:closes[i-1],200,1,c)).ToArray();
+    private static NiftyPeerTurnEntryPolicy.Turn? Find(StrategyPriceBar[] bars) =>
+        NiftyPeerTurnEntryPolicy.Latest(bars,Open,Open.AddMinutes(bars.Length),100);
+    private static StrategyEvaluationContext Context(decimal price)=>new(Guid.NewGuid(),Open.AddMinutes(3),
+        price,110,90,1,MarketRegime.StrongBullishTrend,Direction.Buy,.78m,true,true,null,0);
+
+    [Theory]
+    [InlineData(1,Direction.Buy)]
+    [InlineData(-1,Direction.Sell)]
+    public void FirstCrossOnlyAndSignedSynchronousPeers(int s,Direction expected)
+    {
+        var bars=Bars(100+s,100+4*s,100+9*s);
+        var turn=Assert.IsType<NiftyPeerTurnEntryPolicy.Turn>(Find(bars));
+        Assert.Equal(expected,turn.Direction);Assert.Equal(0,turn.PivotMinute);
+        var ctx=Context(100+9*s);
+        var signal=Assert.IsType<StrategySignal>(NiftyPeerTurnEntryPolicy.Confirm(ctx,turn,1000,1000+10*s,100,2000,2000+20*s,200));
+        Assert.Equal(expected,signal.Direction);Assert.Equal(100,signal.ProposedStopLoss);Assert.Equal(100+35*s,signal.ProposedTarget);
+        Assert.Null(Find([..bars,new(Open.AddMinutes(3),100+9*s,200,1,100+11*s)]));
+        Assert.Null(NiftyPeerTurnEntryPolicy.Confirm(ctx,turn,1000,1000+10*s,100,2000,2000-20*s,200));
+        Assert.Null(NiftyPeerTurnEntryPolicy.Confirm(ctx,turn,1000,1000+10*s,100,0,2000+20*s,200));
+    }
+    [Fact]
+    public void ReversalUsesLastExtremeBeforeFirstCrossNotLaterOrPreviousExtreme()
+    {
+        var turn=Assert.IsType<NiftyPeerTurnEntryPolicy.Turn>(Find(Bars(109,112,112,109,103)));
+        Assert.Equal(Direction.Sell,turn.Direction);Assert.Equal(2,turn.PivotMinute);Assert.Equal(112,turn.Pivot);
+    }
+    [Fact]
+    public void NoCatchupOnMissingBarOrLateSlowOrOvershotCross()
+    {
+        Assert.Null(Find(Bars(103,105,106,108)));
+        Assert.Null(Find(Bars(103,116)));
+        var gap=Bars(103,106,109);gap[1]=gap[1] with {OpenTimeUtc=gap[1].OpenTimeUtc.AddMinutes(1)};
+        Assert.Null(Find(gap));
+        Assert.Null(NiftyPeerTurnEntryPolicy.Latest(Bars(109),Open,Open.AddMinutes(2),100));
+        Assert.Null(NiftyPeerTurnEntryPolicy.Latest(Bars(109),Open,Open.AddMinutes(1),0));
+    }
+    [Fact]
+    public void MissingPermissionOrSpentBudgetCannotProduceSignal()
+    {
+        var turn=Assert.IsType<NiftyPeerTurnEntryPolicy.Turn>(Find(Bars(109)));
+        var ctx=Context(109);
+        foreach(var blocked in new[]{ctx with {DataTradingPermitted=false},ctx with {RegimeTradingPermitted=false},
+            ctx with {CandleIntervalSeconds=300},ctx with {CurrentPrice=105},ctx with {
+                TradesByStrategyToday=new Dictionary<string,int>{{NiftyPeerTurnEntryPolicy.Id,3}}}})
+            Assert.Null(NiftyPeerTurnEntryPolicy.Confirm(blocked,turn,100,111,100,200,222,200));
+    }
+}
