@@ -22,14 +22,12 @@ import { PaperRiskService } from './paper-risk.service';
 import { GrowwLivePosition, GrowwPositionsService } from './groww-positions.service';
 import { DailyDiagnostics, PaperPnlSummary, PaperReportService, PaperTradingReport, PaperTradeHistoryItem } from './paper-report.service';
 import { HeroZeroMonitor, HeroZeroService } from './hero-zero.service';
-import { ReplayPanelComponent } from './replay-panel.component';
 import { SwingScannerComponent } from './swing-scanner.component';
 import { SessionTimelineComponent } from './session-timeline.component';
 import { DailyProfitReviewComponent } from './daily-profit-review.component';
 import { DailyCapitalSummaryComponent } from './daily-capital-summary.component';
 import { LiveProtectionMonitorComponent } from './live-protection-monitor.component';
 import { MarketControlsComponent } from './market-controls.component';
-import { ResearchCaptureHealthComponent } from './research-capture-health.component';
 import {
   buildMarketNarratorEvents,
   MarketNarratorEvent,
@@ -41,7 +39,7 @@ import {
 
 @Component({
   selector: 'app-root',
-  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, ReplayPanelComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyCapitalSummaryComponent, LiveProtectionMonitorComponent, ResearchCaptureHealthComponent],
+  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyCapitalSummaryComponent, LiveProtectionMonitorComponent],
   templateUrl: './app.html',
   styleUrls: ['./app.scss', './trading-desk.scss', './chart-terminal.scss'],
 })
@@ -164,7 +162,6 @@ export class App implements OnInit, OnDestroy {
   protected reportLoading = false;
   protected reportError = '';
   protected report: PaperTradingReport | null = null;
-  protected replayOpen = false;
   protected swingScannerOpen = false;
   protected dailyAnalysisOpen = false;
   protected dailyAnalysisLoading = false;
@@ -572,8 +569,6 @@ export class App implements OnInit, OnDestroy {
     }));
   }
   protected closeReport():void { this.reportOpen=false; }
-  protected replaySessionDate='';
-  protected openHistoricalReplay(date=''):void {this.replaySessionDate=date;if(date)this.closeDailyAnalysis();this.replayOpen=true;}
   protected openDailyAnalysis(): void {
     this.dailyAnalysisSessionsRequest?.unsubscribe();
     this.dailyAnalysisRequest?.unsubscribe();

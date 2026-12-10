@@ -9,7 +9,6 @@ const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-dig
 @Component({selector:'app-session-timeline',templateUrl:'./session-timeline.component.html',styleUrl:'./session-timeline.component.scss'})
 export class SessionTimelineComponent implements OnChanges,OnDestroy{
   @Input({required:true}) report!:DailyDiagnostics;
-  readonly replay=output<string>();
   private readonly api=inject(PaperReportService);
   private readonly cd=inject(ChangeDetectorRef);
   private request?:Subscription;

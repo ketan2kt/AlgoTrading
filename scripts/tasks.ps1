@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'check', 'deploy', 'runs', 'failed-logs', 'analysis', 'ops', 'replay', 'context')]
+    [ValidateSet('status', 'check', 'deploy', 'runs', 'failed-logs', 'analysis', 'ops', 'context')]
     [string]$Task = 'status',
     [ValidateSet('backend', 'frontend', 'all')]
     [string]$Scope = 'all',
@@ -16,9 +16,7 @@ param(
     [ValidateRange(1, 90)]
     [int]$Days = 30,
     [switch]$Install,
-    [switch]$DryRun,
-    [switch]$IncludeRecorder,
-    [switch]$EmergencyRecorderRestart
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
@@ -140,11 +138,8 @@ try {
         }
         'deploy' {
             if ([string]::IsNullOrWhiteSpace($Ref)) { throw 'Supply -Ref with the authorized remote branch or tag.' }
-            if ($EmergencyRecorderRestart -and -not $IncludeRecorder) { throw 'Emergency recorder restart requires -IncludeRecorder.' }
             $ciRunId = Assert-DeploymentCiPassed -RemoteRef $Ref -CiRunId $RunId
             $dispatchArguments = @('workflow', 'run', $workflow, '--repo', $repo, '--ref', $Ref, '-f', 'deploy=DEPLOY-LIVE', '-f', "ci_run_id=$ciRunId")
-            if ($IncludeRecorder) { $dispatchArguments += @('-f', 'include_recorder=true') }
-            if ($EmergencyRecorderRestart) { $dispatchArguments += @('-f', 'emergency_recorder_restart=true') }
             if ($DryRun) {
                 Write-Output ('Would invoke gh with arguments: ' + ($dispatchArguments | ConvertTo-Json -Compress))
                 Write-Output 'No deployment dispatched.'
@@ -172,10 +167,6 @@ try {
             $query = "market=$Market"
             if (-not [string]::IsNullOrWhiteSpace($Date)) { $query += "&date=$Date" }
             Invoke-DiagnosticsGet "/api/internal/diagnostics/operational?$query" |
-                ConvertTo-Json -Depth 12
-        }
-        'replay' {
-            Invoke-DiagnosticsGet "/api/internal/diagnostics/replay?days=$Days" |
                 ConvertTo-Json -Depth 12
         }
         'context' {

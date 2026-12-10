@@ -9,7 +9,7 @@ internal interface IWorkspaceIndexStreamOwner
 {
     Task RunAsync(Func<CancellationToken, Task> work, CancellationToken token);
 }
-internal sealed class WorkspaceIndexStreamOwner(ReplayBlobStorage storage) : IWorkspaceIndexStreamOwner
+internal sealed class WorkspaceIndexStreamOwner(LivePriceStreamLease storage) : IWorkspaceIndexStreamOwner
 {
     public Task RunAsync(Func<CancellationToken, Task> work, CancellationToken token) => storage.RunDisplayStreamOwnerAsync(work, token);
 }

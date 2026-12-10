@@ -27,7 +27,10 @@ internal sealed partial class MultiMarketPaperTradingService
         foreach (var position in active)
         {
             var instrument = await db.Instruments.AsNoTracking().SingleOrDefaultAsync(x => x.Id == position.ExecutionInstrumentId, token);
-            if (instrument is null || !quotes.TryGet(new(instrument.Exchange, "FNO", instrument.TradingSymbol), timeProvider.GetUtcNow(), out var quote, position.OpenedAtUtc)) continue;
+            if (instrument is null) continue;
+            var contract = new GrowwQuoteRequest(instrument.Exchange, "FNO", instrument.TradingSymbol);
+            quotes.WatchHeld(market, contract, timeProvider.GetUtcNow());
+            if (!quotes.TryGet(contract, timeProvider.GetUtcNow(), out var quote, position.OpenedAtUtc)) continue;
             var now = timeProvider.GetUtcNow();
             var price = quote.LastPrice; // Existing Sensex/Bank paper exit convention.
             var stopHit = position.Direction == Direction.Buy ? price <= position.StopLoss : price >= position.StopLoss;
@@ -67,14 +70,6 @@ internal sealed partial class MultiMarketPaperTradingService
             favourablePriceByPosition.TryRemove(position.Id, out _);
             bankTrailSamples.TryRemove(position.Id, out _);
             // Audit I/O follows the durable close, never delays its trigger.
-            using var cycle = evidenceRecorder.BeginReplayCycle(market, "positions", "management", now);
-            await evidenceRecorder.RecordReplaySnapshotAsync(market, "positions", "management-option-quote", quote.Source,
-                new { instrument.Id, instrument.TradingSymbol, quote, receivedAtUtc = now }, token);
-            await evidenceRecorder.RecordCurrentReplayExecutionClockAsync("Exit", now, token);
-            await evidenceRecorder.RecordReplayEventAsync(market, "positions", "PositionDecision", reason, now,
-                new { position.Id, price, stop, units, fastProtection = true }, token);
-            await evidenceRecorder.RecordReplayEventAsync(market, "positions", "PaperPositionCommitted", reason, now,
-                new { position.Id, position.RemainingQuantity, position.RealisedPnl }, token);
         }
         return active.Length > 0;
     }

@@ -9,7 +9,7 @@ namespace TradingSystem.Infrastructure.Broker;
 internal sealed class PaperBrokerGateway(
     PaperBrokerStateStore store,
     IPaperBrokerJournal journal,
-    TimeProvider timeProvider, Diagnostics.TradingEngineEvidenceRecorder? replayEvidence = null) : IBrokerGateway, IPaperBrokerControl
+    TimeProvider timeProvider) : IBrokerGateway, IPaperBrokerControl
 {
     private const string SubmittedEvent = "OrderSubmitted";
     private const string FilledEvent = "OrderFilled";
@@ -147,10 +147,6 @@ internal sealed class PaperBrokerGateway(
                 : OrderState.PartiallyFilled;
             var now = timeProvider.GetUtcNow();
             var payload = new FilledPayload(cumulativeQuantity, order.ExecutionPrice, nextState, now);
-            var kind = clientReference.EndsWith("-ENTRY", StringComparison.Ordinal) ? "Entry" :
-                clientReference.EndsWith("-PARTIAL", StringComparison.Ordinal) ? "Partial" :
-                clientReference.EndsWith("-ADDON", StringComparison.Ordinal) ? "AddOn" : "Exit";
-            if (replayEvidence is not null) await replayEvidence.RecordCurrentReplayExecutionClockAsync(kind, now, cancellationToken);
             await AppendAsync(FilledEvent, clientReference, payload, now, cancellationToken);
             ApplyFill(order, payload);
             return ToSnapshot(order);

@@ -16,14 +16,13 @@ namespace TradingSystem.Infrastructure.MarketData;
 // Read-only API surface. No order, account, token-renewal or arming operations.
 internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, IConfiguration configuration,
     IServiceScopeFactory scopes, UpstoxPaperQuoteCache quotes, TimeProvider clock,
-    IHistoricalQuoteArchive? archive = null, IWorkspaceIndexQuoteSink? displayQuotes = null) : IDisposable
+    IWorkspaceIndexQuoteSink? displayQuotes = null, IBrokerBookReceiptSink? protection = null) : IDisposable
 {
     private readonly SemaphoreSlim catalogGate = new(1, 1);
     private readonly object catalogSnapshotLock = new();
     private readonly SemaphoreSlim quoteGate = new(1, 1);
     private readonly ConcurrentDictionary<string, DateTimeOffset> requested = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, GrowwQuoteRequest> identities = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (GrowwQuote Quote, DateTimeOffset Observed, DateTimeOffset Liquidity)> recorded = new(StringComparer.Ordinal);
     private Dictionary<string, JsonElement> catalog = new(StringComparer.Ordinal);
     private DateOnly catalogDate;
     private DateTimeOffset nextQuoteAt;
@@ -89,15 +88,9 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
             {
                 quotes.Observe(identity, quote, at);
                 if (!identities.TryGetValue(identity, out var mapped)) return;
-                displayQuotes?.Observe(mapped, quote with { Source = "Upstox", ObservedAtUtc = at }, received);
-                var hasPrior = recorded.TryGetValue(identity, out var prior);
-                if (hasPrior && at <= prior.Observed) return;
-                var liquidity = hasPrior && prior.Quote.BidPrice == quote.BidPrice && prior.Quote.OfferPrice == quote.OfferPrice &&
-                    prior.Quote.BidQuantity == quote.BidQuantity && prior.Quote.OfferQuantity == quote.OfferQuantity ? prior.Liquidity : at;
-                if (archive is null || archive.TryRecordBackup(new(Guid.NewGuid(), received, mapped, quote)
-                    { Source = HistoricalQuoteObservation.UpstoxSnapshot, BrokerObservedAtUtc = at,
-                        BackupLiquidityAtUtc = quote.BidPrice is null ? null : liquidity }))
-                    recorded[identity] = (quote, at, liquidity);
+                var liveQuote = quote with { Source = "Upstox", ObservedAtUtc = at };
+                displayQuotes?.Observe(mapped, liveQuote, received);
+                protection?.ObserveBrokerBook(mapped, liveQuote, received);
             }
         }
         finally { quoteGate.Release(); }

@@ -6,11 +6,31 @@ namespace TradingSystem.Infrastructure.MarketData;
 
 // Reuse already received quotes. Never subscribes, polls a broker, changes the
 // preferred strategy feed, or invents a fill at a crossed stop price.
-internal sealed class ProtectionQuoteCache
+internal sealed class ProtectionQuoteCache : IBrokerBookReceiptSink
 {
     private readonly ConcurrentDictionary<(GrowwQuoteRequest, string), HistoricalQuoteObservation> observations = new();
     private HistoricalReplayQuote? sensexSpot;
     internal HistoricalReplayQuote? SensexSpot => Volatile.Read(ref sensexSpot);
+
+    private readonly ConcurrentDictionary<GrowwQuoteRequest, (string Market, DateTimeOffset Until)> held = new();
+    internal void WatchHeld(string market, GrowwQuoteRequest contract, DateTimeOffset now) =>
+        held[contract] = (market, now.AddSeconds(6));
+
+    internal IEnumerable<GrowwQuoteRequest> Held(string market, DateTimeOffset now)
+    {
+        foreach (var pair in held)
+        {
+            if (pair.Value.Until < now) held.TryRemove(pair);
+            else if (pair.Value.Market == market) yield return pair.Key;
+        }
+    }
+
+    public void ObserveBrokerBook(GrowwQuoteRequest contract, GrowwQuote book, DateTimeOffset receivedAt) =>
+        Observe(new(Guid.Empty, receivedAt, contract, book)
+        {
+            Source = book.Source == "Upstox" ? HistoricalQuoteObservation.UpstoxSnapshot : HistoricalQuoteObservation.GrowwQuoteReceipt,
+            BrokerObservedAtUtc = book.ObservedAtUtc
+        });
 
     public void Observe(HistoricalQuoteObservation observation)
     {

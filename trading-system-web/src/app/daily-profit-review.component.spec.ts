@@ -27,8 +27,7 @@ describe('Daily profit review', () => {
     expect(text).toContain('0 / 1'); expect(text).toContain('Timing unverified');
     expect(text).toContain('60 units'); expect(text).toContain('+₹360.00');
     expect(text).toContain('not alternative fills'); expect(text).not.toContain('0% gross retained');
-    const dates: string[] = []; fixture.componentInstance.replay.subscribe(date => dates.push(date));
-    fixture.nativeElement.querySelector('button').click(); expect(dates).toEqual(['2026-11-13']);
+    expect(text).not.toContain('Compare in replay');
   });
 
   it('supports older responses and does not trigger network work or a replay on load', async () => {

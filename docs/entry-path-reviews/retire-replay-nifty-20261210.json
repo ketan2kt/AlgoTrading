@@ -1,0 +1,28 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-08T03:26:02.0394179+00:00",
+  "market": "nifty",
+  "from": "2026-12-07",
+  "to": "2026-12-07",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 4,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 4,
+  "sessions": [
+    {
+      "Date": "2026-12-07",
+      "RegularEntries": 4
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 4,
+      "removed": false
+    }
+  ],
+  "limitation": "Reuses the December 7 regular-entry diagnostics identified above. The retirement removes replay input capture, not the listed entry strategies. These counts document previously used paths, not a rerun or a claim of fill or P&L parity.",
+  "evidenceFile": "docs/entry-path-reviews/retained-release-nifty-20261208.json"
+}

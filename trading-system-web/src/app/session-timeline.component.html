@@ -7,7 +7,7 @@
   @else if (!points.length) { <p>No recorded paper trades for these markets.</p> }
   @else {
     <div class="title"><div><strong>Nifty · Sensex · Bank Nifty</strong><small>Paper P&amp;L before charges · IST</small></div>
-      <button type="button" (click)="replay.emit(report.tradingDate)">Open this date in Replay →</button></div>
+    </div>
     <div class="metrics"><div>Observed peak<strong>{{stat.peak<0?'Unavailable':cash(points[stat.peak].total)}}</strong>
       @if(stat.peak>=0){<small>{{time(points[stat.peak].time)}}</small>}</div>
       <div>Largest observed drop<strong>{{cash(stat.drop)}}</strong><small>Within continuous coverage</small></div>
