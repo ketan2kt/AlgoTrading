@@ -398,6 +398,10 @@ internal sealed partial class MultiMarketPaperTradingService(
                     decision.Reasons), priceBars, lifecycle!, persistentThesis,
                 marketStateV2!, sensexVwap, sensexFast, sensexSlow,
                 hasActivePosition,s=>SensexEntryOpportunityReadiness.Assess(s,priceBars,previousBars,lifecycle!,sensexVwap,interval,now));
+            if(selection.Unclaimed && interval==60 && !hasActivePosition)
+                selection=await OfferPeerTurnAsync(db,scope.ServiceProvider,selection,priceBars,today,now,
+                    marketStateV2!.Confidence,s=>SensexEntryOpportunityReadiness.Assess(s,priceBars,previousBars,
+                        lifecycle!,sensexVwap,interval,now),cancellationToken);
             entryOpportunity=selection.Opportunity;
             if (selection.EarlyCandidate is { } early)
             {
@@ -701,7 +705,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             var evidenceGate = SensexAdaptiveSetupPolicy.EvaluateEvidenceGate(
                 adaptiveSetup!, localTime, daysToExpiry, decision.Confidence,
                 rolledFromSameDayExpiry: sensexExpiryRolled);
-            if (!evidenceGate.Permitted && !supplementalSensexEntry)
+            if (!evidenceGate.Permitted && (!supplementalSensexEntry || decision.Strategy==SensexEntrySelectionPolicy.RepeatedTurn))
             {
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
                     "EvidenceGateRejected", decision.Confidence,

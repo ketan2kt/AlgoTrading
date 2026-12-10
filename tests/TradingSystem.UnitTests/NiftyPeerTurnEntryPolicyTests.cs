@@ -55,4 +55,24 @@ public sealed class NiftyPeerTurnEntryPolicyTests
                 TradesByStrategyToday=new Dictionary<string,int>{{NiftyPeerTurnEntryPolicy.Id,3}}}})
             Assert.Null(NiftyPeerTurnEntryPolicy.Confirm(blocked,turn,100,111,100,200,222,200));
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void SensexCountsThreePriorConfirmedTurnsAndDoesNotDisplaceAnIncumbent(int sign)
+    {
+        var bars=Bars(100+9*sign,100,100+9*sign,100);
+        var turn=Assert.IsType<NiftyPeerTurnEntryPolicy.Turn>(
+            NiftyPeerTurnEntryPolicy.Latest(bars,Open,Open.AddMinutes(4),100,true));
+        Assert.Null(NiftyPeerTurnEntryPolicy.Latest(bars[..3],Open,Open.AddMinutes(3),100,true));
+        var incumbent=new SensexEntrySelection(new(null,0,"NoSignal",[]),false,false,null,null);
+        var idle=incumbent with {Unclaimed=true};
+        EntryOpportunityReadiness Ready(SensexEntrySelection s)=>new(true,"Ready",[]);
+        Assert.Same(incumbent,SensexEntrySelectionPolicy.OfferRepeatedTurn(incumbent,turn,.12m,0,.7m,bars,Ready));
+        Assert.Same(idle,SensexEntrySelectionPolicy.OfferRepeatedTurn(idle,turn,.12m,3,.7m,bars,Ready));
+        var accepted=SensexEntrySelectionPolicy.OfferRepeatedTurn(idle,turn,.12m,2,.7m,bars,Ready);
+        Assert.Equal(SensexEntrySelectionPolicy.RepeatedTurn,accepted.Candidate.Strategy);
+        Assert.Equal(turn.Pivot,accepted.Opportunity!.Invalidation);
+        Assert.Null(SensexEntrySelectionPolicy.OfferRepeatedTurn(idle,turn,.12m,0,.7m,bars,_=>new(false,"Denied",[])).Opportunity);
+    }
 }

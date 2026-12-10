@@ -15,11 +15,12 @@ public sealed record SensexEntrySelection(SensexEntryCandidate Candidate,
     SensexPaperResearchEntryDecision? EarlyAssessment)
 {
     public EntryOpportunity? Opportunity { get; init; }
+    public bool Unclaimed { get; init; }
 }
 
 public static class SensexEntrySelectionPolicy
 {
-    public const string Version = "sensex-entry-selection-v7-qualified-routes/" + EntryOpportunityPolicy.Version + "/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion;
+    public const string Version = "sensex-entry-selection-v8-repeated-peer-turn/" + EntryOpportunityPolicy.Version + "/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion;
     public const decimal MaximumPersistentEntryExtensionAtr = 1.50m;
 
     // The selected route, not the preliminary momentum candidate, owns the
@@ -81,7 +82,27 @@ public static class SensexEntrySelectionPolicy
         return choice.Candidate is {} accepted?accepted with {Opportunity=choice.Opportunity,
             Candidate=ReferenceEquals(accepted.Candidate,existing.Candidate)?accepted.Candidate:
                 accepted.Candidate with {Reasons=[..accepted.Candidate.Reasons,..choice.Reasons]}}:
-            existing with {Candidate=existing.Candidate with {Direction=null,Reasons=[..existing.Candidate.Reasons,..choice.Reasons]}};
+            existing with {Unclaimed=!terminal && candidates.Count==0,
+                Candidate=existing.Candidate with {Direction=null,Reasons=[..existing.Candidate.Reasons,..choice.Reasons]}};
+    }
+
+    public const string RepeatedTurn = "Sensex repeated peer turn";
+
+    public static SensexEntrySelection OfferRepeatedTurn(SensexEntrySelection existing,
+        NiftyPeerTurnEntryPolicy.Turn turn, decimal participation, int filled, decimal confidence,
+        IReadOnlyList<StrategyPriceBar> bars, Func<SensexEntrySelection,EntryOpportunityReadiness> readiness)
+    {
+        if (!existing.Unclaimed || existing.Candidate.Direction is not null || filled is < 0 or >= 3 ||
+            (float)participation < .099802166f || bars.Count < 2 || bars[^1].Close!=turn.Price) return existing;
+        var candidate=new SensexEntrySelection(new(turn.Direction,confidence,RepeatedTurn,
+            [FormattableString.Invariant($"Three prior turns before pivot minute {turn.PivotMinute}; synchronized mean peer move {participation:P2}.")]),
+            true,false,null,null);
+        var choice=EntryOpportunityPolicy.Select("sensex",bars,60,
+            [new EntryOpportunityRoute<SensexEntrySelection>(candidate,turn.Direction,RepeatedTurn,
+                EntryOpportunityPlaybook.Reversal,turn.Pivot,MarketOptionPositionPolicy.ExitPlan("sensex",RepeatedTurn),
+                MarketOptionPositionPolicy.AllowsTargetExtension(RepeatedTurn))],readiness);
+        return choice.Opportunity is {} opportunity ? candidate with {Opportunity=opportunity} :
+            existing with {Candidate=existing.Candidate with {Reasons=[..existing.Candidate.Reasons,..choice.Reasons]}};
     }
 
     private static SensexEntrySelection EvaluateExisting(
