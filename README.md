@@ -15,7 +15,7 @@ Priority order: capital protection, correctness, deterministic behaviour, audita
 
 | Component | Version |
 |---|---:|
-| .NET SDK | 10.0.302 |
+| .NET SDK | 10.0.405 |
 | ASP.NET Core / EF Core | 10.0.10 |
 | Npgsql EF provider | 10.0.3 |
 | Angular core | 22.1.0 |
@@ -80,7 +80,7 @@ TradingSystem.slnx
 For reusable scoped checks, deployment dispatch, and chat handovers, see
 [Routine commands](docs/routine-work.md) and [Current handover](docs/handover.md).
 
-Prerequisites: .NET SDK 10.0.302, Node.js 24.15.0, npm 11.12.1, and Docker Desktop with Compose.
+Prerequisites: .NET SDK 10.0.405, Node.js 24.15.0, npm 11.12.1, and Docker Desktop with Compose.
 
 ```powershell
 dotnet restore TradingSystem.slnx
