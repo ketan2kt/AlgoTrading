@@ -25,8 +25,12 @@ public static class IndexMomentumBreakoutPolicy
         "/completed-retest-v1/" + BankNiftyEntryFreshnessPolicy.Version + "/" + BankNiftyFailedAuctionPolicy.Version;
     public static IndexMomentumDecision Evaluate(IReadOnlyList<Candle> candles) => EvaluateCore(candles, false);
     public static IndexMomentumDecision EvaluateBankNifty(IReadOnlyList<Candle> candles)
+        => EvaluateBankNifty(candles,out _);
+
+    public static IndexMomentumDecision EvaluateBankNifty(IReadOnlyList<Candle> candles,out bool claimed)
     {
         var candidate = EvaluateCore(candles, true);
+        claimed=candidate.Direction is not null;
         if (candidate.Direction is not { } direction) return candidate;
         var bars = candles.Select(c => new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
         var interval = candles[^1].IntervalSeconds;

@@ -7,11 +7,17 @@ namespace TradingSystem.Application.Execution;
 // replay. The position strategy remains stable for protection/cooldown ownership.
 public static class BankNiftyEntrySelectionPolicy
 {
-    public const string Version = "bank-entry-selection-v4-newly-confirmed-held-base/" + EntryOpportunityPolicy.Version + "/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion + "/" + EarlyContinuationEntryPolicy.HeldBaseVersion;
+    public const string RepeatedPeerTurn = "bank-repeated-peer-turn";
+    public const string Version = "bank-entry-selection-v5-repeated-peer-turn/" + EntryOpportunityPolicy.Version + "/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion + "/" + EarlyContinuationEntryPolicy.HeldBaseVersion;
     public static IndexMomentumDecision Evaluate(IReadOnlyList<Candle> candles,
         Func<IndexMomentumDecision,EntryOpportunityReadiness>? readiness=null)
+        => Evaluate(candles,out _,readiness);
+
+    public static IndexMomentumDecision Evaluate(IReadOnlyList<Candle> candles, out bool unclaimed,
+        Func<IndexMomentumDecision,EntryOpportunityReadiness>? readiness=null)
     {
-        var primary = IndexMomentumBreakoutPolicy.EvaluateBankNifty(candles);
+        unclaimed=false;
+        var primary = IndexMomentumBreakoutPolicy.EvaluateBankNifty(candles,out var momentumClaimed);
         if (candles.Count < 12) return primary;
         var bars = candles.Select(c => new StrategyPriceBar(c.OpenTimeUtc,
             c.Open, c.High, c.Low, c.Close)).ToArray();
@@ -73,7 +79,31 @@ public static class BankNiftyEntrySelectionPolicy
                 MaximumEntry=c.Direction==Direction.Buy?pattern.ChaseBoundary:pattern.Pivot}:route;
         }),
             readiness??(_=>new(true,"PatternConfirmed",[])));
+        unclaimed=!momentumClaimed && candidates.Count==0 && early.Direction is null;
         return chosen.Candidate is {} accepted?accepted with {Opportunity=chosen.Opportunity,Reasons=[..accepted.Reasons,..chosen.Reasons]}:
             primary with {Direction=null,Reasons=[..primary.Reasons,..chosen.Reasons]};
     }
+
+    public static IndexMomentumDecision OfferRepeatedTurn(IndexMomentumDecision incumbent,bool unclaimed,
+        NiftyPeerTurnEntryPolicy.Turn turn,decimal participation,int fills,IReadOnlyList<StrategyPriceBar> bars,
+        Func<IndexMomentumDecision,EntryOpportunityReadiness> readiness)
+    {
+        if(!unclaimed || incumbent.Direction is not null || fills is <0 or >=3 || (float)participation<.099802166f ||
+            bars.Count<2 || bars[^1].Close!=turn.Price)return incumbent;
+        var candidate=new IndexMomentumDecision(turn.Direction,.55m,
+            [FormattableString.Invariant($"Repeated Bank Nifty turn at pivot minute {turn.PivotMinute}; Nifty/Sensex mean participation {participation:P2}.")])
+            {EntryRoute=RepeatedPeerTurn};
+        var choice=EntryOpportunityPolicy.Select("bank-nifty",bars,60,
+            [new EntryOpportunityRoute<IndexMomentumDecision>(candidate,turn.Direction,RepeatedPeerTurn,EntryOpportunityPlaybook.Reversal,
+                turn.Pivot,MarketOptionPositionPolicy.ExitPlan("bank-nifty",BankNiftyFailedSetupCooldownPolicy.Strategy),
+                MarketOptionPositionPolicy.AllowsTargetExtension(BankNiftyFailedSetupCooldownPolicy.Strategy))],readiness);
+        return choice.Opportunity is {} intent ? candidate with {Opportunity=intent with {
+            ExpiresAtUtc=intent.PatternAtUtc.AddMinutes(1).AddTicks(-1)},Reasons=[..candidate.Reasons,..choice.Reasons]} :
+            incumbent with {Reasons=[..incumbent.Reasons,..choice.Reasons]};
+    }
+
+    public static decimal AtmStrike(decimal spot) => 100m*decimal.Round(spot/100m,0,MidpointRounding.AwayFromZero);
+    public static bool MatchesResearchContract(DateOnly session,DateOnly? expiry,decimal? strike,decimal spot) =>
+        spot>0 && expiry is {} ex && ex>session && ex<=session.AddDays(35) &&
+        strike==AtmStrike(spot);
 }

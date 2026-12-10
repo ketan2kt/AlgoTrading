@@ -306,7 +306,7 @@ internal sealed partial class MultiMarketPaperTradingService(
 
         if (market is { Code: "bank-nifty" })
         {
-            await RunBankIndexEntryAsync(db, market, underlying, candles, lotConfiguration,
+            await RunBankIndexEntryAsync(db, scope.ServiceProvider, market, underlying, candles, lotConfiguration,
                 today, localTime, now, sessionStartUtc, cancellationToken);
             return;
         }
@@ -943,7 +943,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
     }
 
-    private async Task RunBankIndexEntryAsync(TradingDbContext db, TradingMarketDefinition market,
+    private async Task RunBankIndexEntryAsync(TradingDbContext db, IServiceProvider services, TradingMarketDefinition market,
         Instrument underlying, IReadOnlyList<Candle> candles,
         TradingLotConfiguration lotConfiguration, DateOnly today, TimeOnly localTime,
         DateTimeOffset now, DateTimeOffset sessionStartUtc, CancellationToken cancellationToken)
@@ -967,13 +967,21 @@ internal sealed partial class MultiMarketPaperTradingService(
                 cancellationToken);
             return;
         }
-        var selectedEntry = BankNiftyEntrySelectionPolicy.Evaluate(candles);
+        var selectedEntry = BankNiftyEntrySelectionPolicy.Evaluate(candles,out var unclaimed);
         var decision = new MarketDecision(selectedEntry.Direction, selectedEntry.Confidence,
             selectedEntry.EntryRoute, selectedEntry.Reasons);
         var completed = candles.Where(value => value.OpenTimeUtc.AddSeconds(interval) <= now)
             .Select(value => new StrategyPriceBar(value.OpenTimeUtc, value.Open,
                 value.High, value.Low, value.Close)).ToArray();
-        if (decision.Direction is null)
+        PeerTurnMatch? peer=null;
+        if (unclaimed && interval==60 && decision.Direction is null)
+        {
+            try {peer=await ReadRepeatedTurnAsync(db,services,completed,today,now,true,cancellationToken);}
+            catch(Exception e) when (!cancellationToken.IsCancellationRequested &&
+                e is System.Data.Common.DbException or TimeoutException or OperationCanceledException)
+            {decision=decision with {Reasons=[..decision.Reasons,"Peer confirmation unavailable."]};}
+        }
+        if (decision.Direction is null && peer is null)
         {
             await AuditIfDueAsync(db, market, underlying.Id, latest.OpenTimeUtc,
                 decision, cancellationToken);
@@ -1005,12 +1013,14 @@ internal sealed partial class MultiMarketPaperTradingService(
         var opening = candles.Take(3).ToArray();
         var openingHigh = opening.Max(value => value.High);
         var openingLow = opening.Min(value => value.Low);
-        selectedEntry=BankNiftyEntrySelectionPolicy.Evaluate(candles,c=>
+        EntryOpportunityReadiness Ready(IndexMomentumDecision c)
         {
             var gate=BankIndexPreQuoteGatePolicy.Evaluate(completed,previous,c.Direction!.Value,atr,
                 openingHigh,openingLow,interval,completedRetest:c.RetestPattern);
             return new(gate.Permitted,gate.RejectionOutcome,gate.Reasons);
-        });
+        }
+        selectedEntry=peer is null ? BankNiftyEntrySelectionPolicy.Evaluate(candles,Ready) :
+            BankNiftyEntrySelectionPolicy.OfferRepeatedTurn(selectedEntry,unclaimed,peer.Turn,peer.Participation,peer.Filled,peer.Regular,Ready);
         decision=new(selectedEntry.Direction,selectedEntry.Confidence,selectedEntry.EntryRoute,selectedEntry.Reasons);
         if(decision.Direction is null)
         {
@@ -1096,14 +1106,18 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
         // Regular banking-index entries use the next monthly contract on an expiry
         // day. Selecting today's contract and rejecting it would strand the market.
+        var isPeerTurn=selectedEntry.EntryRoute==BankNiftyEntrySelectionPolicy.RepeatedPeerTurn;
         var execution = await SelectExecutionInstrumentAsync(db, market,
-            decision.Direction.Value, latest.Close, today, 0,
+            decision.Direction.Value, isPeerTurn?BankNiftyEntrySelectionPolicy.AtmStrike(latest.Close):latest.Close, today, 0,
             cancellationToken);
-        if (execution is null)
+        if (execution is null || (isPeerTurn &&
+            !BankNiftyEntrySelectionPolicy.MatchesResearchContract(today,execution.ExpiryDate,execution.StrikePrice,latest.Close)))
         {
             await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
                 "InstrumentUnavailable", decision.Confidence,
-                ["No current monthly option contract is synchronized."], cancellationToken);
+                [isPeerTurn?
+                    "No matching non-expiry ATM contract within 35 days for the repeated peer turn.":
+                    "No current monthly option contract is synchronized."], cancellationToken);
             return;
         }
         var cooldownAt = timeProvider.GetUtcNow();
