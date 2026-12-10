@@ -8,7 +8,7 @@ using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-public sealed class GrowwHistoricalCandleImporter(TradingDbContext dbContext, IReplayMarketDataRecorder? replayRecorder = null)
+public sealed class GrowwHistoricalCandleImporter(TradingDbContext dbContext)
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
@@ -81,15 +81,6 @@ public sealed class GrowwHistoricalCandleImporter(TradingDbContext dbContext, IR
         try
         {
             if (added.Count > 0) await dbContext.SaveChangesAsync(cancellationToken);
-            if (replayRecorder?.RequiresNativeCheckpoint(instrument, history.Source, intervalSeconds) == true)
-            {
-                var checkpoint = await dbContext.Candles.AsNoTracking().Where(x => x.InstrumentId == instrument.Id &&
-                        x.Source == history.Source && x.IntervalSeconds == intervalSeconds)
-                    .OrderByDescending(x => x.OpenTimeUtc).Take(3000).OrderBy(x => x.OpenTimeUtc).ToArrayAsync(cancellationToken);
-                await replayRecorder.RecordNativeCheckpointAsync(instrument, checkpoint, cancellationToken);
-            }
-            else if (replayRecorder is not null && added.Count > 0)
-                await replayRecorder.RecordNativeCandlesAsync(instrument, added, cancellationToken);
             return added.Count;
         }
         catch (DbUpdateException error) when (retryConcurrentInsert && error.InnerException is PostgresException

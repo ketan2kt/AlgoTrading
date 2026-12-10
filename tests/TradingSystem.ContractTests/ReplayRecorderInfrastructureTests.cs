@@ -85,8 +85,6 @@ public sealed class ReplayRecorderInfrastructureTests
         public void MarkCaptureGap(DateOnly date) => throw new NotSupportedException();
         public Task<HistoricalQuoteArchiveDay> ReadAsync(DateOnly date, CancellationToken token) => throw new NotSupportedException();
     }
-    private static readonly string[] RecorderWorkers =
-        ["GrowwHistoricalFeedCaptureService", "HistoricalAfterMarketBackfillService", "HistoricalPolicyBuildCaptureService"];
     [Theory]
     [InlineData("quotes/2026-11-06-04-30.ndjson.gz", true)]
     [InlineData("quotes/2026-11-06.capture-gap", true)]
@@ -109,23 +107,10 @@ public sealed class ReplayRecorderInfrastructureTests
         Assert.Throws<InvalidOperationException>(() => ReplayBlobStorage.ValidateContainerUri(address));
 
     [Fact]
-    public void RecorderExplicitlyRemovesAllTradingHostedServices()
+    public void LegacyRecorderRoleRemainsRecognizableSoWebsiteCanRefuseStartup()
     {
-        var services = new ServiceCollection();
-        services.AddHostedService<UnexpectedTradingWorker>();
-        ReplayRecorderHosting.RestrictToRecorder(services);
-        var hosted = services.Where(value => value.ServiceType == typeof(IHostedService)).ToArray();
-        Assert.Equal(5, hosted.Length);
-        Assert.DoesNotContain(hosted, value => value.ImplementationType == typeof(UnexpectedTradingWorker));
-        Assert.All(hosted.Where(value => value.ImplementationType is not null), value =>
-            Assert.Contains(value.ImplementationType!.Name, RecorderWorkers));
         Assert.False(ReplayRecorderHosting.IsRecorder(new ConfigurationBuilder().Build()));
         Assert.True(ReplayRecorderHosting.IsRecorder(new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string,string?> { ["ApplicationRole"] = "ReplayRecorder" }).Build()));
-    }
-
-    private sealed class UnexpectedTradingWorker : BackgroundService
-    {
-        protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.CompletedTask;
     }
 }

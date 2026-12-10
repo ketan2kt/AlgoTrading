@@ -189,6 +189,8 @@ public static class DependencyInjection
         services.AddSingleton<PaperDataSource>();
         services.AddSingleton<UpstoxPaperQuoteCache>();
         services.AddSingleton<ProtectionQuoteCache>();
+        services.AddSingleton<IBrokerBookReceiptSink>(p => p.GetRequiredService<ProtectionQuoteCache>());
+        services.AddHostedService<HeldPositionBookWorker>();
         services.AddSingleton<WorkspaceOptionStreamCache>();
         services.AddScoped<IWorkspaceValuationReader, WorkspaceValuationReader>();
         services.AddSingleton<WorkspaceValuationSnapshots>();
@@ -217,26 +219,8 @@ public static class DependencyInjection
         services.AddHostedService(p => p.GetRequiredService<SwingAutomationService>());
         services.AddSingleton<PaperMarketDataGateway>();
         services.AddHostedService<PaperDataContinuityService>();
-        services.AddSingleton<ReplayBlobStorage>();
-        services.AddSingleton<IReplayArchiveCache>(provider => provider.GetRequiredService<ReplayBlobStorage>());
-        services.AddHostedService(provider => provider.GetRequiredService<ReplayBlobStorage>());
-        services.AddSingleton<HistoricalQuoteArchive>();
-        services.AddSingleton<IHistoricalQuoteArchive>(provider => provider.GetRequiredService<HistoricalQuoteArchive>());
-        services.AddHostedService(provider => provider.GetRequiredService<HistoricalQuoteArchive>());
-        services.AddHttpClient(GrowwHistoricalFeedTransport.HttpClientName, client =>
-        {
-            client.BaseAddress = new Uri("https://api.groww.in/");
-            client.Timeout = TimeSpan.FromSeconds(15);
-        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
-            .RedactLoggedHeaders(static _ => true);
-        services.AddOptions<HistoricalFeedCaptureOptions>()
-            .Bind(configuration.GetSection(HistoricalFeedCaptureOptions.SectionName))
-            .Validate(value => value.MaximumInstruments is >= 1 and <= 500 && value.SampleSeconds is >= 1 and <= 2,
-                "Historical feed must fit 1000 price/depth subjects (at most 500 instruments) and use a 1–2 second sample cadence.")
-            .ValidateOnStart();
-        services.AddSingleton<IGrowwHistoricalFeedTransport, GrowwHistoricalFeedTransport>();
-        if (ReplayRecorderHosting.IsRecorder(configuration) || UpstoxIndependentCaptureService.Enabled(configuration) ||
-            !string.IsNullOrWhiteSpace(configuration["ReplayBackup:UpstoxAnalyticsToken"]))
+        services.AddSingleton<LivePriceStreamLease>();
+        if (!string.IsNullOrWhiteSpace(configuration["ReplayBackup:UpstoxAnalyticsToken"]))
         {
             foreach (var name in new[] { UpstoxReplayBackupCapture.ClientName, UpstoxReplayBackupCapture.CatalogClientName })
             services.AddHttpClient(name, client =>
@@ -249,19 +233,10 @@ public static class DependencyInjection
             })
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
                 .RedactLoggedHeaders(static _ => true);
-            services.AddSingleton<UpstoxReplayBackupCapture>();
             services.AddSingleton<UpstoxHistoricalCandleBackup>();
         }
-        services.AddSingleton<ResearchCapturePulse>();
-        services.AddSingleton<GrowwHistoricalFeedCaptureService>();
-        services.AddHostedService(provider => provider.GetRequiredService<GrowwHistoricalFeedCaptureService>());
-        if (UpstoxIndependentCaptureService.Enabled(configuration)) services.AddHostedService<UpstoxIndependentCaptureService>();
-        services.AddHostedService<GrowwReplayReceiptFallback>();
-        services.AddHostedService<HistoricalAfterMarketBackfillService>();
         services.AddScoped<GrowwInstrumentSynchronizer>();
         services.AddScoped<IGrowwInstrumentSynchronizer>(provider =>
-            provider.GetRequiredService<GrowwInstrumentSynchronizer>());
-        services.AddScoped<IHistoricalInstrumentMasterCapturer>(provider =>
             provider.GetRequiredService<GrowwInstrumentSynchronizer>());
         services.AddHostedService<GrowwInstrumentSynchronizationService>();
         services.AddSingleton<MarketDataHealthMonitor>();
@@ -312,17 +287,7 @@ public static class DependencyInjection
         services.AddSingleton<IHeroZeroMonitorReader>(provider => provider.GetRequiredService<HeroZeroMonitorState>());
         services.AddScoped<ITradingWorkspaceReader, EfTradingWorkspaceReader>();
         services.AddScoped<IPaperTradingReportReader, EfPaperTradingReportReader>();
-        services.AddScoped<IHistoricalReplayReportReader, EfHistoricalReplayReportReader>();
-        services.AddScoped<IHistoricalReplayArchiveReader, EfHistoricalReplayArchiveReader>();
-        services.AddScoped<HistoricalNormalReplayComparisonService>();
-        services.AddScoped<HistoricalGapAwareReplayService>();
         services.AddScoped<SessionPolicySettings>();
-        services.AddScoped<IRecordedPaperSessionReader, EfRecordedPaperSessionReader>();
-        services.AddSingleton<IHistoricalPolicyBuildStore, FileHistoricalPolicyBuildStore>();
-        services.AddHostedService<HistoricalPolicyBuildCaptureService>();
-        services.AddSingleton<IHistoricalNormalReplayRunStore, FileHistoricalNormalReplayRunStore>();
-        services.AddSingleton<IHistoricalReplayInputCheckpointStore, FileHistoricalReplayInputCheckpointStore>();
-        services.AddSingleton<FileHistoricalFeedManifestReader>();
         services.AddScoped<ISelfImprovementResearchReader, EfSelfImprovementResearchReader>();
         services.AddScoped<IDailyResearchPipelineV2Reader, EfDailyResearchPipelineV2Reader>();
         services.AddScoped<IDailyTradingDiagnosticsReader, EfDailyTradingDiagnosticsReader>();
@@ -346,7 +311,6 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.AddHostedService(provider => ActivatorUtilities.CreateInstance<GrowwOptionResearchCaptureService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
         services.AddScoped<GrowwHistoricalCandleImporter>();
-        services.AddScoped<GrowwHistoricalResearchImporter>();
         services.AddHostedService(provider => ActivatorUtilities.CreateInstance<GrowwNiftyFuturesMarketDataService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
         services.AddHostedService(provider => ActivatorUtilities.CreateInstance<GrowwSensexFuturesMarketDataService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
         services.AddOptions<HeroZeroOptions>()
@@ -372,8 +336,6 @@ public static class DependencyInjection
                 "Hero Zero paper strategy settings are invalid.")
             .ValidateOnStart();
         services.AddSingleton<TradingEngineEvidenceRecorder>();
-        services.AddSingleton<IReplayMarketDataRecorder>(provider => provider.GetRequiredService<TradingEngineEvidenceRecorder>());
-        services.AddScoped<IReplayObservedInputStore, EfReplayObservedInputStore>();
         services.AddHostedService(provider => provider.GetRequiredService<TradingEngineEvidenceRecorder>());
         services.AddHostedService(provider => ActivatorUtilities.CreateInstance<HeroZeroPaperTradingService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
         services.AddOptions<IntradayExpansionPairOptions>()

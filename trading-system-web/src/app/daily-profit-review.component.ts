@@ -10,7 +10,6 @@ import type { DailyDiagnostics } from './paper-report.service';
 })
 export class DailyProfitReviewComponent {
   readonly report = input.required<DailyDiagnostics>();
-  readonly replay = output<string>();
   protected readonly rows = computed(() => {
     const trades = new Map(this.report().trades.map(t => [t.tradeId, t]));
     return (this.report().profitReview?.trades ?? []).map(review => ({ review, trade: trades.get(review.tradeId) }));

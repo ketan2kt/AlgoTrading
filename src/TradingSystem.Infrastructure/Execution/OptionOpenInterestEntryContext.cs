@@ -18,8 +18,7 @@ internal static class OptionOpenInterestEntryContext
         decimal underlyingPrice,
         decimal underlyingRiskDistance,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken, bool relaxedNiftyEntries = false,
-        TradingEngineEvidenceRecorder? replayEvidence = null)
+        CancellationToken cancellationToken, bool relaxedNiftyEntries = false)
     {
         var snapshots = await db.OptionChainSnapshots.AsNoTracking()
             .Where(value => value.UnderlyingInstrumentId == underlyingInstrumentId &&
@@ -28,12 +27,6 @@ internal static class OptionOpenInterestEntryContext
             .Take(2)
             .Select(value => new { value.Source, value.SourceTimestampUtc, value.ReceivedAtUtc, value.ExpiryDate, value.PayloadJson })
             .ToArrayAsync(cancellationToken);
-        if (replayEvidence is not null)
-            await replayEvidence.RecordCurrentReplaySnapshotAsync("option-interest", "RecordedChain",
-                new { underlyingInstrumentId, direction, underlyingPrice, underlyingRiskDistance, engineAtUtc = nowUtc,
-                    relaxedNiftyEntries, snapshots = snapshots.Select(x => new { x.Source,
-                        x.SourceTimestampUtc, x.ReceivedAtUtc, x.ExpiryDate, strikes = Read(x.PayloadJson) }).ToArray() },
-                cancellationToken);
         if (snapshots.Length == 0)
             return OptionOpenInterestEntryPolicy.Evaluate(direction, underlyingPrice,
                 underlyingRiskDistance, [], relaxedNiftyEntries: relaxedNiftyEntries);

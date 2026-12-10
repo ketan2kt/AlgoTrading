@@ -26,9 +26,6 @@
 
   <ItemGroup>
     <EmbeddedResource Include="RegressionFixtures\*.json" />
-    <Compile Include="../../tools/EntryRunnerReplayStudy/ReplayStudyQuoteCache.cs" Link="ReplayStudyQuoteCache.cs" />
-    <Compile Include="../../tools/EntryRunnerReplayStudy/EntryStudyComparison.cs" Link="EntryStudyComparison.cs" />
-    <Compile Include="../../tools/EntryRunnerReplayStudy/LongHistorySetupStudy.cs" Link="LongHistorySetupStudy.cs" />
   </ItemGroup>
 
 </Project>

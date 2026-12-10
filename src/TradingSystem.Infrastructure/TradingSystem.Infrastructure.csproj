@@ -32,7 +32,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="TradingSystem.ContractTests" />
-    <InternalsVisibleTo Include="EntryRunnerReplayStudy" />
     <InternalsVisibleTo Include="TradingSystem.IntegrationTests" />
   </ItemGroup>
 

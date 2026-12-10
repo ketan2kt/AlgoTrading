@@ -121,17 +121,6 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
             value => value.Request.TradingSymbol == Instrument.TradingSymbol);
     }
 
-    [Fact]
-    public void AfterMarketRepairNeverCompetesWithDaytimePollingAndCatchesPreviousWeekday()
-    {
-        DateTimeOffset Ist(int day, int hour, int minute) => new(2026, 11, day, hour, minute, 0, TimeSpan.FromHours(5.5));
-        Assert.Null(HistoricalAfterMarketBackfillService.DueDate(Ist(4, 15, 59)));
-        Assert.Null(HistoricalAfterMarketBackfillService.DueDate(Ist(4, 8, 45)));
-        Assert.Equal(new DateOnly(2026, 11, 4), HistoricalAfterMarketBackfillService.DueDate(Ist(4, 16, 0)));
-        Assert.Equal(new DateOnly(2026, 11, 3), HistoricalAfterMarketBackfillService.DueDate(Ist(4, 8, 44)));
-        Assert.Equal(new DateOnly(2026, 10, 30), HistoricalAfterMarketBackfillService.DueDate(Ist(2, 7, 0)));
-        Assert.Equal(new DateOnly(2026, 11, 6), HistoricalAfterMarketBackfillService.DueDate(Ist(8, 17, 0)));
-    }
 
     [Fact]
     public void OfficialProtobufPriceDepthAndIndexFieldsDecodeWithObservedSidesAndOi()

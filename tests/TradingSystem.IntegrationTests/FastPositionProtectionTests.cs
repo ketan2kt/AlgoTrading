@@ -189,7 +189,7 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
         }
         analysed.Mark(1400, 1363.50m, f.Clock.Now);
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => staleDb.SaveChangesAsync());
-        await f.VerifyReplayAsync(option.TradingSymbol);
+        await f.VerifyNoReplayWritesAsync();
     }
 
     [DockerFact]
@@ -211,7 +211,7 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
         Assert.Equal(0, closed.PartialExitQuantity);
         Assert.Equal("StopLossHit", closed.Status);
         Assert.Empty(await db.LiveExecutionIntents.ToArrayAsync());
-        await f.VerifyReplayAsync(option.TradingSymbol);
+        await f.VerifyNoReplayWritesAsync();
     }
 
     [DockerFact]
@@ -256,7 +256,7 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
         Assert.Equal(2, f.Journal.Records.Count(x => x.EventType == "OrderFilled"));
         Assert.Equal(1, f.Journal.Records.Count(x => x.EventType == "OrderSubmitted" && x.ClientReference == $"{signal.Id:N}-EXIT"));
         Assert.Empty(await db.LiveExecutionIntents.ToArrayAsync());
-        await f.VerifyReplayAsync(option.TradingSymbol);
+        await f.VerifyNoReplayWritesAsync();
     }
 
     [DockerFact]
@@ -278,7 +278,7 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
     }
 
     [DockerFact]
-    public async Task SlowSharedReplayWriterCannotHoldUpTheCommittedNiftyStop()
+    public async Task EvidenceMaintenanceCannotHoldUpTheCommittedNiftyStop()
     {
         await using var f = await Fixture.CreateAsync();
         await f.AddNiftyAsync();
@@ -297,7 +297,7 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
                 Assert.True(DateTime.UtcNow < limit, "Nifty broker close/result incorrectly waited for replay I/O.");
                 await Task.Delay(20);
             }
-            Assert.False(pending.IsCompleted);
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally { gate.Release(); }
         await pending;
@@ -305,7 +305,7 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
     }
 
     [DockerFact]
-    public async Task SlowSharedReplayWriterCannotHoldUpTheCommittedBankStop()
+    public async Task EvidenceMaintenanceCannotHoldUpTheCommittedBankStop()
     {
         await using var f = await Fixture.CreateAsync();
         var (_, option) = await f.AddMarketAsync("bank-nifty");
@@ -323,7 +323,7 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
                 Assert.True(DateTime.UtcNow < limit, "Critical stop incorrectly waited for replay journal ownership.");
                 await Task.Delay(20);
             }
-            Assert.False(pending.IsCompleted);
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally { gate.Release(); }
         await pending;
@@ -387,7 +387,7 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
             f.wake = new();
             var options = Options.Create(new AutomatedPaperTradingOptions { Enabled = true });
             f.Markets = new(scopes, new NoNetwork(), options, Options.Create(new MarketDataOptions()), f.Clock, f.wake, f.Evidence, NullLogger<MultiMarketPaperTradingService>.Instance, f.Quotes);
-            f.broker = new(new(), f.Journal, f.Clock, f.Evidence);
+            f.broker = new(new(), f.Journal, f.Clock);
             f.Nifty = new(scopes, f.broker, f.broker, new(f.Clock), options, Options.Create(new MarketDataOptions()), f.Clock,
                 f.Evidence, NullLogger<AutomatedPaperTradingService>.Instance, protectionQuotes: f.Quotes);
             await using var scope = f.Services.CreateAsyncScope();
@@ -400,28 +400,19 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
             foreach (var path in Directory.EnumerateFiles(root, "*.json"))
             {
                 var row = JsonSerializer.Deserialize<AnalysisEvidenceRecord>(await File.ReadAllTextAsync(path))!;
-                if (!row.EventType.StartsWith("ReplayInput.", StringComparison.Ordinal)) continue;
-                var frame = JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson)!;
-                if (frame.Engine == "regular" && frame.Series == "decision-events") markets.Add(frame.Market);
+                var parts = row.EventType.Split('.');
+                if (parts.Length == 3 && parts[0] == "EngineEvidence" && parts[2] == "regular") markets.Add(parts[1]);
             }
             return markets;
         }
         public async Task VerifyRegularIntegrityAsync()
         {
-            var frames = new List<ReplayInputFrame>();
-            foreach (var path in Directory.EnumerateFiles(root, "*.json"))
-            {
-                var row = JsonSerializer.Deserialize<AnalysisEvidenceRecord>(await File.ReadAllTextAsync(path))!;
-                if (row.EventType.StartsWith("ReplayInput.", StringComparison.Ordinal))
-                    frames.Add(JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson)!);
-            }
-            foreach (var market in new[] { "nifty", "sensex", "bank-nifty" })
-            {
-                var integrity = ReplayObservedInputReader.Audit(frames.Where(x => x.Market == market).ToArray());
-                Assert.True(integrity.VerifiedObservations > 0, market + " has no linked decisions.");
-                Assert.Equal(0, integrity.UnsupportedObservations);
-                Assert.DoesNotContain(integrity.Issues, x => !x.Contains("not sealed", StringComparison.Ordinal));
-            }
+            var recorded = await RecordedRegularMarketsAsync();
+            Assert.Equal(3, recorded.Count);
+            Assert.Contains("bank-nifty", recorded);
+            Assert.Contains("nifty", recorded);
+            Assert.Contains("sensex", recorded);
+            await VerifyNoReplayWritesAsync();
         }
         public void Observe(Instrument option, decimal ltp, decimal bid)
         {
@@ -433,25 +424,13 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
             await using var scope = Services.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<TradingDbContext>().Instruments.AsNoTracking().SingleAsync(x => x.TradingSymbol == symbol);
         }
-        public async Task VerifyReplayAsync(string symbol)
+        public async Task VerifyNoReplayWritesAsync()
         {
-            var frames = new List<ReplayInputFrame>();
             foreach (var path in Directory.EnumerateFiles(root, "*.json"))
             {
                 var row = JsonSerializer.Deserialize<AnalysisEvidenceRecord>(await File.ReadAllTextAsync(path))!;
-                if (row.EventType.StartsWith("ReplayInput.", StringComparison.Ordinal))
-                    frames.Add(JsonSerializer.Deserialize<ReplayInputFrame>(row.DetailsJson)!);
+                Assert.False(row.EventType.StartsWith("ReplayInput.", StringComparison.Ordinal));
             }
-            var clocks = new List<ReplayExecutionClock>();
-            var integrity = ReplayObservedInputReader.Read(frames, decision =>
-            {
-                if (decision.Inputs.TryGetValue("execution-clock-Exit", out var input))
-                    clocks.Add(JsonSerializer.Deserialize<ReplayExecutionClock>(input.Single().Json)!);
-            });
-            Assert.Equal(0, integrity.UnsupportedObservations);
-            Assert.True(integrity.VerifiedObservations > 0);
-            Assert.Contains(clocks, x => x.AtUtc == Clock.Now && x.Symbol == symbol);
-            Assert.DoesNotContain(integrity.Issues, x => x.Contains("checksum", StringComparison.Ordinal) || x.Contains("chain", StringComparison.Ordinal));
         }
         public async Task<(MarketPaperPosition, Instrument)> AddMarketAsync(string market, bool actual = false)
         {

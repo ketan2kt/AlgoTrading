@@ -175,7 +175,6 @@ internal sealed class EfPaperTradingReportReader(TradingDbContext db, TimeProvid
             .Select(value => new { value.Outcome, value.RegimeConfidence,
                 value.RelativeFuturesVolume, value.FailedConditionsJson })
             .ToListAsync(cancellationToken);
-        var rejectedWithoutOptionPath = evaluations.Count(value => value.Outcome != "PaperPositionOpened");
         var funnel = evaluations.GroupBy(value => value.Outcome)
             .OrderByDescending(group => group.Count())
             .Select(group => new StrategyDecisionFunnel(group.Key, group.Count(),
@@ -196,18 +195,7 @@ internal sealed class EfPaperTradingReportReader(TradingDbContext db, TimeProvid
                 group.Key.WouldPermit, group.Count(), group.Count(value => value.RealisedPnl > 0),
                 group.Sum(value => value.RealisedPnl), group.Average(value => value.RealisedPnl)))
             .ToArray();
-        var replayInputs = baseRows.Select(x =>
-        {
-            regimes.TryGetValue(x.Signal.Id, out var context);
-            var path = sampleLookup.GetValueOrDefault(x.Signal.Id, []).ToList();
-            path.Insert(0, new ReplayPricePoint(x.Signal.MarketDataTimestampUtc, x.Result.EntryPrice));
-            path.Add(new ReplayPricePoint(x.Result.ClosedAtUtc, x.Result.ExitPrice));
-            return new ReplayTradeInput(x.Signal.Id, x.Signal.MarketDataTimestampUtc,
-                x.Result.EntryPrice, x.Result.ExitPrice, x.Result.Quantity, x.Result.RealisedPnl,
-                context?.Regime.ToString() ?? "Unknown", context?.ShadowWouldPermit, path);
-        }).ToArray();
-        var replay = PaperStrategyReplay.Analyze(replayInputs, rejectedWithoutOptionPath);
-        return new(daily, rows, breakdown, funnel, recommendations, research, shadow, replay,
+        return new(daily, rows, breakdown, funnel, recommendations, research, shadow,
             timeProvider.GetUtcNow());
     }
 

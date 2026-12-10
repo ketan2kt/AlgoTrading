@@ -7,7 +7,6 @@
     <header class="mode-banner desk-mode-bar" [class.mode-banner--unavailable]="status.status === 'Unavailable'">
       <strong class="desk-mode-pill">{{ status.mode }}</strong>
       <span class="desk-availability" title="Live execution availability; each market retains its own execution switch.">{{ status.status === 'Unavailable' ? 'System unavailable' : status.liveTradingAvailable ? 'Live available' : 'Live unavailable' }}</span>
-      <app-research-capture-health class="desk-capture-status" [compact]="true" />
       @if (portfolioSummary(); as portfolio) {
         <div class="desk-total-pnl" title="Today's net paper P&L from fully closed trades across Nifty, Sensex and Bank Nifty, including Hero Zero. Excludes open trades and their partial bookings. Not broker-account P&L.">
           <span>All 3 · Closed net P&amp;L</span>
@@ -109,7 +108,6 @@
               @else if (portfolio.stale) { <small class="terminal-total-age">Last saved</small> }
             </div>
           }
-          <app-research-capture-health class="terminal-health" [compact]="true" [iconOnly]="true" />
           <button class="terminal-tools-toggle" type="button" [attr.aria-expanded]="chartToolsOpen" (click)="chartToolsOpen=!chartToolsOpen" aria-label="Chart indicators and decision details" title="Indicators and decision details">Indicators</button>
           <button class="terminal-history-toggle" type="button" (click)="tradeHistoryOpen=!tradeHistoryOpen" [attr.aria-expanded]="tradeHistoryOpen">Trades</button>
           @if (killSwitchActive || status.status === 'Unavailable') { <button type="button" class="bad" (click)="openControls()">{{killSwitchActive ? 'Paper stopped' : 'System unavailable'}}</button> }
@@ -127,7 +125,6 @@
             <button type="button" (click)="reportsOpen=false;openReport()">Performance</button>
             <button type="button" (click)="reportsOpen=false;openPnlReport()">P&amp;L</button>
             <button type="button" (click)="reportsOpen=false;openLogs()">Research logs</button>
-            <button type="button" (click)="reportsOpen=false;openHistoricalReplay()">Historical Replay</button>
           </div>}</div>
           <button type="button" class="desk-alert-settings" (click)="openNarrator()">Narrator</button>
           <button type="button" class="mute-alerts-button" [class.muted]="!narratorVoiceEnabled" (click)="toggleNarratorMute()">{{ narratorVoiceEnabled ? 'Mute alerts' : 'Unmute alerts' }}</button>
@@ -198,7 +195,6 @@
             <section class="instrument-sync-card control-center-card"><div><span>INSTRUMENT MASTER</span><strong>{{ preparedMarketName() }}</strong><p>Refresh broker identifiers when an instrument is unavailable.</p></div><button type="button" [disabled]="instrumentSyncBusy" (click)="synchronizeInstruments()">{{ instrumentSyncBusy ? 'Synchronising…' : 'Synchronise' }}</button></section>
             </details>
             <details class="controls-disclosure"><summary>Session diagnostics <small>Feed, risk &amp; entry readiness</small></summary>
-            <app-research-capture-health />
             @if(workspace; as view){
             <section class="market-strip">
               <article><span>Feed</span><strong [class.good]="view.isFresh" [class.bad]="!view.isFresh">{{ view.feedStatus }}</strong></article>
@@ -222,7 +218,6 @@
         </div>
         }
 
-        @if (replayOpen) { <app-replay-panel [initialDate]="replaySessionDate" (closed)="replayOpen=false" /> }
         @if (swingScannerOpen) { <app-swing-scanner (closed)="swingScannerOpen=false" /> }
       @if (workspace; as view) {
         @if (narratorToasts.length) {
@@ -549,7 +544,6 @@
                         <div><span>Research release stage</span><strong>{{operations.governance.currentStage}} → {{operations.governance.nextStage}}</strong></div>
                         <div><span>Advancement</span><strong [class.good]="operations.governance.advancementPermitted" [class.bad]="!operations.governance.advancementPermitted">{{operations.governance.advancementPermitted ? 'Eligible for review' : 'Held'}}</strong></div>
                         <div><span>Build / configuration</span><strong>{{operations.provenance.buildVersion}} / {{operations.provenance.configurationChecksum}}</strong></div>
-                        <div><span>Replay frames</span><strong>{{operations.replayFrames.length}}</strong></div>
                         <div><span>Backfill</span><strong>{{operations.backfillStatus}}</strong></div>
                       </article>
                       @for (line of operations.dailyDigest; track line) {
@@ -733,30 +727,9 @@
                 <div><span>Early-exit candidates</span><strong>{{report.research.earlyExitCandidates}}</strong></div>
                 <div><span>Giveback candidates</span><strong>{{report.research.profitGivebackCandidates}}</strong></div>
               </article></div>
-              <div class="panel-heading"><div><span>DETERMINISTIC REPLAY</span><strong>Chronological 70/30 training and validation</strong></div></div>
-              <div class="evaluation-table"><article class="evaluation-row">
-                <div><span>Source trades</span><strong>{{report.replay.sourceTrades}}</strong></div>
-                <div><span>Option paths</span><strong>{{report.replay.tradesWithPricePath}}</strong></div>
-                <div><span>Rejected setups without path</span><strong>{{report.replay.rejectedEvaluationsWithoutOptionPath}}</strong></div>
-                <div class="evaluation-reasons"><span>Boundary</span><strong>No P&amp;L is invented for rejected setups without option history.</strong></div>
-              </article></div>
-              <div class="evaluation-table">@for(item of report.replay.variants;track item.code){
-                <article class="evaluation-row">
-                  <div><span>Variant</span><strong>{{item.code}}</strong></div>
-                  <div><span>Coverage</span><strong>{{item.coveredTrades}} trades</strong></div>
-                  <div><span>Training net / expectancy</span><strong [class.good]="item.training.netPnl>=0" [class.bad]="item.training.netPnl<0">{{item.training.netPnl|number:'1.2-2'}} / {{item.training.expectancy|number:'1.2-2'}}</strong></div>
-                  <div><span>Validation net / expectancy</span><strong [class.good]="item.validation.netPnl>=0" [class.bad]="item.validation.netPnl<0">{{item.validation.netPnl|number:'1.2-2'}} / {{item.validation.expectancy|number:'1.2-2'}}</strong></div>
-                  <div><span>Validation PF / drawdown</span><strong>{{item.validation.profitFactor|number:'1.2-2'}} / {{item.validation.maximumDrawdown|number:'1.2-2'}}</strong></div>
-                  <div><span>Out-of-sample verdict</span><strong [class.good]="item.robustness.verdict==='Candidate'" [class.bad]="item.robustness.verdict==='Rejected'">{{item.robustness.verdict==='InsufficientEvidence' ? 'Collecting evidence' : item.robustness.verdict}}</strong></div>
-                  <div><span>Positive validation days</span><strong>{{item.robustness.positiveValidationDays}} / {{item.robustness.validationDays}} ({{item.robustness.positiveDayRate|percent:'1.0-0'}})</strong></div>
-                  <div class="evaluation-reasons"><span>Definition</span><strong>{{item.description}}</strong></div>
-                  <div class="evaluation-reasons"><span>Evidence decision</span><strong>{{item.robustness.reason}}</strong></div>
-                </article>
-              }</div>
-              <details><summary>Replay limitations</summary><ul>@for(item of report.replay.limitations;track item){<li>{{item}}</li>}</ul></details>
               <div class="panel-heading"><div><span>RESEARCH RECOMMENDATIONS</span><strong>Advisory only · never changes strategy automatically</strong></div></div>
               <div class="evaluation-table">@for(item of report.recommendations;track item.code + item.message){
-                <article class="evaluation-row"><div><span>Finding</span><strong>{{item.code}}</strong></div><div><span>Evidence</span><strong>{{item.supportingTrades}} trades</strong></div><div><span>Status</span><strong>{{item.eligibleForExperiment ? 'Eligible for controlled replay' : 'Collecting evidence'}}</strong></div><div class="evaluation-reasons"><span>Recommendation</span><strong>{{item.message}}</strong></div></article>
+                <article class="evaluation-row"><div><span>Finding</span><strong>{{item.code}}</strong></div><div><span>Evidence</span><strong>{{item.supportingTrades}} trades</strong></div><div><span>Status</span><strong>{{item.eligibleForExperiment ? 'Ready for review' : 'Collecting evidence'}}</strong></div><div class="evaluation-reasons"><span>Recommendation</span><strong>{{item.message}}</strong></div></article>
               }</div>
               @if (report.shadowStructure.length) {
                 <div class="panel-heading"><div><span>ENTRY STRUCTURE</span><strong>Results grouped by enforced structure verdict</strong></div></div>
@@ -834,7 +807,7 @@
                 <section class="daily-analysis-section"><div class="daily-analysis-section-heading"><div><h3>All trades</h3></div><small>Gross ₹{{a.summary.grossPnl|number:'1.2-2'}} · Costs ₹{{a.summary.costs|number:'1.2-2'}} · Peak/adverse coverage per row.</small></div>
                   <div class="daily-analysis-table"><table><thead><tr><th>Market / contract</th><th>Entry → exit</th><th>Exit reason</th><th>Gross</th><th>Costs</th><th>Net</th><th>Peak profit</th><th>Max adverse</th></tr></thead><tbody>@for (t of a.trades; track t.tradeId) { <tr><td><strong>{{t.market}} · {{t.symbol}}</strong><small>{{t.strategy}} · {{t.direction}} · {{t.quantity}} qty</small></td><td><strong>{{t.openedAtUtc|date:'HH:mm:ss':'Asia/Kolkata'}}</strong><small>→ {{t.closedAtUtc ? (t.closedAtUtc|date:'HH:mm:ss':'Asia/Kolkata') : 'Open'}}</small></td><td>{{t.exitReason ?? 'Open'}}</td><td>₹{{t.grossPnl|number:'1.0-0'}}</td><td>₹{{t.costs|number:'1.0-0'}}</td><td [class.good]="t.netRealisedPnl>0" [class.bad]="t.netRealisedPnl<0">₹{{t.netRealisedPnl|number:'1.0-0'}}</td><td><strong class="daily-analysis-peak">₹{{t.maximumFavourableExcursion===null?'—':(t.maximumFavourableExcursion|number:'1.0-0')}}</strong><small>{{t.maximumFavourableExcursionAtUtc ? (t.maximumFavourableExcursionAtUtc|date:'HH:mm:ss':'Asia/Kolkata')+' IST' : 'time unavailable'}}</small></td><td><strong class="daily-analysis-adverse">₹{{t.maximumAdverseExcursion===null?'—':(t.maximumAdverseExcursion|number:'1.0-0')}}</strong><small>{{t.maximumAdverseExcursionAtUtc ? (t.maximumAdverseExcursionAtUtc|date:'HH:mm:ss':'Asia/Kolkata')+' IST' : 'time unavailable'}}</small><small class="daily-analysis-coverage">{{t.excursionCoverage}} · {{t.excursionSampleCount}} observations</small></td></tr> } @empty { <tr><td colspan="8">No trades recorded for this session.</td></tr> }</tbody></table></div>
                 </section>
-                <app-session-timeline [report]="a" (replay)="openHistoricalReplay($event)" />
+                <app-session-timeline [report]="a" />
                 @if(a.executionReview?.length){
                   @if(a.livePnl;as total){
                     <details class="daily-analysis-section"><summary>Realised paper vs live · {{total.confirmed}} confirmed closed</summary>
@@ -887,7 +860,7 @@
                     }
                   </details>
                 }
-                <details class="daily-analysis-section"><summary>Profit protection · entry and exit review</summary><app-daily-profit-review [report]="a" (replay)="openHistoricalReplay($event)" /></details>
+                <details class="daily-analysis-section"><summary>Profit protection · entry and exit review</summary><app-daily-profit-review [report]="a" /></details>
                 <details class="daily-analysis-section daily-analysis-flags"><summary>Entry decisions · review flags · data quality @if(a.telemetryWarnings.length){<strong> · {{a.telemetryWarnings.length}} warnings</strong>}</summary>
                   <p>Entry gate events: {{a.summary.acceptedDecisionCount}} passed · {{a.summary.rejectedDecisionCount}} blocked (not unique setups). {{a.summary.noSetupDecisionCount ?? '—'}} no setup · {{a.summary.informationalDecisionCount ?? '—'}} informational · {{a.summary.mirroredDecisionCount ?? '—'}} mirrored.</p>
                   <ul>@for (flag of dailyAnalysisFlags(a); track flag) { <li>{{flag}}</li> }</ul>@if (a.telemetryWarnings.length) { <h4>Data limitations</h4><ul>@for (warning of a.telemetryWarnings; track warning) { <li>{{warning}}</li> }</ul> }

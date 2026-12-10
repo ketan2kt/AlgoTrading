@@ -6,8 +6,7 @@ using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-internal sealed class EfMarketDataPersistence(TradingDbContext dbContext, TimeProvider timeProvider,
-    IReplayMarketDataRecorder? replayRecorder = null)
+internal sealed class EfMarketDataPersistence(TradingDbContext dbContext, TimeProvider timeProvider)
     : IMarketDataPersistence
 {
     public async Task PersistObservationAsync(
@@ -29,21 +28,6 @@ internal sealed class EfMarketDataPersistence(TradingDbContext dbContext, TimePr
         try
         {
             await dbContext.SaveChangesAsync(cancellationToken);
-            if (replayRecorder is not null)
-            {
-                var instrument = await dbContext.Instruments.AsNoTracking().SingleOrDefaultAsync(x => x.Id == value.InstrumentId, cancellationToken);
-                if (instrument is not null)
-                {
-                    if (replayRecorder.RequiresNativeCheckpoint(instrument, value.Source, value.IntervalSeconds))
-                    {
-                        var checkpoint = await dbContext.Candles.AsNoTracking().Where(x => x.InstrumentId == instrument.Id &&
-                                x.Source == value.Source && x.IntervalSeconds == value.IntervalSeconds)
-                            .OrderByDescending(x => x.OpenTimeUtc).Take(3000).OrderBy(x => x.OpenTimeUtc).ToArrayAsync(cancellationToken);
-                        await replayRecorder.RecordNativeCheckpointAsync(instrument, checkpoint, cancellationToken);
-                    }
-                    else await replayRecorder.RecordNativeCandlesAsync(instrument, [candle], cancellationToken);
-                }
-            }
         }
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException
                { SqlState: PostgresErrorCodes.UniqueViolation,

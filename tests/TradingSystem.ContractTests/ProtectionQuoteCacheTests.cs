@@ -5,6 +5,31 @@ namespace TradingSystem.ContractTests;
 
 public sealed class ProtectionQuoteCacheTests
 {
+    [Theory]
+    [InlineData("nifty", "NSE", "NIFTY26DEC26000CE")]
+    [InlineData("bank-nifty", "NSE", "BANKNIFTY26DEC63200PE")]
+    [InlineData("sensex", "BSE", "SENSEX26DEC84000CE")]
+    public void ProtectionWorksWithLiveBooksAloneAndInterestExpires(string market, string exchange, string symbol)
+    {
+        var cache = new ProtectionQuoteCache();
+        var at = DateTimeOffset.FromUnixTimeMilliseconds(1796356880000);
+        var request = new GrowwQuoteRequest(exchange, "FNO", symbol);
+        Assert.Empty(cache.Held(market, at));
+        cache.WatchHeld(market, request, at);
+        Assert.Equal(request, Assert.Single(cache.Held(market, at)));
+        Assert.Empty(cache.Held("other", at));
+        foreach (var source in new[] { "Groww", "Upstox" })
+        {
+            var book = new GrowwQuote(100, at.ToUnixTimeMilliseconds(), 99, 100, 101, 100, null, null, null)
+                { Source = source, ObservedAtUtc = at };
+            ((IBrokerBookReceiptSink)cache).ObserveBrokerBook(request, book, at);
+            Assert.True(cache.TryGetObservation(request, at, out var observation, requiredSource: source));
+            Assert.Equal(at, observation.ReceivedAtUtc);
+            Assert.False(cache.TryGetObservation(request, at.AddSeconds(5), out _, requiredSource: source));
+        }
+        Assert.Empty(cache.Held(market, at.AddSeconds(7)));
+    }
+
     [Fact]
     public void BackupEnvelopeIsNotAnExecutableGrowwBookAndCashUsesTheBrokerClock()
     {

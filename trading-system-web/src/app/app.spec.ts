@@ -231,8 +231,8 @@ describe('App', () => {
     expect(fixture.nativeElement.textContent).not.toContain('Enable loud trade alerts');
     expect(fixture.nativeElement.textContent).not.toContain('Trade alerts on');
     expect(fixture.nativeElement.querySelector('.desk-reports button')?.textContent).toContain('Reports');
-    expect(fixture.nativeElement.querySelectorAll('app-research-capture-health')).toHaveLength(1);
-    expect(fixture.nativeElement.querySelector('.terminal-health')).not.toBeNull();
+    expect(fixture.nativeElement.querySelectorAll('app-research-capture-health')).toHaveLength(0);
+    expect(fixture.nativeElement.querySelector('.terminal-health')).toBeNull();
     expect(fixture.nativeElement.textContent).not.toContain('Add today’s token');
     http.verify();
   });

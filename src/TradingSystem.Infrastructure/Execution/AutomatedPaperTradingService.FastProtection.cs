@@ -33,8 +33,10 @@ internal sealed partial class AutomatedPaperTradingService
         foreach (var open in trades.OpenPositions)
         {
             var option = await db.Instruments.AsNoTracking().SingleOrDefaultAsync(x => x.Id == open.Entry.InstrumentId, token);
-            if (option?.Type is not (InstrumentType.CallOption or InstrumentType.PutOption) ||
-                !protectionQuotes.TryGet(new(option.Exchange, "FNO", option.TradingSymbol), timeProvider.GetUtcNow(), out var quote, open.Entry.UpdatedAtUtc)) continue;
+            if (option?.Type is not (InstrumentType.CallOption or InstrumentType.PutOption)) continue;
+            var contract = new GrowwQuoteRequest(option.Exchange, "FNO", option.TradingSymbol);
+            protectionQuotes.WatchHeld("nifty", contract, timeProvider.GetUtcNow());
+            if (!protectionQuotes.TryGet(contract, timeProvider.GetUtcNow(), out var quote, open.Entry.UpdatedAtUtc)) continue;
             var outcome = $"LiveProtectionDesired:{open.Signal.SignalId:N}";
             var receipt = await db.MarketStrategyAudits.AsNoTracking().Where(x => x.Market == "nifty" && x.Outcome == outcome)
                 .OrderByDescending(x => x.CandleTimeUtc).Select(x => x.ReasonsJson).FirstOrDefaultAsync(token);
@@ -50,7 +52,6 @@ internal sealed partial class AutomatedPaperTradingService
             var reason = NiftyOpenPositionDecisionPolicy.ResolveExit(open.Entry.Direction, price, stop, open.Target,
                 TimeOnly.FromDateTime(local.DateTime), ParseTime(options.Value.ForcedExit), true, true, manual, kill,
                 false, false, false);
-            using var cycle = evidenceRecorder.BeginReplayCycle("nifty", "regular", "management", timeProvider.GetUtcNow(), deferExecutionClocks: true);
             await CompleteCloseAsync(scope.ServiceProvider, trades, open, option, price, reason, false, false,
                 new(false, 0m, []), token, quote);
         }

@@ -1,6 +1,6 @@
 <section aria-label="Profit retention and entry exit review">
   <header><div><span>OUTCOME ATTRIBUTION</span><h3>Where did the profit go?</h3></div>
-    <button type="button" (click)="replay.emit(report().tradingDate)">Compare in replay</button></header>
+  </header>
   @if (report().profitReview; as review) {
     <div class="markets">
       @for (m of review.markets; track m.market) {
@@ -46,6 +46,6 @@
           </details></td></tr>
       }} @empty {<tr><td colspan="4">No trades recorded for this session.</td></tr>}
     </tbody></table></div>
-    <p class="note">Use the existing paper-vs-live section for fill differences and charges. Compare in replay opens this date in Historical Replay: use the same data, costs and coverage for both strategies, and inspect missed winners as well as avoided losses. No comparison runs automatically.</p>
+    <p class="note">Use the paper-vs-live section for fill differences and charges.</p>
   } @else { <p>Outcome attribution is unavailable for this report. Existing trade and execution evidence remains below.</p> }
 </section>
