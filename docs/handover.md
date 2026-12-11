@@ -1,5 +1,12 @@
 # Current handover — 11 December 2026
 
+## Sensex trail research and all-index exit labels
+
+Website-only rollout authorized after successful main CI. All 47 focused backend tests, 27 UI tests and the production frontend build passed locally. [Release workflow](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) records deployment status; CI success alone is not deployment completion.
+
+11 December: retaining the existing strategy. A 70% floor conditioned on a confirmed underlying reversal changed none of today's seven Sensex exits. The one earlier recorded winner with overlapping protection and reversal evidence (9 December 14:13, 84,400 CE) would have exited early for approximately ₹349 less using observed last trades and BSE paper costs. Do not treat gains from minute-price simulations as booked gains.
+The dashboard, reports and exit notifications now distinguish a verified trailing-stop exit (Trail SL) from an original stop (SL). Older exits without proof keep their original label. No fills, engine rules, stored exit reasons or broker settings changed.
+
 ## Bank Nifty / Sensex entry corrections — combined website release
 
 Website rollout authorized after successful main CI. [Release workflow](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml). Production status must be read from the workflow, not inferred from this handover.

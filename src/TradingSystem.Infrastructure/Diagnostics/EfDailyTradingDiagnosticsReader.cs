@@ -392,6 +392,9 @@ internal sealed class EfDailyTradingDiagnosticsReader(
         var fills = fillRows.GroupBy(x => x.ClientReference).ToDictionary(g => g.Key,g => g.Min(x => x.OccurredAtUtc));
         var journal = fillRows.GroupBy(x=>x.ClientReference).ToDictionary(g=>g.Key,g=>g.MaxBy(x=>x.Sequence)!.PayloadJson);
         var positionMap = marketPositions.ToDictionary(x=>x.Id);
+        trades = trades.Select(t => t with { ExitDisplayLabel = positionMap.TryGetValue(t.TradeId, out var p)
+            ? StopExitLabel.ForPosition(p) : t.SignalId is { } id && t.ClosedAtUtc is { } closed
+                ? StopExitLabel.ForNifty(t.ExitReason, closed, protection[id]) : null }).ToList();
         var economics = audits.Select(a=>LiveFillPnl.Parse(a.Outcome,a.ReasonsJson))
             .OfType<LiveFillPnl.Observation>().ToLookup(x=>x.Source);
         var keys = trades.Where(t => !intents.ContainsKey(t.SignalId ?? t.TradeId))

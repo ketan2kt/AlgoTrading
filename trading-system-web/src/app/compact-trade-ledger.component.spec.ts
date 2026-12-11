@@ -26,6 +26,18 @@ describe('compact trade ledger',()=>{
     expect(el.querySelector('.status-detail')?.textContent).toContain('BankNiftyConfirmedTrail');
     expect(JSON.stringify(t)).toBe(before);
   });
+  it.each(['nifty','sensex','bank-nifty'])('labels a proven trailed loss, not a profitable original stop, on %s', market=>{
+    const f=TestBed.createComponent(CompactTradeLedgerComponent);
+    f.componentRef.setInput('market',market);
+    f.componentRef.setInput('trades',[
+      {...trade(),signalId:'trailed',lifecycleStatus:'StopLossHit',exitDisplayLabel:'Trail SL',realisedPnl:-91},
+      {...trade(),signalId:'initial',lifecycleStatus:'StopLossHit',exitDisplayLabel:null,realisedPnl:250},
+      {...trade(),signalId:'bank',lifecycleStatus:'BankNiftyConfirmedTrail'},
+    ]);f.detectChanges();
+    const buttons=Array.from((f.nativeElement as HTMLElement).querySelectorAll('button.status'));
+    expect(buttons.map(b=>b.textContent?.trim())).toEqual(['Trail SL','SL','Trail SL']);
+    expect(buttons[0].getAttribute('aria-label')).toBe('Trail SL');
+  });
   it('uses the open net estimate including partials, then the final net in the same cell',()=>{
     const f=TestBed.createComponent(CompactTradeLedgerComponent);
     const t={...trade(),exitTimeUtc:null,exitPrice:null,lifecycleStatus:'Active',realisedPnl:1000,unrealisedPnl:500,

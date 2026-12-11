@@ -42,6 +42,7 @@ export interface WorkspaceTradeOverlay {
   executionCapitalExposure: number | null;
   rejectionReasons: string[];
   lifecycleStatus: string;
+  exitDisplayLabel?: string | null;
   currentOptionPrice: number | null;
   exitPrice: number | null;
   realisedPnl: number | null;

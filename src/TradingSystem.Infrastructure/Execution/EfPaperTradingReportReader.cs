@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using TradingSystem.Application.Execution;
 using TradingSystem.Infrastructure.Persistence;
+using TradingSystem.Infrastructure.Diagnostics;
 
 namespace TradingSystem.Infrastructure.Execution;
 
@@ -84,6 +85,7 @@ internal sealed class EfPaperTradingReportReader(TradingDbContext db, TimeProvid
         var regimes = regimeRows.GroupBy(x => x.SignalId)
             .ToDictionary(group => group.Key,
                 group => group.OrderByDescending(x => x.RecordedAtUtc).First());
+        var exitLabels = await StopExitLabel.ReadNiftyAsync(db, baseRows.Select(x => x.Result), cancellationToken);
         var rows = baseRows.Select(x => new PaperTradeHistoryItem(x.Result.SignalId, x.Result.TradingSymbol,
                 x.Signal.Direction.ToString(), x.Result.Quantity, x.Result.EntryPrice, x.Result.ExitPrice,
                 x.Result.RealisedPnl, x.Result.ExitReason, x.Signal.MarketDataTimestampUtc,
@@ -102,7 +104,7 @@ internal sealed class EfPaperTradingReportReader(TradingDbContext db, TimeProvid
                             value.ObservedAtUtc, value.Price)).ToArray(),
                     followUpLookup.GetValueOrDefault(x.Signal.Id, []))),
                 context?.ShadowStructureState, context?.ShadowTrendQuality,
-                context?.ShadowWouldPermit))
+                context?.ShadowWouldPermit, exitLabels.GetValueOrDefault(x.Signal.Id)))
             .ToList();
         var marketRows = await (from position in db.MarketPaperPositions.AsNoTracking()
             join instrument in db.Instruments.AsNoTracking()
@@ -146,7 +148,7 @@ internal sealed class EfPaperTradingReportReader(TradingDbContext db, TimeProvid
                         .Where(value => value.ObservedAtUtc >= x.Position.OpenedAtUtc &&
                                         value.ObservedAtUtc <= x.Position.ClosedAtUtc!.Value)
                         .ToArray(),
-                    sensexFollowUps.GetValueOrDefault(x.Position.Id, []))), null, null, null);
+                    sensexFollowUps.GetValueOrDefault(x.Position.Id, []))), null, null, null, StopExitLabel.ForPosition(x.Position));
         }));
         rows = rows.OrderByDescending(value => value.ExitTimeUtc).Take(1000).ToList();
         var daily = rows.GroupBy(value => DateOnly.FromDateTime(

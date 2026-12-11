@@ -238,6 +238,7 @@ internal sealed class EfTradingWorkspaceReader(
             })
             .ToDictionaryAsync(value => value.SignalId, cancellationToken);
         var automation = paperAutomation.GetCurrent();
+        var exitLabels = await StopExitLabel.ReadNiftyAsync(dbContext, tradeResults.Values, cancellationToken);
         var legacyOverlays = signalRows.Select(value =>
         {
             risk.TryGetValue(value.Id, out var decision);
@@ -299,6 +300,7 @@ internal sealed class EfTradingWorkspaceReader(
                 result?.ClosedAtUtc,
                 excursion.MaximumProfit,
                 excursion.MaximumLoss,
+                ExitDisplayLabel: exitLabels.GetValueOrDefault(value.Id),
                 StrategyPremiumStop: automation.ActiveSignalId == value.Id ? automation.StopLoss : null,
                 EntryEvidence: ReadEvidence(value.ReasonsJson, "supporting"),
                 GrossRealisedPnl: result?.GrossPnl,
@@ -354,7 +356,7 @@ internal sealed class EfTradingWorkspaceReader(
                 ExitBreakdown: isActive ? null : WorkspaceExitBreakdownBuilder.FromPosition(value),
                 OpenPnlEstimate: isActive && definition.InstrumentType == InstrumentType.Index
                     ? WorkspaceOpenPnl.FromPosition(value, definition.Exchange) : null,
-                PositionAtUtc: value.UpdatedAtUtc);
+                PositionAtUtc: value.UpdatedAtUtc, ExitDisplayLabel: StopExitLabel.ForPosition(value));
         }).ToArray();
         var overlays = market == "nifty"
             ? legacyOverlays.Concat(marketOverlays.Where(value =>

@@ -5,7 +5,7 @@ public sealed record PaperTradeHistoryItem(Guid SignalId, string Contract, strin
     DateTimeOffset SignalTimeUtc, DateTimeOffset ExitTimeUtc, string Strategy,
     string Regime, int DaysToExpiry, PaperTradingCostBreakdown Costs,
     TradeExitQualityMetrics ExitQuality, string? ShadowStructureState,
-    decimal? ShadowTrendQuality, bool? ShadowWouldPermit);
+    decimal? ShadowTrendQuality, bool? ShadowWouldPermit, string? ExitDisplayLabel = null);
 
 public sealed record DailyPaperPerformance(DateOnly Date, int Trades, int Wins, int Losses,
     decimal NetPnl, decimal GrossProfit, decimal GrossLoss, decimal WinRate,

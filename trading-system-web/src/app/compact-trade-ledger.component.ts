@@ -17,7 +17,7 @@ import {quoteFresh,quoteLabel} from './workspace-valuation';
           <tbody>
             @for (t of group.trades; track t.signalId) {
               <tr [id]="'position-'+t.signalId" tabindex="-1" [class.open-position]="!t.exitTimeUtc">
-                <td><button type="button" class="status" [attr.aria-expanded]="expandedStatus===t.signalId" [attr.aria-label]="t.lifecycleStatus" (click)="expandedStatus=expandedStatus===t.signalId ? null : t.signalId">{{shortStatus(t.lifecycleStatus)}}</button></td>
+                <td><button type="button" class="status" [attr.aria-expanded]="expandedStatus===t.signalId" [attr.aria-label]="t.exitDisplayLabel ?? t.lifecycleStatus" (click)="expandedStatus=expandedStatus===t.signalId ? null : t.signalId">{{t.exitDisplayLabel ?? shortStatus(t.lifecycleStatus)}}</button></td>
                 <td class="number net" [class.good]="(net(t) ?? 0)>0" [class.bad]="(net(t) ?? 0)<0" [title]="t.exitTimeUtc ? 'Final realised net P&L' : 'Estimated net including booked partials and closing costs · '+(t.quoteMark?.provider ?? 'No provider')"><strong>{{signed(net(t))}}</strong>@if(!t.exitTimeUtc){ <small> · {{quoteLabel(t)}}</small> }</td>
                 <td><strong>{{contract(t)}}</strong></td>
                 <td class="number">{{t.fillPrice | number:'1.2-2'}}</td>
@@ -68,10 +68,10 @@ export class CompactTradeLedgerComponent {
   shortStatus(status:string){
     const key=status.replace(/[\s·_-]/g,'').toLowerCase();
     if(key.startsWith('active'))return key.includes('unavailable')?'Open · no quote':'Open';
-    const labels:Record<string,string>={bankniftyconfirmedtrail:'Trail',stoplosshit:'SL',slhit:'SL',
+    const labels:Record<string,string>={bankniftyconfirmedtrail:'Trail SL',stoplosshit:'SL',slhit:'SL',
       underlyingtrendinvalidated:'Trend break',trendreversalexit:'Trend break',failedsetupexit:'Setup exit',targethit:'Target',
       manualexit:'Manual',manualclose:'Manual',sessionclose:'Session end',sessionend:'Session end',
-      profitprotection:'Profit lock',profitprotectionexit:'Profit lock',trailingstophit:'Trail'};
+      profitprotection:'Profit lock',profitprotectionexit:'Profit lock',trailingstophit:'Trail SL',stoploss:'SL'};
     return labels[key] ?? status.replace(/([a-z])([A-Z])/g,'$1 $2');
   }
 }

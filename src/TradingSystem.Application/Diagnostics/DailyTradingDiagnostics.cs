@@ -165,6 +165,7 @@ public sealed record DailyTradingTrade(
     string ExcursionCoverage = "Unknown",
     int ExcursionSampleCount = 0)
 {
+    public string? ExitDisplayLabel { get; init; }
     public IReadOnlyList<DailyProtectionReceipt> ProtectionReceipts { get; init; } = [];
 }
 

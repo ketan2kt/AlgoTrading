@@ -12,7 +12,7 @@ export function marketCodeForSnapshot(snapshot: Pick<TradingWorkspaceSnapshot, '
 export function tradeAlertTransition(previous: string | undefined, current: string): TradeAlertKind | null {
   if (!previous) return 'entry';
   if (previous === current) return null;
-  return ['SL hit', 'Target hit', 'Time exit', 'Emergency exit', 'Trend reversal exit', 'Closed',
+  return ['BankNiftyConfirmedTrail', 'TrailingStopHit', 'SL hit', 'Target hit', 'Time exit', 'Emergency exit', 'Trend reversal exit', 'Closed',
     'StopLossHit', 'TargetHit', 'FastFailureExit', 'StaleExit', 'TimeExit'].includes(current)
     ? 'exit' : null;
 }

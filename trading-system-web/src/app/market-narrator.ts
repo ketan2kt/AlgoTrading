@@ -172,9 +172,9 @@ function detectTradeEvents(name: string, previous: TradingWorkspaceSnapshot,
     if (before && before.lifecycleStatus !== trade.lifecycleStatus && isClosedStatus(trade.lifecycleStatus)) {
       const result = (trade.realisedPnl ?? 0) >= 0 ? 'profit' : 'loss';
       add('trade', 'critical', `exit:${trade.signalId}:${trade.lifecycleStatus}:${trade.exitTimeUtc}`,
-        `${name} exit. ${spokenExit(trade.lifecycleStatus)}. ${result} ${money(Math.abs(trade.realisedPnl ?? 0))}.`,
+        `${name} exit. ${spokenExit(trade.exitDisplayLabel ?? trade.lifecycleStatus)}. ${result} ${money(Math.abs(trade.realisedPnl ?? 0))}.`,
         `Exit ${price(trade.exitPrice)}; ${trade.strategy}`, trade.exitTimeUtc ?? current.observedAtUtc,
-        alertParts(symbol, alertExit(trade.lifecycleStatus), trade.exitPrice == null ? null : `Exit ${rupeePrice(trade.exitPrice)}`,
+        alertParts(symbol, alertExit(trade.exitDisplayLabel ?? trade.lifecycleStatus), trade.exitPrice == null ? null : `Exit ${rupeePrice(trade.exitPrice)}`,
           trade.realisedPnl == null ? null : signedRupees(trade.realisedPnl)));
     }
     if (before && trade.fillPrice !== null && before.stopLoss !== trade.stopLoss) {
@@ -616,11 +616,12 @@ function istMinute(time: string): number {
 }
 
 function isClosedStatus(status: string): boolean {
-  return ['SL hit', 'Target hit', 'Time exit', 'Emergency exit', 'Trend reversal exit', 'Closed',
+  return ['BankNiftyConfirmedTrail', 'TrailingStopHit', 'SL hit', 'Target hit', 'Time exit', 'Emergency exit', 'Trend reversal exit', 'Closed',
     'StopLossHit', 'TargetHit', 'FastFailureExit', 'StaleExit', 'TimeExit'].includes(status);
 }
 
 function spokenExit(status: string): string {
+  if (status === 'Trail SL') return 'trailing stop hit';
   if (status === 'SL hit') return 'stop loss hit';
   if (status === 'Target hit') return 'target or profit objective reached';
   if (status === 'StopLossHit') return 'stop loss hit';
@@ -659,6 +660,7 @@ function alertContract(trade: WorkspaceTradeOverlay): string {
 }
 
 function alertExit(status: string): string {
+  if (status === 'Trail SL') return status;
   if (status === 'SL hit' || status === 'StopLossHit') return 'SL hit';
   if (status === 'Target hit' || status === 'TargetHit') return 'Target hit';
   if (status === 'Closed') return 'Closed';
