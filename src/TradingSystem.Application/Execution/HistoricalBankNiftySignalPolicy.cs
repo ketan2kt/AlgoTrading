@@ -117,6 +117,11 @@ public sealed class HistoricalBankNiftySignalPolicy(
             ? (DateTimeOffset?)lastSameSide.ExitAtUtc : null;
         if (!BankNiftyEntryStructurePolicy.Evaluate(current, direction, atr,
                 candleIntervalSeconds, asOf, oppositeFailedExit, sameSideFailedExit, decision.EntryRoute, previousExit).Permitted) return [];
+        if (sameSideFailedExit is { } failed && !frame.ClosedTrades.Any(t =>
+                !t.IsPartialExit && t.Strategy == BankNiftyFailedSetupCooldownPolicy.Strategy &&
+                t.ExitAtUtc > failed && t.ExitAtUtc <= asOf) &&
+            !BankNiftyEntryStructurePolicy.CheckFailedCountertrendRetry(current, direction, candleIntervalSeconds,
+                asOf, lastSameSide!.EntryAtUtc, failed, decision.EntryRoute).Permitted) return [];
         if (!OptionOpenInterestEntryPolicy.Evaluate(direction, session[^1].Close,
                 atr, frame.LatestOptionChain?.Strikes ?? [],
                 frame.PreviousOptionChain?.Strikes ?? []).Permitted) return [];

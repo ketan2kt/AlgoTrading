@@ -1,4 +1,10 @@
-# Current handover — 10 December 2026
+# Current handover — 11 December 2026
+
+## Bank Nifty / Sensex entry corrections — combined website release
+
+Website rollout authorized after successful main CI. [Release workflow](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml). Production status must be read from the workflow, not inferred from this handover.
+
+Bank now retires a stale rejected price when a genuinely new move is confirmed, and distinguishes a fresh countertrend pullback from a repeat of the same failed reversal. Two 11 December Bank puts totaling −₹7,363.53 fail the revised test, including when evaluated sequentially. The missed midday 63,800 CE models +₹23,994.17 after costs if filled, +₹20,154.17 with a minute's delay and five times the slippage; neither is a verified full-day result. Sixteen comparable dated Bank windows retained all 82 winners and the same ₹79,858.30 net. The Sensex correction remains; Nifty, risk and exits unchanged. [Receipts, assumptions and dated comparison](dec11-entry-restoration.md). The old Bank policy performed worse; do not roll back the entire strategy. No deployment.
 
 ## Shared Nifty entry release and the other two markets
 

@@ -1,0 +1,42 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-11T16:55:48.5083754+05:30",
+  "market": "sensex",
+  "from": "2026-12-11",
+  "to": "2026-12-11",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 7,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 7,
+  "sessions": [
+    {
+      "Date": "2026-12-11",
+      "RegularEntries": 7
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 4,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex controlled early pullback",
+      "count": 1,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex directional pullback participation",
+      "count": 1,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex persistent directional thesis",
+      "count": 1,
+      "removed": false
+    }
+  ],
+  "limitation": "Strategy-label inventory only; no named strategy is removed. A specific persistent same-side re-entry can now be rejected. Positions or returns are not estimated from these counts; see the 11 December handover for actual ledger, gate tests and comparison limits."
+}

@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-11T16:55:48.5083754+05:30",
+  "market": "bank-nifty",
+  "from": "2026-12-11",
+  "to": "2026-12-11",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 6,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 6,
+  "sessions": [
+    {
+      "Date": "2026-12-11",
+      "RegularEntries": 6
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Bank index directional breakout",
+      "count": 6,
+      "removed": false
+    }
+  ],
+  "limitation": "Strategy-label inventory only. No strategy removed. A failed countertrend breakout or pullback retry needs fresh evidence; a confirmed independent price leg can retire an earlier rejection. See docs/dec11-entry-restoration.md for date-by-date comparisons, the actual receipt check and the conditional midday exit model."
+}

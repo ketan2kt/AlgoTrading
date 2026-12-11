@@ -537,7 +537,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                           ? executionInstrument.Type == InstrumentType.CallOption
                           : executionInstrument.Type == InstrumentType.PutOption)
                 orderby priorPosition.ClosedAtUtc descending
-                select new { priorPosition.ClosedAtUtc, priorPosition.Status, priorPosition.Strategy,
+                select new { priorPosition.OpenedAtUtc, priorPosition.ClosedAtUtc, priorPosition.Status, priorPosition.Strategy,
                     priorPosition.RealisedPnl, priorPosition.EntryPrice, priorPosition.Quantity };
             var priorSameDirectionPosition = await sameDirectionExits.FirstOrDefaultAsync(cancellationToken);
             var priorSameDirectionExit = priorSameDirectionPosition?.ClosedAtUtc;
@@ -566,9 +566,11 @@ internal sealed partial class MultiMarketPaperTradingService(
             }
             var persistentDirectionalContext = persistentDirectionalEntry || (marketStateV2 is not null &&
                 ProfessionalTradeFramework.Map(marketStateV2) == ProfessionalTradeRegime.Directional);
-            var reentry = StructuralReentryPolicy.Evaluate(priceBars
+            var reentry = StructuralReentryPolicy.EvaluateSensex(priceBars
                     .Where(bar => bar.OpenTimeUtc.AddSeconds(interval) <= now).ToArray(),
-                decision.Direction.Value, priorSameDirectionExit, persistentDirectionalContext);
+                decision.Direction.Value, priorSameDirectionExit, persistentDirectionalContext,
+                persistentDirectionalEntry && !priorIsSpecialty && priorSameDirectionPosition?.RealisedPnl > 0m
+                    ? priorSameDirectionPosition.OpenedAtUtc : null, interval);
             // A persistent thesis is not fresh post-exit evidence. Continuation bases remain eligible.
             if (!reentry.Permitted)
             {
@@ -1076,7 +1078,10 @@ internal sealed partial class MultiMarketPaperTradingService(
                     prior.Status != "Active" && prior.ClosedAtUtc >= sessionStartUtc &&
                     prior.ClosedAtUtc <= now && instrument.Type == sameSideType
                 orderby prior.ClosedAtUtc descending
-                select new { prior.ClosedAtUtc, prior.Status, prior.RealisedPnl }).FirstOrDefaultAsync(cancellationToken);
+                select new { prior.OpenedAtUtc, prior.ClosedAtUtc, prior.Status, prior.RealisedPnl,
+                    LaterRegularExit = db.MarketPaperPositions.Any(p => p.Market == market.Code &&
+                        p.Strategy == BankNiftyFailedSetupCooldownPolicy.Strategy &&
+                        p.ClosedAtUtc > prior.ClosedAtUtc && p.ClosedAtUtc <= now) }).FirstOrDefaultAsync(cancellationToken);
             var sameSideFailedExit = lastSameSide is { Status: BankNiftyFailedSetupCooldownPolicy.FailedExit,
                 RealisedPnl: < 0m } ? lastSameSide.ClosedAtUtc : null;
             var oppositeFailedExit = await (from prior in db.MarketPaperPositions.AsNoTracking()
@@ -1088,6 +1093,9 @@ internal sealed partial class MultiMarketPaperTradingService(
                 select prior.ClosedAtUtc).FirstOrDefaultAsync(cancellationToken);
             var structure = BankNiftyEntryStructurePolicy.Evaluate(completed, decision.Direction.Value,
                 atr, interval, now, oppositeFailedExit, sameSideFailedExit, selectedEntry.EntryRoute, priorBankExit);
+            if (structure.Permitted && sameSideFailedExit.HasValue && lastSameSide is { LaterRegularExit: false })
+                structure = BankNiftyEntryStructurePolicy.CheckFailedCountertrendRetry(completed,
+                    decision.Direction.Value, interval, now, lastSameSide.OpenedAtUtc, sameSideFailedExit, selectedEntry.EntryRoute);
             if (!structure.Permitted)
             {
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,

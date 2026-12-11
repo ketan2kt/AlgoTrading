@@ -29,7 +29,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     private SensexContinuationHold? continuationHold;
     public bool ProductionPolicyParityVerified => settings.IntervalSeconds is 60 or 300;
     public string? ObservedInputClockVersion => HistoricalObservedEvaluation.ClockVersion;
-    public string CodeVersion => "sensex-normal-entry-v9-confirmation-ready/" + SensexStalledTrendEntryPolicy.Version +
+    public string CodeVersion => "sensex-normal-entry-v10-causal-profitable-reset/" + SensexStalledTrendEntryPolicy.Version +
         "/" + SensexWeakRetryEntryPolicy.Version + "/" + SensexMaturePullbackConfirmationPolicy.Version +
         "/" + OptionRiskBudgetPolicy.Version + "/" + SensexEntrySelectionPolicy.Version +
         "/" + MorningOpeningContextPolicy.Version + "/" + SensexContinuationEntryPolicy.Version + "/" + SensexBreakoutAtFill.Version;
@@ -121,7 +121,9 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
             !SensexMorningThesisReentryPolicy.AllowsEntry(time, true, priorExit)) return new([], "MorningThesisReentry");
         var persistent = selection.PersistentDirectional ||
             ProfessionalTradeFramework.Map(state) == ProfessionalTradeRegime.Directional;
-        if (!StructuralReentryPolicy.Evaluate(bars, direction, priorExit, persistent).Permitted) return new([], "StructuralReentry");
+        if (!StructuralReentryPolicy.EvaluateSensex(bars, direction, priorExit, persistent,
+                selection.PersistentDirectional && priorSame is { NetPnl: > 0 } && !Specialty(priorSame.Strategy)
+                    ? priorSame.EntryAtUtc : null, settings.IntervalSeconds).Permitted) return new([], "StructuralReentry");
         var sessionOpen = new DateTimeOffset(tradingDate.ToDateTime(SensexStalledTrendEntryPolicy.CashSessionOpen),
             IndiaOffset);
         var priorRegular = frame.ClosedTrades.Where(value => IsSide(value.Symbol, direction) &&

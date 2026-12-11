@@ -71,6 +71,30 @@ public sealed class BankNiftyPullbackOpportunityPolicyTests
             bars.Add(new(Start.AddMinutes(bars.Count),open,high,low,close));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndependentRetestRetiresAnActuallyBlockedRetryWithoutReturningToOriginalQuote(bool mirror)
+    {
+        var bars = Recorded().ToList(); // Existing 13:34 rejected impulse; high 63276.80.
+        var previousExit = Start.AddMinutes(-11);
+        Assert.False(Check(bars, mirror, previousExit).Permitted);
+        for (var i = 0; i < 5; i++)
+        {
+            var open = 63281m + i * 5m;
+            Add(open, open + 6m, open - 1m, open + 5m);
+            Assert.False(Check(bars, mirror, previousExit).Permitted);
+        }
+        Add(63306m, 63308m, 63298m, 63300m);
+        Assert.False(Check(bars, mirror, previousExit).Permitted);
+        Add(63301m, 63313m, 63300m, 63312m);
+        Assert.True(Check(bars, mirror, previousExit).Permitted);
+        Add(63312m, 63317m, 63311m, 63316m);
+        Assert.True(Check(bars, mirror, previousExit).Permitted);
+        void Add(decimal o, decimal h, decimal l, decimal c) =>
+            bars.Add(new(Start.AddMinutes(bars.Count), o, h, l, c));
+    }
+
     [Fact]
     public void FirstEntryAndNewPostExitOpportunityDoNotBorrowOldStretchedState()
     {

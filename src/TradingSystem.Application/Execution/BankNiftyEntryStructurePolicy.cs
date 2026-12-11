@@ -9,11 +9,12 @@ public sealed record BankNiftyEntryStructureDecision(bool Permitted, string? Rej
 
 public static class BankNiftyEntryStructurePolicy
 {
-    public const string Version = "bank-entry-structure-v3-retry-drift-anchor";
+    public const string Version = "bank-entry-structure-v5-failed-thesis-retry";
     public const string OpposingLevel = "BankNiftyCountertrendLevel";
     public const string MarginalBreak = "BankNiftyMarginalBreak";
     public const string FailedFlip = "BankNiftyFailedFlipUnconfirmed";
     public const string FailedRetry = "BankNiftyFailedRetryUnconfirmed";
+    public const string FailedCountertrendRetry = "BankNiftyFailedCountertrendRetry";
     public const string ExtendedImpulse = "BankNiftyExtendedImpulse";
     public const string UnresetOpportunity = "BankNiftyStretchedRetryUnreset";
     private const decimal CompactRetryBaseAtr = 1.5m;
@@ -121,6 +122,48 @@ public static class BankNiftyEntryStructurePolicy
             return new(false, MarginalBreak, [string.Create(CultureInfo.InvariantCulture,
                 $"Breakout cleared its local pivot by only {clearance / atr:F2} ATR against the prior hour. Wait for a completed five-minute break.")]);
         return Allowed;
+    }
+
+    public static BankNiftyEntryStructureDecision CheckFailedCountertrendRetry(
+        IReadOnlyList<StrategyPriceBar> bars, Direction side, int seconds, DateTimeOffset asOf,
+        DateTimeOffset? previousFailedEntry, DateTimeOffset? previousFailedExit, string entryRoute)
+    {
+        // Renaming a second attempt from breakout to pullback is not fresh reversal evidence.
+        // Other entry families keep their own confirmation.
+        var early = entryRoute == EarlyContinuationEntryPolicy.Strategy;
+        if ((!early && entryRoute != "momentum-breakout") || previousFailedEntry is not { } entry || previousFailedExit is not { } exit ||
+            entry >= exit || exit > asOf || seconds is not (60 or 300)) return Allowed;
+        var interval = TimeSpan.FromSeconds(seconds);
+        var closed = bars.Where(b => b.OpenTimeUtc + interval <= asOf).ToArray();
+        var atEntry = closed.TakeWhile(b => b.OpenTimeUtc + interval <= entry).ToArray();
+        if (atEntry.Length == 0 || closed[^1].OpenTimeUtc <= exit ||
+            SharedMarketContextPolicy.Analyze(closed, seconds).Direction is not { } thesis ||
+            thesis == side || SharedMarketContextPolicy.Analyze(atEntry, seconds).Direction != thesis)
+            return Allowed;
+        // Use the conservative completed-candle range overlapping the failed attempt.
+        // Never substitute a partial range when any bar is absent.
+        var attempt = closed.Where(b => b.OpenTimeUtc + interval > entry && b.OpenTimeUtc <= exit).ToArray();
+        if (attempt.Length == 0 || attempt[0].OpenTimeUtc > entry ||
+            attempt[^1].OpenTimeUtc + interval < exit ||
+            attempt.Zip(attempt.Skip(1)).Any(p => p.Second.OpenTimeUtc - p.First.OpenTimeUtc != interval))
+            return Allowed;
+        var level = Extreme(attempt, side);
+        if (side == Direction.Buy ? closed[^1].Close > level : closed[^1].Close < level) return Allowed;
+        if (early)
+        {
+            // A retest of a fresh session extreme after the failed exit is genuinely
+            // independent. Use the early pattern's twelve-bar window, not elapsed clock time.
+            // Never infer the absence of an extreme from an incomplete session.
+            var session = SharedMarketContextPolicy.CompletedTail(closed, seconds);
+            var opened = session[0].OpenTimeUtc.ToOffset(TimeSpan.FromHours(5.5));
+            if (opened.TimeOfDay != new TimeSpan(9, 15, 0) || session.Length < 13) return Allowed;
+            var opposite = side == Direction.Buy ? Direction.Sell : Direction.Buy;
+            var extreme = Extreme(session, opposite);
+            if (session.TakeLast(12).SkipLast(1).Any(b => b.OpenTimeUtc >= exit &&
+                (side == Direction.Buy ? b.Low : b.High) == extreme)) return Allowed;
+        }
+        return new(false, FailedCountertrendRetry,
+            [FormattableString.Invariant($"The prior countertrend attempt failed and the broader direction still holds. This retry has not closed beyond its own prior extreme {level:F2}.")]);
     }
 
     private static decimal Extreme(IEnumerable<StrategyPriceBar> bars, Direction direction) =>
