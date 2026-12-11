@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-11T14:07:42.003857+00:00",
+  "market": "nifty",
+  "from": "2026-12-11",
+  "to": "2026-12-11",
+  "removeStrategies": [
+    "NoEntryPathsRemoved"
+  ],
+  "historicalRegularEntries": 3,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 3,
+  "sessions": [
+    {
+      "Date": "2026-12-11",
+      "RegularEntries": 3
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 3,
+      "removed": false
+    }
+  ],
+  "limitation": "Counts from the 11 December read-only Daily Analysis receipts; not a strategy backtest. The only change under Application/Execution adds an optional exit display label to a report DTO. No entries, exits, protection thresholds, stops, fills, or P&L calculations are changed."
+}
