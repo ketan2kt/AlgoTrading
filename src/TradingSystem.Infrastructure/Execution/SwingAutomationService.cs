@@ -278,19 +278,55 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
         return new(q.LastPrice, q.BidPrice ?? 0, q.OfferPrice ?? 0, q.BidQuantity ?? 0, q.OfferQuantity ?? 0,
             GrowwQuoteTimestamp.ToUtc(q.LastTradeTimeEpochMilliseconds) ?? q.ObservedAtUtc ?? DateTimeOffset.MinValue);
     }
-    public async Task<SwingAutomationView> ReadAsync(string market, CancellationToken token)
+    public Task<IReadOnlyList<SwingAutomationView>> ReadAllAsync(CancellationToken token) =>
+        ReadLedgersAsync(SwingOpportunityScanner.Markets, token);
+
+    public async Task<SwingAutomationView> ReadAsync(string market, CancellationToken token) =>
+        (await ReadLedgersAsync([market], token)).Single();
+
+    private async Task<IReadOnlyList<SwingAutomationView>> ReadLedgersAsync(IReadOnlyList<string> markets, CancellationToken token)
     {
-        var ledger = SwingAutomationPolicy.LedgerMarket(market);
-        await using var scope = scopes.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-        var state = await ReadJsonAsync<SwingAutomationSnapshot>(db, StateKey(market), token) ?? Empty(market);
-        var positions = await db.MarketPaperPositions.AsNoTracking().Where(x => x.Market == ledger).OrderByDescending(x => x.OpenedAtUtc).Take(100).ToArrayAsync(token);
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var keys = markets.Select(StateKey).ToArray();
+        var states = await db.ApplicationSettings.AsNoTracking()
+            .Where(x => x.Mode == TradingMode.Paper && keys.Contains(x.Key))
+            .Select(x => new { x.Key, x.ValueJson }).ToDictionaryAsync(x => x.Key, x => x.ValueJson, token);
+        // One bounded database read per data set, never a broker request per tab.
+        // Apply the history limit separately so a busy ledger cannot hide another market.
+        var positions = await markets.Select(SwingAutomationPolicy.LedgerMarket)
+            .Select(ledger => db.MarketPaperPositions.AsNoTracking().Where(x => x.Market == ledger)
+                .OrderByDescending(x => x.Status == "Active").ThenByDescending(x => x.OpenedAtUtc).Take(100))
+            .Aggregate((left, right) => left.Concat(right)).ToArrayAsync(token);
         var ids = positions.Select(x => x.Id).ToArray();
-        var instrumentIds = positions.Select(x => x.ExecutionInstrumentId).ToArray();
+        var instrumentIds = positions.Select(x => x.ExecutionInstrumentId).Distinct().ToArray();
         var instruments = await db.Instruments.AsNoTracking().Where(x => instrumentIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, token);
-        var live = await db.LiveExecutionIntents.AsNoTracking().Where(x => x.SourceType == "MARKET_POSITION" && ids.Contains(x.SourceId)).ToArrayAsync(token);
-        return new(state, positions.Select(p =>
+        var live = (await db.LiveExecutionIntents.AsNoTracking().Where(x => x.SourceType == "MARKET_POSITION" && ids.Contains(x.SourceId))
+            .Select(x => new { x.SourceId, x.Status, x.ExecutionBroker, x.LastError }).ToArrayAsync(token)).ToLookup(x => x.SourceId);
+
+        return markets.Select(market =>
         {
-            var l = live.SingleOrDefault(x => x.SourceId == p.Id);
+            var ledger = SwingAutomationPolicy.LedgerMarket(market);
+            var state = Empty(market);
+            if (states.TryGetValue(StateKey(market), out var json))
+            {
+                try
+                {
+                    var saved = JsonSerializer.Deserialize<SwingAutomationSnapshot>(json, Json);
+                    if (saved?.Market == market) state = saved;
+                }
+                catch (JsonException)
+                {
+                    state = state with { Status = "Unavailable", Detail = "Saved scan unreadable. Showing ledger only." };
+                }
+            }
+            return new SwingAutomationView(state, positions.Where(p => p.Market == ledger)
+                .OrderByDescending(p => p.OpenedAtUtc).Select(Position).ToArray());
+        }).ToArray();
+
+        SwingAutomationPosition Position(MarketPaperPosition p)
+        {
+            var l = live[p.Id].SingleOrDefault();
             var instrument = instruments[p.ExecutionInstrumentId];
             var estimate = new List<PaperOptionTransaction>();
             if (p.Status == "Active")
@@ -302,8 +338,13 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
             var costs = p.CostsPaid + futureCosts;
             return new SwingAutomationPosition(p.Id, instrument.TradingSymbol, p.Status, p.Quantity, p.EntryPrice, p.CurrentPrice,
                 p.StopLoss, p.Target, p.Status == "Active" ? p.CurrentPnlAt(p.CurrentPrice) - futureCosts : p.RealisedPnl, costs,
-                p.OpenedAtUtc, p.ClosedAtUtc, l?.Status, l?.ExecutionBroker, l?.LastError) { RemainingQuantity = p.RemainingQuantity };
-        }).ToArray());
+                p.OpenedAtUtc, p.ClosedAtUtc, l?.Status, l?.ExecutionBroker, l?.LastError) {
+                    RemainingQuantity = p.RemainingQuantity, Strike = instrument.StrikePrice, Expiry = instrument.ExpiryDate,
+                    Peak = p.MaximumFavourablePnl, AdverseLoss = -p.MaximumAdversePnl,
+                    AverageExit = p.ClosedAtUtc is not null && p.Quantity > 0
+                        ? p.EntryPrice + (p.RealisedPnl + p.CostsPaid) / p.Quantity : null
+                };
+        }
     }
     internal static async Task<bool> ExitRequestedAsync(TradingDbContext db, LiveExecutionIntent intent, CancellationToken token)
     {

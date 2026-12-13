@@ -92,6 +92,14 @@ builder.Services.AddRateLimiter(options =>
         limiter.Window = TimeSpan.FromMinutes(1);
         limiter.QueueLimit = 0;
     });
+    // Isolate the desk's single ten-second snapshot from expensive diagnostics.
+    options.AddSlidingWindowLimiter("swing-ledger", limiter =>
+    {
+        limiter.PermitLimit = 24;
+        limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.SegmentsPerWindow = 6;
+        limiter.QueueLimit = 0;
+    });
     options.AddPolicy("public-contact", context =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

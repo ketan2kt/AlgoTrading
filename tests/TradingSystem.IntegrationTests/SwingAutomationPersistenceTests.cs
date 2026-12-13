@@ -34,6 +34,16 @@ public sealed class SwingAutomationPersistenceTests
             await f.Worker.CycleAsync(market,default); // same signal cannot duplicate
             Assert.Single((await f.Worker.ReadAsync(market,default)).Positions);
         }
+        var ledgers = await f.Worker.ReadAllAsync(default);
+        Assert.Equal(SwingOpportunityScanner.Markets, ledgers.Select(v => v.State.Market));
+        Assert.All(ledgers, v =>
+        {
+            var p = Assert.Single(v.Positions);
+            Assert.Equal("Active", p.Status);
+            Assert.Equal(60000m, p.Strike);
+            Assert.Null(p.AverageExit);
+            Assert.StartsWith(v.State.Market, p.Contract, StringComparison.Ordinal);
+        });
         f.Kill.Active=true;f.Lots.Value=new(10,10,BankNiftyLots:10);
         f.Clock.Now=f.Clock.Now.AddDays(1);f.Data.Bid=220;f.Data.Ask=221;
         using var restarted=f.NewWorker();
@@ -128,6 +138,11 @@ public sealed class SwingAutomationPersistenceTests
             2*PaperTradingCostModel.CalculateOptionCharges([new(PaperOptionTransactionSide.Sell,119.4m,30)]).Total;
         Assert.Equal(expectedCosts,closed.Costs);
         Assert.Equal((218.9m-101.505m)*30+2*(119.4m-101.505m)*30-expectedCosts,closed.NetPnl);
+        var history = await restart.ReadAllAsync(default);
+        var saved = Assert.Single(history.Single(x => x.State.Market == "BANKNIFTY").Positions);
+        Assert.Equal((218.9m + 2 * 119.4m) / 3, saved.AverageExit!.Value, 8);
+        Assert.Equal(closed.NetPnl, saved.NetPnl);
+        Assert.NotNull(saved.Exited);
     }
 
     [DockerFact]

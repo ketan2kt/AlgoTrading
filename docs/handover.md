@@ -1,5 +1,11 @@
 # Current handover — 13 December 2026
 
+## Swing ledger and recovery — combined website release
+
+The [strategy CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/49130210893) passed; that package was held to include the screen. Deploy only the combined commit after its own [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml). The administrator monitor uses one database snapshot for all three markets (up to 100 rows per market, active first), a separate bounded read rate and local switching. Transient refresh failures retain labeled last-saved rows, not fresh marks; authorization failure clears the view. Active and History use the compact ledger styling with actual expiry, peak, MAE and weighted closed exit. No change to trading, stops or exits in the monitor work.
+
+Local Swing checks passed (PostgreSQL tests run in CI), all 186 frontend tests passed. Local production-build smoke passed on desktop and mobile, including history, isolated tab switches, simulated 503 and recovery. [Website rollout](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) is not verified by dispatch.
+
 ## Swing multiplier entry accuracy — release authorized after main CI
 
 Automatic Swing boards/worker only: mirrored completed-session support reclaims/resistance rejections, compare up to 64 contracts round-robin across 7–45 DTE expiries, rank by the constant-volatility index move needed for 2× within recent range. Recheck the actual level at 09:20–09:45 IST next session; Nifty/Sensex require half the bounce retained; Bank Nifty uses the break level and existing decision floor. Opening +2% and prior close are both ceilings. Earlier pending plans cannot enter; existing holdings retain management. Status details show the scenario. Old stateless v2 research /scan is not the automatic board. No change to intraday, sizing, arming, stops or exits.

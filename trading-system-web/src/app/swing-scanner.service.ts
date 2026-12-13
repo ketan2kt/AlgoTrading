@@ -16,13 +16,17 @@ export interface SwingScannerBoard {
 export interface SwingAutomationView {
   state:{market:SwingMarket;status:string;detail:string;checkedAt:string;scan:SwingScannerBoard|null;
     pending:null|{signalDate:string;contract:SwingScannerRow;reference:number|null;decisionFloor:number|null;sessions:number;setup:string}};
-  positions:{id:string;contract:string;status:string;quantity:number;remainingQuantity?:number;entry:number;current:number;stop:number;target:number;
-    netPnl:number;costs:number;entered:string;exited:string|null;liveStatus:string|null;liveBroker:string|null;liveError:string|null}[];
+  positions:SwingPosition[];
+}
+export interface SwingPosition {
+    strike?:number|null; expiry?:string|null; averageExit?:number|null; peak?:number|null; adverseLoss?:number|null;
+    id:string;contract:string;status:string;quantity:number;remainingQuantity?:number;entry:number;current:number;stop:number;target:number;
+    netPnl:number;costs:number;entered:string;exited:string|null;liveStatus:string|null;liveBroker:string|null;liveError:string|null;
 }
 @Injectable({providedIn:'root'})
 export class SwingScannerService {
   private readonly http=inject(HttpClient);
-  read(market:SwingMarket) {
-    return this.http.get<SwingAutomationView>(`/api/research/swing-automation/${market}`).pipe(timeout(10_000));
+  readAll() {
+    return this.http.get<SwingAutomationView[]>('/api/research/swing-automation').pipe(timeout(10_000));
   }
 }

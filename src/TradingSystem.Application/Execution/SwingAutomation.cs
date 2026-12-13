@@ -21,10 +21,16 @@ public sealed record SwingAutomationPosition(Guid Id, string Contract, string St
     DateTimeOffset Entered, DateTimeOffset? Exited, string? LiveStatus, string? LiveBroker, string? LiveError)
 {
     public int RemainingQuantity { get; init; }
+    public DateOnly? Expiry { get; init; }
+    public decimal? Strike { get; init; }
+    public decimal? Peak { get; init; }
+    public decimal? AdverseLoss { get; init; }
+    public decimal? AverageExit { get; init; }
 }
 public sealed record SwingAutomationView(SwingAutomationSnapshot State, IReadOnlyList<SwingAutomationPosition> Positions);
 public interface ISwingAutomationReader
 {
+    Task<IReadOnlyList<SwingAutomationView>> ReadAllAsync(CancellationToken token);
     Task<SwingAutomationView> ReadAsync(string market, CancellationToken token);
 }
 
