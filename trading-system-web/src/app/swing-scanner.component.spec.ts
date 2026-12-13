@@ -7,8 +7,8 @@ import {SwingMarket,SwingScannerBoard,SwingAutomationView} from './swing-scanner
 describe('automatic Swing Scanner monitor',()=>{
   beforeEach(()=>TestBed.configureTestingModule({imports:[SwingScannerComponent],providers:[provideHttpClient(),provideHttpClientTesting()]}));
   afterEach(()=>{TestBed.inject(HttpTestingController).verify();TestBed.resetTestingModule();});
-  const board=(market:SwingMarket='BANKNIFTY'):SwingScannerBoard=>({market,checkedAt:'2026-11-29T06:30:00Z',asOf:'2026-11-27',status:'PendingReview',setup:'PullbackContinuation',underlyingInvalidation:60000,
-    universeCount:30,evaluatedCount:24,notes:['Completed-session prices, not live quotes.'],rows:[{contract:'NSE_FO|123',right:'CE',strike:61000,expiry:'2026-12-29',lotSize:30,entryReference:500,indicativeStop:350,indicativeTarget:1000,capitalPerLot:15000,status:'Pending review',entryPlan:{maximumPendingSessions:3,maximumPremiumRise:.02,lastEntryTime:'15:00:00',preserveDecisionStop:true}}]});
+  const board=(market:SwingMarket='BANKNIFTY'):SwingScannerBoard=>({market,checkedAt:'2026-11-29T06:30:00Z',asOf:'2026-11-27',status:'PendingReview',setup:'RepeatedSupportReclaim',underlyingInvalidation:60000,
+    universeCount:30,evaluatedCount:24,notes:['Completed-session prices, not live quotes.'],rows:[{contract:'NSE_FO|123',right:'CE',strike:61000,expiry:'2026-12-29',lotSize:30,entryReference:500,spotForDouble:61500,indicativeStop:350,indicativeTarget:1000,capitalPerLot:15000,status:'Pending review',entryPlan:{maximumPendingSessions:1,maximumPremiumRise:.02,lastEntryTime:'09:45:00',preserveDecisionStop:true}}]});
   function start(){const f=TestBed.createComponent(SwingScannerComponent);f.detectChanges();return f;}
   const view=(b:SwingScannerBoard):SwingAutomationView=>({state:{market:b.market,status:'Scanning',detail:'Automatic discovery',checkedAt:new Date().toISOString(),scan:b,pending:null},positions:[]});
   it('shows all requested fields and separates research levels from live positions',()=>{
@@ -17,7 +17,7 @@ describe('automatic Swing Scanner monitor',()=>{
     const text=f.nativeElement.textContent;
     for(const value of ['Swing Scanner','61000CE','500.00','350.00','1,000.00','Candidate','27 Nov 2026','29 Dec 2026','Automatic','24 / 30'])expect(text).toContain(value);
     expect(f.nativeElement.querySelectorAll('tbody tr').length).toBe(2);
-    expect(f.nativeElement.querySelector('details').textContent).toContain('original decision-stop floor');
+    for (const item of ['original decision-stop floor','61,500.00','09:20–09:45','Repeated Support Reclaim']) expect(text).toContain(item);
     expect(Array.from(f.nativeElement.querySelectorAll('button')).some((b:any)=>/buy|place order|execute/i.test(b.textContent))).toBe(false);f.destroy();
   });
   it('switches all three markets without mixing responses',()=>{

@@ -64,6 +64,45 @@ public static class SwingAutomationPolicy
         if (p.DecisionFloor is { } floor && q.Bid <= floor) return "Decision stop breached before entry";
         return null;
     }
+    public static bool CurrentPlan(SwingScannerRow row) =>
+        row.SpotForDouble is > 0 && row.EntryBoundary is > 0 && row.EntryPlan is { MaximumPendingSessions: 1 } &&
+        row.SignalSpot > 0 && row.DailyRange > 0 && row.Right is "CE" or "PE";
+
+    public static bool DecisionWindow(DateTimeOffset at) =>
+        India(at).TimeOfDay >= new TimeSpan(9, 20, 0) && India(at).TimeOfDay <= new TimeSpan(9, 45, 0);
+
+    public static string? MultiplierRejection(SwingPendingSetup p, decimal ask, decimal spot)
+    {
+        if (!CurrentPlan(p.Contract) || p.Reference is not > 0 || spot <= 0 || ask <= 0 ||
+            p.LastSession is not { } session || session <= p.SignalDate || session >= p.Contract.Expiry)
+            return "Incomplete multiplier setup.";
+        if (p.Contract.Right == "CE" ? spot <= p.Invalidation : spot >= p.Invalidation)
+            return "The index broke the tested level.";
+        if (p.Contract.Right == "CE" ? spot < p.Contract.EntryBoundary : spot > p.Contract.EntryBoundary)
+            return "The index gave back more than half of the rejection move.";
+        if (ask > p.Contract.EntryReference || !SwingEntryAdmission.Allows(p.Contract.EntryPlan!, p.Reference.Value, ask))
+            return "Premium already extended beyond the entry ceiling.";
+        if (ask < p.Contract.EntryReference * (1 - Model.StopFraction))
+            return "Premium already below the setup's risk boundary.";
+        // Evaluate the one locked pick, not the next (often costlier) strike.
+        var row = p.Contract;
+        var direction = row.Right == "CE" ? 1m : -1m;
+        var range = row.DailyRange;
+        var weeks = (row.Expiry.DayNumber - p.SignalDate.DayNumber) / 7d;
+        if (direction * (row.Strike - row.SignalSpot) > range * (decimal)Math.Sqrt(weeks))
+            return "Strike too far from the signal close for the available time.";
+        var outOfMoney = direction * (row.Strike - spot);
+        if (row.Expiry.DayNumber - session.DayNumber <= 14 && outOfMoney > 1.1m * range)
+            return "Near-expiry strike moved out of reach.";
+        if (outOfMoney > 0 && ask > .8m * range)
+            return "Out-of-the-money premium too expensive relative to the daily range.";
+        if (direction * (spot - p.Invalidation) < .2m * range)
+            return "Too close to a break of the tested level.";
+        if (direction * (row.SignalSpot - p.Invalidation) > range && direction * (spot - row.SignalSpot) >= 0)
+            return "The rejection already exceeded a daily range without a pullback.";
+        return null;
+    }
+
     public static bool PendingInvalidated(SwingPendingSetup pending, IReadOnlyList<SwingDay> days) =>
         days.Any(d => d.Date > pending.SignalDate &&
             (pending.Contract.Right == "CE" ? d.Close <= pending.Invalidation : d.Close >= pending.Invalidation));

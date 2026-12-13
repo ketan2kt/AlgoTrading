@@ -124,13 +124,19 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
             if (!SwingAutomationPolicy.ExchangeOpen(now)) { await SaveState("SessionComplete", "Scanning continues to 15:45; exchange closed for orders."); return; }
             if (board is null || now - board.CheckedAt > TimeSpan.FromMinutes(20) || board.Status is "Stale" or "Unavailable")
             { await SaveState("DataUnavailable", "Automatic discovery is waiting for a current completed-session scan."); return; }
+            if (state.Pending is { } previous && (!SwingAutomationPolicy.CurrentPlan(previous.Contract) ||
+                previous.SignalDate != board.AsOf || previous.LastSession is { } seen && seen != today))
+                state = state with { Pending = null };
             if (state.Pending is null && board.AsOf is { } signalDate && signalDate < today && board.Rows.Count > 0 &&
+                SwingAutomationPolicy.CurrentPlan(board.Rows[0]) &&
                 state.LastConsumedSignal != signalDate && board.UnderlyingInvalidation is { } invalidation)
             {
                 state = state with { LastConsumedSignal = signalDate,
                     Pending = new(signalDate, board.Rows[0], invalidation, null, null, null, 0, null, board.Setup ?? "Swing") };
             }
             if (state.Pending is not { } pending) { await SaveState("Scanning", "Automatic scanning; no new eligible completed-session setup."); return; }
+            if (india.TimeOfDay > new TimeSpan(9, 45, 0))
+            { state = state with { Pending = null }; await SaveState("Cancelled", "The next-session entry window ended."); return; }
             if (SwingAutomationPolicy.PendingInvalidated(pending, board.CompletedDays))
             { state = state with { Pending = null }; await SaveState("Cancelled", "Completed daily structure invalidated the pending setup."); return; }
             if (today >= pending.Contract.Expiry) { state = state with { Pending = null }; await SaveState("Cancelled", "Pending contract reached expiry."); return; }
@@ -177,6 +183,18 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
             { state = state with { Pending = null }; await SaveState("Cancelled", "Pending stop path interrupted; original setup retired without a late replacement."); return; }
             pending = pending with { LastObservedAt = now };
             state = state with { Pending = pending };
+            if (!SwingAutomationPolicy.DecisionWindow(quote.SourceAt) || !SwingAutomationPolicy.DecisionWindow(now))
+            { await SaveState("Pending", "Waiting for a fresh quote after 09:20 IST."); return; }
+            var index = await gateway.GetQuoteAsync(new(exchange, "CASH", market), token);
+            now = clock.GetUtcNow();
+            var indexAt = GrowwQuoteTimestamp.ToUtc(index.LastTradeTimeEpochMilliseconds) ?? index.ObservedAtUtc;
+            if (index.LastPrice <= 0 || indexAt is not { } observed || observed > now || now - observed > TimeSpan.FromSeconds(30) ||
+                !SwingAutomationPolicy.DecisionWindow(observed) || !SwingAutomationPolicy.Fresh(quote, now))
+            { await SaveState("DataUnavailable", "Waiting for a fresh index and option together."); return; }
+            if (SwingAutomationPolicy.MultiplierRejection(pending, quote.Ask, index.LastPrice) is { } rejection)
+            { state = state with { Pending = null }; await SaveState("Cancelled", rejection); return; }
+            if (quote.Ask - quote.Bid > .03m * quote.Ask)
+            { await SaveState("Pending", "Waiting for a narrower option spread."); return; }
             var configuredLots = (await scope.ServiceProvider.GetRequiredService<ITradingLotConfigurationService>().GetAsync(token)).ForMarket(SwingAutomationPolicy.DeskMarket(market));
             if (configuredLots <= 0 || instrumentEntry.LotSize <= 0)
             { await SaveState("Blocked", "A positive configured lot count and contract lot size are required."); return; }
@@ -221,11 +239,15 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
                 !settings.EnforceDailyLossLimit || dailyOverride.Active));
             if (!admission.Approved) { await SaveState("Blocked", string.Join(" ", admission.RejectionReasons)); return; }
             quantity = admission.ApprovedQuantity;
+            var admittedAt = clock.GetUtcNow();
+            if (!SwingAutomationPolicy.DecisionWindow(admittedAt) || admittedAt - observed > TimeSpan.FromSeconds(30) ||
+                !SwingAutomationPolicy.Fresh(quote, admittedAt))
+            { await SaveState("Pending", "Quotes or entry window expired during risk checks."); return; }
             position = new MarketPaperPosition(Guid.NewGuid(), ledger, underlying.Id, instrumentEntry.Id,
                 StrategyPrefix + pending.Setup, Direction.Buy, quantity, entry, stop, entry * SwingAutomationPolicy.Model.TargetMultiple, now);
             db.MarketPaperPositions.Add(position);
             db.MarketStrategyAudits.Add(new(Guid.NewGuid(), ledger, underlying.Id, now, "SwingEntryAdmitted", 0,
-                JsonSerializer.Serialize(new { pending, quote, configuredLots, depthLimitedLots = lots, quantity, entry, stop,
+                JsonSerializer.Serialize(new { pending, quote, index.LastPrice, indexAt, configuredLots, depthLimitedLots = lots, quantity, entry, stop,
                     model = SwingAutomationPolicy.Model, capitalCeiling = risk.MaximumCapitalExposure }, Json)));
             state = state with { Pending = null, PositionId = position.Id, LastHeldSession = today, HeldSessions = 1 };
             var admittedLots = quantity / instrumentEntry.LotSize;

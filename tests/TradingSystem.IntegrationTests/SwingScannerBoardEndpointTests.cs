@@ -32,7 +32,7 @@ public sealed class SwingScannerBoardEndpointTests
                 Assert.Null(request.Headers.Authorization);
                 var expiry = new DateTimeOffset(2026, 12, 29, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
                 var catalog = new[] { new { underlying_symbol = "BANKNIFTY", instrument_type = "CE", segment = "NSE_FO",
-                    instrument_key = "NSE_FO|123", strike_price = 110, lot_size = 30, expiry } };
+                    instrument_key = "NSE_FO|123", strike_price = 1000, lot_size = 30, expiry } };
                 using var bytes = new MemoryStream();
                 using (var zip = new GZipStream(bytes, CompressionLevel.Fastest, true)) zip.Write(JsonSerializer.SerializeToUtf8Bytes(catalog));
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes.ToArray()) });
@@ -41,8 +41,8 @@ public sealed class SwingScannerBoardEndpointTests
             Assert.Contains("/days/1/", uri);
             var day = new DateOnly(2026, 11, 27);
             var candles = uri.Contains("NSE_INDEX|Nifty Bank", StringComparison.Ordinal)
-                ? Enumerable.Range(0, 26).Select(i => { var p = i == 25 ? 110 : 100; return new object[] {
-                    day.AddDays(i - 25).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + "T00:00:00+05:30", p, p + 1, p - 1, p, 10000, 1000 }; }).ToArray()
+                ? Enumerable.Range(0, 26).Select(i => { var p = i == 25 ? 1002 : 1005; return new object[] {
+                    day.AddDays(i - 25).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + "T00:00:00+05:30", p, i == 25 ? 1006 : 1040, 990, p, 10000, 1000 }; }).ToArray()
                 : new[] { new object[] { "2026-11-27T00:00:00+05:30", 10, 11, 9, 10, 20000, 2000 } };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { status = "success", data = new { candles } }), Encoding.UTF8, "application/json") });
         }

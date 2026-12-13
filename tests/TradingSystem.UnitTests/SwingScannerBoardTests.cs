@@ -23,23 +23,25 @@ public sealed class SwingScannerBoardTests
             var end = Stale ? Day.AddDays(-10) : Day;
             return Task.FromResult<IReadOnlyList<SwingDay>>(Enumerable.Range(0, 26).Select(i =>
             {
-                var close = i == 25 && !Flat ? 110m : 100m;
+                if (!Flat) return i == 25 ? new SwingDay(end, 996, 1006, 990, 1002) :
+                    new SwingDay(end.AddDays(i - 25), 1005, 1040, 990, 1005);
+                var close = 100m;
                 return new SwingDay(end.AddDays(i - 25), close, close + 1, close - 1, close);
             }).ToArray());
         }
         public Task<IReadOnlyList<SwingContract>> ContractsAsync(string market, CancellationToken token) =>
             Task.FromResult<IReadOnlyList<SwingContract>>(Enumerable.Range(0, Count).Select(i =>
-                new SwingContract("key-" + i, market, market == "SENSEX" ? "BSE" : "NSE", "CE", 110,
-                    Day.AddDays(40 + i), 20)).ToArray());
+                new SwingContract("key-" + i, market, market == "SENSEX" ? "BSE" : "NSE", "CE", 1000 + i % 10,
+                    Day.AddDays(22 + i / 10), 20)).ToArray());
         public Task<SwingDay?> ContractDayAsync(string key, DateOnly date, CancellationToken token)
         {
-            Options++;
+            Interlocked.Increment(ref Options);
             return Task.FromResult<SwingDay?>(Missing ? null : new(date, 10, 11, 9, 10, 2000, 1000));
         }
     }
 
     [Theory]
-    [InlineData("NIFTY", false)]
+    [InlineData("NIFTY", true)]
     [InlineData("BANKNIFTY", true)]
     [InlineData("SENSEX", true)]
     public async Task AllMarketsExposeDatedPendingReferenceLevelsWithoutCreatingEntries(string market, bool bounded)
@@ -60,7 +62,7 @@ public sealed class SwingScannerBoardTests
         var first = await board.ReadAsync("NIFTY", default);
         Assert.Same(first, await board.ReadAsync("NIFTY", default)); Assert.Equal(1, source.Calls);
         await board.ReadAsync("SENSEX", default); Assert.Equal(2, source.Calls);
-        clock.Now = clock.Now.AddMinutes(16); await board.ReadAsync("NIFTY", default); Assert.Equal(3, source.Calls);
+        clock.Now = clock.Now.AddMinutes(16); await board.ReadAsync("NIFTY", default); Assert.Equal(3, source.Calls); Assert.Equal(2, source.Options);
     }
     [Fact]
     public async Task ScanUsesCompletedSessionCutoffAndDoesNotInventAWeekendBar()
@@ -73,12 +75,12 @@ public sealed class SwingScannerBoardTests
     [Fact]
     public async Task BoundedUniverseAndMissingContractDataAreDisclosed()
     {
-        var source = new Source { Count = 30, Missing = true }; using var board = new SwingScannerBoardService(source, new Clock());
+        var source = new Source { Count = 70, Missing = true }; using var board = new SwingScannerBoardService(source, new Clock());
         var result = await board.ReadAsync("BANKNIFTY", default);
-        Assert.Empty(result.Rows); Assert.Equal(24, source.Options); Assert.Equal(30, result.UniverseCount);
+        Assert.Empty(result.Rows); Assert.Equal(64, source.Options); Assert.Equal(70, result.UniverseCount);
         Assert.Equal("NoEligibleContract", result.Status);
         Assert.Contains(result.Notes, x => x.Contains("not an exhaustive"));
-        Assert.Contains(result.Notes, x => x.Contains("24 evaluated contracts had no daily observation"));
+        Assert.Contains(result.Notes, x => x.Contains("64 evaluated contracts had no daily observation"));
     }
     [Theory]
     [InlineData(false, false, false, "Unavailable")]

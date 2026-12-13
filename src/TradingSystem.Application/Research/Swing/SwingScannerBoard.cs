@@ -11,7 +11,14 @@ public interface ISwingScanDataSource
 
 public sealed record SwingScannerRow(string Contract, string Right, decimal Strike, DateOnly Expiry,
     int LotSize, decimal EntryReference, decimal IndicativeStop, decimal IndicativeTarget,
-    decimal CapitalPerLot, string Status, SwingEntryPlan? EntryPlan);
+    decimal CapitalPerLot, string Status, SwingEntryPlan? EntryPlan)
+{
+    public decimal? SpotForDouble { get; init; }
+    public decimal? EntryBoundary { get; init; }
+    // Frozen with the selected contract; never roll these forward while pending.
+    public decimal SignalSpot { get; init; }
+    public decimal DailyRange { get; init; }
+}
 public sealed record SwingScannerBoard(string Market, DateTimeOffset CheckedAt, DateOnly? AsOf,
     string Status, string? Setup, decimal? UnderlyingInvalidation,
     IReadOnlyList<SwingScannerRow> Rows, int UniverseCount, int EvaluatedCount,
@@ -25,7 +32,7 @@ public sealed record SwingScannerBoard(string Market, DateTimeOffset CheckedAt, 
 // Bounded daily discovery, one scan at a time, cached for 15 minutes. No broker subscriptions.
 public sealed class SwingScannerBoardService(ISwingScanDataSource source, TimeProvider clock) : IDisposable
 {
-    public const int MaximumContracts = 24;
+    public const int MaximumContracts = 64;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, SwingScannerBoard> cache = new(StringComparer.Ordinal);
     public async Task<SwingScannerBoard> ReadAsync(string market, CancellationToken token)
@@ -53,33 +60,30 @@ public sealed class SwingScannerBoardService(ISwingScanDataSource source, TimePr
                 cache[market] = saved; return saved;
             }
             // Explicitly dated completed-session research, never advertised as a live executable quote.
-            var scan = SwingOpportunityScanner.Scan(market, asOf, days, []);
+            var signal = SwingMultiplierPolicy.Detect(market, days);
             var notes = new List<string> { "Completed-session Upstox reference prices, not live quotes. The separate automatic engine verifies admission and executable depth.",
                 "Entry is the session-close reference. Stop (30%) and target (2×) are indicative research levels, recalculated from any admitted fill; Bank Nifty also preserves its original decision-stop floor." };
             if (through.DayNumber - asOf.DayNumber > 4)
                 return new(market, now, asOf, "Stale", null, null, [], 0, 0, ["Daily history is more than four calendar days behind the requested cutoff. Refresh the data connection."]);
-            if (scan.Signal is null)
-                return Remember(new(market, now, asOf, scan.Status, null, null, [], 0, 0, notes.Concat(scan.Reasons).ToArray()));
-            var signal = scan.Signal;
-            var all = (await source.ContractsAsync(market, ct)).Where(c => c.Market == market && c.Right == signal.Right &&
-                c.Expiry.DayNumber - asOf.DayNumber is >= 14 and <= 120 && Math.Abs(c.Strike / signal.Spot - 1m) <= .025m)
-                .OrderBy(c => Math.Abs(c.Strike - signal.Spot)).ThenBy(c => Math.Abs(c.Expiry.DayNumber - asOf.DayNumber - 45))
-                .ThenBy(c => c.Key, StringComparer.Ordinal).ToArray();
-            var snapshots = new List<SwingContractSnapshot>();
-            var evaluated = 0;
-            foreach (var contract in all.Take(MaximumContracts))
-            {
-                var day = await source.ContractDayAsync(contract.Key, asOf, ct);
-                evaluated++;
-                if (day is not null) snapshots.Add(new(contract, day));
-            }
-            scan = SwingOpportunityScanner.Scan(market, asOf, days, snapshots);
-            if (all.Length > evaluated) notes.Add($"Bounded scan: nearest {evaluated} of {all.Length} in-range contracts evaluated. This is not an exhaustive option-universe scan.");
-            if (snapshots.Count < evaluated) notes.Add($"{evaluated - snapshots.Count} evaluated contracts had no daily observation for this session.");
-            notes.Add("Volume/OI eligibility uses the completed session. Candidates are not orders; see the automatic engine status for its selected contract and admission result.");
-            var rows = scan.Candidates.Select(c => new SwingScannerRow(c.Contract.Key, c.Contract.Right, c.Contract.Strike,
-                c.Contract.Expiry, c.Contract.LotSize, c.LastPremium, c.LastPremium * .7m, c.LastPremium * 2m,
-                c.PremiumCapital, "Pending review", c.EntryPlan)).ToArray();
+            if (signal is null)
+                return Remember(new(market, now, asOf, days.Length < 21 ? "WarmingUp" : "NoSetup", null, null, [], 0, 0,
+                    [.. notes, "Waiting for a completed support reclaim or resistance rejection with room to move."]));
+            if (cached?.AsOf == asOf && cached.Rows.Count > 0 && cached.CompletedDays.SequenceEqual(days))
+                return Remember(cached with { CheckedAt = now });
+            var all = SwingMultiplierPolicy.Universe(signal, await source.ContractsAsync(market, ct));
+            var evaluated = Math.Min(MaximumContracts, all.Length);
+            var snapshots = new SwingContractSnapshot?[evaluated];
+            await Parallel.ForEachAsync(Enumerable.Range(0, evaluated),
+                new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = ct }, async (i, cancellation) =>
+                {
+                    var day = await source.ContractDayAsync(all[i].Key, asOf, cancellation);
+                    if (day is not null) snapshots[i] = new(all[i], day);
+                });
+            if (all.Length > evaluated) notes.Add($"Bounded scan: {evaluated} of {all.Length} contracts across expiries. This is not an exhaustive option-universe scan.");
+            var missing = snapshots.Count(x => x is null);
+            if (missing > 0) notes.Add($"{missing} evaluated contracts had no daily observation for this session.");
+            notes.Add("Ranked by index movement needed to double the premium within the recent range. Constant volatility estimate, not a forecast.");
+            var rows = SwingMultiplierPolicy.Rank(signal, snapshots.OfType<SwingContractSnapshot>());
             if (rows.Length == 0) notes.Add("No eligible contract in the evaluated set; no opportunity is being presented as actionable.");
             return Remember(new(market, now, asOf, rows.Length == 0 ? "NoEligibleContract" : "PendingReview", signal.Setup,
                 signal.Invalidation, rows, all.Length, evaluated, notes));

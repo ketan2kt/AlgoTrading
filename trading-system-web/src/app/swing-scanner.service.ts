@@ -5,7 +5,7 @@ import {timeout} from 'rxjs';
 export type SwingMarket = 'NIFTY' | 'BANKNIFTY' | 'SENSEX';
 export interface SwingScannerRow {
   contract:string; right:string; strike:number; expiry:string; lotSize:number;
-  entryReference:number; indicativeStop:number; indicativeTarget:number;
+  entryReference:number; spotForDouble?:number|null; indicativeStop:number; indicativeTarget:number;
   capitalPerLot:number; status:string;
   entryPlan:null | {maximumPendingSessions:number; maximumPremiumRise:number; lastEntryTime:string; preserveDecisionStop:boolean};
 }

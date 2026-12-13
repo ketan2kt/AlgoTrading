@@ -193,7 +193,7 @@ public sealed class SwingAutomationPersistenceTests
     private sealed class Data(Clock clock):IGrowwReadOnlyGateway,ISwingScanDataSource
     {
         public decimal Bid=99,Ask=101;public long Depth=10000;public long? BidDepthOverride,AskDepthOverride;public bool Stale;public bool Enabled=>false;
-        public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest r,CancellationToken t)=>Task.FromResult(new GrowwQuote(100,clock.Now.AddSeconds(Stale?-31:0).ToUnixTimeMilliseconds(),Bid,BidDepthOverride??Depth,Ask,AskDepthOverride??Depth,10000,10000,0));
+        public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest r,CancellationToken t)=>Task.FromResult(new GrowwQuote(r.Segment=="CASH"?60500:100,clock.Now.AddSeconds(Stale?-31:0).ToUnixTimeMilliseconds(),Bid,BidDepthOverride??Depth,Ask,AskDepthOverride??Depth,10000,10000,0));
         public Task<GrowwUserProfile> GetUserProfileAsync(CancellationToken t)=>throw new NotSupportedException();
         public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest r,CancellationToken t)=>throw new NotSupportedException();
         public Task<IReadOnlyList<DateOnly>> GetHistoricalExpiriesAsync(string e,string s,int y,int? m,CancellationToken t)=>throw new NotSupportedException();
@@ -253,8 +253,9 @@ public sealed class SwingAutomationPersistenceTests
             var option=new Instrument(Guid.NewGuid(),exchange,market+"DEC60000CE",InstrumentSegment.FuturesAndOptions,InstrumentType.CallOption,Clock.Now);
             option.UpdateBrokerMetadata(market+"123",option.TradingSymbol,new(2026,12,29),60000,lot,.05m);
             db.Instruments.AddRange(index,option);
-            var board=new SwingScannerBoard(market,Clock.Now,new(2026,11,27),"PendingReview","BaseRecovery",59000,
-                [new(exchange+"_FO|"+market+"123","CE",60000,new(2026,12,29),lot,100,70,200,100*lot,"Candidate",SwingEntryAdmission.PlanFor(market))],1,1,[])
+            var board=new SwingScannerBoard(market,Clock.Now,new(2026,11,27),"PendingReview","SupportReclaim",59000,
+                [new(exchange+"_FO|"+market+"123","CE",60000,new(2026,12,29),lot,102,71.4m,204,102*lot,"Candidate",SwingMultiplierPolicy.Plan(market))
+                    {SpotForDouble=60700,EntryBoundary=59750,SignalSpot=60500,DailyRange=1600}],1,1,[])
                 {SessionDates=[new(2026,11,27)],CompletedDays=[new(new(2026,11,27),60000,61000,59000,60500,10000,0)]};
             db.ApplicationSettings.Add(new(Guid.NewGuid(),TradingMode.Paper,"SwingAutomaticScan:"+market,JsonSerializer.Serialize(board,Json),Clock.Now));
             if(market=="BANKNIFTY")db.MarketPaperPositions.Add(new(Guid.NewGuid(),"bank-nifty",index.Id,option.Id,"intraday",Direction.Buy,30,100,90,120,Clock.Now));
