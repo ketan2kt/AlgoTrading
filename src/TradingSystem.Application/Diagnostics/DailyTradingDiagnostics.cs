@@ -41,7 +41,31 @@ public sealed record DailyTradingDiagnosticsReport(
     public PaperSessionTimeline? Timeline { get; init; }
     public DailyProfitReview? ProfitReview { get; init; }
     public DailyCapitalSummary? CapitalSummary { get; init; }
+    public IReadOnlyList<DailyPressureReview> PressureReview { get; init; } = [];
 }
+
+// Two independent comparisons; neither belongs in the actual ledger or its totals.
+public sealed record DailyPressureReview(string Market, int Scans, int RatedScans, int BackupScans,
+    int ClosedTrades, int RatedTrades, decimal ActualNet, decimal? OmissionNet,
+    decimal ActualDrawdown, decimal? OmissionDrawdown, decimal AvoidedLosses, decimal MissedProfits,
+    IReadOnlyList<PressureTradeReview> Entries, IReadOnlyList<PressureTimingTrial> Turns)
+{
+    public int DeferredBreaks { get; init; }
+    public int FeedChecks { get; init; }
+    public int UpstoxReady { get; init; }
+    public int GrowwReady { get; init; }
+    public int GrowwRescues { get; init; }
+    public int EarlyEntries => Entries.Count(e => e.Action == "Advanced");
+    public decimal EarlyEntryNet => Entries.Where(e => e.Action == "Advanced").Sum(e => e.Net);
+}
+
+public sealed record PressureTradeReview(Guid TradeId, string Symbol, DateTimeOffset AtUtc,
+    string Action, string Reason, decimal Net);
+
+public sealed record PressureTimingTrial(DateTimeOffset AtUtc, string Side, string Status,
+    string? Symbol = null, int? Units = null, decimal? EarlierNet = null, decimal? LaterNet = null,
+    DateTimeOffset? EarlierAtUtc = null, DateTimeOffset? LaterAtUtc = null, DateTimeOffset? EndAtUtc = null,
+    string? Source = null, string? OverlapSymbol = null, decimal? OverlapNet = null);
 
 public sealed record PaperSessionTimeline(IReadOnlyList<PaperTimelineTrade> Trades, string? UnavailableReason = null, string? CoverageNote = null);
 public sealed record PaperTimelineTrade(Guid Id, DateTimeOffset From, DateTimeOffset To, decimal FinalGross,

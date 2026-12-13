@@ -195,6 +195,20 @@ public static class DependencyInjection
         services.AddScoped<IWorkspaceValuationReader, WorkspaceValuationReader>();
         services.AddSingleton<WorkspaceValuationSnapshots>();
         services.AddSingleton<IWorkspaceValuationSnapshots>(p => p.GetRequiredService<WorkspaceValuationSnapshots>());
+        services.AddSingleton<WorkspaceFuturesPressureCache>();
+        services.AddSingleton<PeerTurnVolumeCache>();
+        services.AddHttpClient("GrowwFuturesDisplay", (provider, client) =>
+        {
+            var groww = provider.GetRequiredService<IOptions<GrowwOptions>>().Value;
+            client.BaseAddress = new Uri(groww.ApiBaseUrl, UriKind.Absolute);
+            client.Timeout = TimeSpan.FromSeconds(groww.TimeoutSeconds);
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(static _ => true);
+        services.AddSingleton(p => ActivatorUtilities.CreateInstance<WorkspaceFuturesStream>(p,
+            new GrowwHistoricalFeedTransport(p.GetRequiredService<IHttpClientFactory>(),
+                p.GetRequiredService<IGrowwAccessTokenProvider>(), p.GetRequiredService<TimeProvider>(),
+                clientName: "GrowwFuturesDisplay")));
+        services.AddSingleton<IFuturesDisplaySubscriptions>(p => p.GetRequiredService<WorkspaceFuturesStream>());
         services.AddSingleton<WorkspaceIndexQuoteCache>();
         services.AddSingleton<IWorkspaceIndexQuoteSink>(p => p.GetRequiredService<WorkspaceIndexQuoteCache>());
         services.AddHostedService<WorkspaceIndexQuoteWorker>();
@@ -337,6 +351,8 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.AddSingleton<TradingEngineEvidenceRecorder>();
         services.AddHostedService(provider => provider.GetRequiredService<TradingEngineEvidenceRecorder>());
+        services.AddSingleton<PressureShadowObserver>();
+        services.AddHostedService(provider => provider.GetRequiredService<PressureShadowObserver>());
         services.AddHostedService(provider => ActivatorUtilities.CreateInstance<HeroZeroPaperTradingService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
         services.AddOptions<IntradayExpansionPairOptions>()
             .Bind(configuration.GetSection(IntradayExpansionPairOptions.SectionName))

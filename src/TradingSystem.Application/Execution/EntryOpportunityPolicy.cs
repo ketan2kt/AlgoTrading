@@ -12,6 +12,8 @@ public sealed record EntryOpportunity(string Market, string Strategy, Direction 
     public decimal? AcceptanceLevel { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public decimal? UnreclaimedRangeAtr { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PressureWindow? PressureTrigger { get; init; }
     public CompletedLevelRetest? RetestPattern { get; init; }
 }
 public sealed record EntryOpportunityReadiness(bool Permitted, string Stage, IReadOnlyList<string> Reasons);

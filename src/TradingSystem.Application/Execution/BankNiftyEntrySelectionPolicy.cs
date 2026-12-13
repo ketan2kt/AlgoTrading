@@ -84,6 +84,29 @@ public static class BankNiftyEntrySelectionPolicy
             primary with {Direction=null,Reasons=[..primary.Reasons,..chosen.Reasons]};
     }
 
+    public static IndexMomentumDecision OfferPressure(IndexMomentumDecision incumbent, bool unclaimed,
+        IReadOnlyList<StrategyPriceBar> bars, PressureWindow? frame,
+        Func<IndexMomentumDecision,EntryOpportunityReadiness> readiness)
+    {
+        if (!unclaimed || incumbent.Direction != null || frame == null ||
+            FuturesPressureEntryPolicy.Turn("bank-nifty",bars,frame) is not { Direction: { } side } turn ||
+            BankNiftyFailedAuctionPolicy.Rejection(bars,side,60) != null) return incumbent;
+        var context = SharedMarketContextPolicy.Analyze(bars,60);
+        var admission = SharedMarketContextPolicy.Select(context,bars,side,EntryStrategyFamily.Continuation,60);
+        if (!admission.Permitted || !BankNiftyEntryFreshnessPolicy.Evaluate(context,bars,side,60).Permitted)
+            return incumbent;
+        var candidate = new IndexMomentumDecision(side,turn.Confidence,[..turn.Reasons,..admission.Reasons])
+            { EntryRoute = EarlyContinuationEntryPolicy.Strategy };
+        var choice = EntryOpportunityPolicy.Select("bank-nifty",bars,60,
+            [new EntryOpportunityRoute<IndexMomentumDecision>(candidate,side,candidate.EntryRoute,
+                EntryOpportunityPlaybook.Continuation,side == Direction.Buy ? bars.TakeLast(5).Min(b=>b.Low) : bars.TakeLast(5).Max(b=>b.High),
+                MarketOptionPositionPolicy.ExitPlan("bank-nifty",BankNiftyFailedSetupCooldownPolicy.Strategy),
+                MarketOptionPositionPolicy.AllowsTargetExtension(BankNiftyFailedSetupCooldownPolicy.Strategy))],readiness);
+        return choice.Opportunity is { } intent ? candidate with {
+            Opportunity = FuturesPressureEntryPolicy.Bind(intent,frame,bars[^2]),
+            Reasons = [..candidate.Reasons,..choice.Reasons] } : incumbent;
+    }
+
     public static IndexMomentumDecision OfferRepeatedTurn(IndexMomentumDecision incumbent,bool unclaimed,
         NiftyPeerTurnEntryPolicy.Turn turn,decimal participation,int fills,IReadOnlyList<StrategyPriceBar> bars,
         Func<IndexMomentumDecision,EntryOpportunityReadiness> readiness)

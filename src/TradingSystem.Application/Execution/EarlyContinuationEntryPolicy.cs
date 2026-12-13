@@ -94,7 +94,12 @@ public static class EarlyContinuationEntryPolicy
     // close clears that wick. Require direction to exist BEFORE the pullback,
     // its structural extreme to hold, and the original pre-trigger entry budget.
     public static EarlyContinuationDecision EvaluateBodyReclaim(IReadOnlyList<StrategyPriceBar> source,
-        decimal vwap = 0m)
+        decimal vwap = 0m) => EvaluateReclaim(source, vwap, null);
+
+    // A pressure turn may advance the trigger to a completed reclaim of both
+    // midpoints. Trend, held extreme, EMA, VWAP and risk calculations stay shared.
+    internal static EarlyContinuationDecision EvaluateReclaim(IReadOnlyList<StrategyPriceBar> source,
+        decimal vwap, Direction? pressureTurn)
     {
         ArgumentNullException.ThrowIfNull(source);
         if (source.Count < 12) return Reject("Waiting for an established completed pullback base.");
@@ -126,8 +131,10 @@ public static class EarlyContinuationEntryPolicy
             : previous.High>=previousEma-.15m*previousAtr;
         var held = direction==Direction.Buy ? previous.Low> swing && latest.Low>=previous.Low
             : previous.High<swing && latest.High<=previous.High;
-        if (sign*(previous.Close-previous.Open)>=0m || sign*(latest.Close-latest.Open)<=0m ||
-            sign*(latest.Close-previous.Open)<=0m || !touched || !held)
+        var trigger = pressureTurn == null ? previous.Open : (previous.Open + previous.Close) / 2m;
+        if (pressureTurn != null && pressureTurn != direction ||
+            sign*(previous.Close-previous.Open)>=0m || sign*(latest.Close-latest.Open)<=0m ||
+            sign*(latest.Close-trigger)<=0m || !touched || !held)
             return Reject("Waiting for a held pullback and a completed close reclaiming its body.");
         var currentAtr = Atr(bars);
         if (currentAtr<=0m) return Reject("ATR is unavailable for the reclaimed pullback.");
@@ -140,7 +147,8 @@ public static class EarlyContinuationEntryPolicy
         if (stop<=0m || risk<=0m) return Reject("The held pullback does not define positive structural risk.");
         return new(direction,.55m,stop,latest.Close+sign*1.8m*risk,
             ["Direction was established before the counter-colour pullback.",
-             "The pullback extreme held and its body was reclaimed on a completed candle.",
+             pressureTurn == null ? "The pullback extreme held and its body was reclaimed on a completed candle." :
+                "The pullback held and its body midpoint was reclaimed with a futures pressure turn.",
              "Entry uses the pre-trigger extension budget; option stops, sizing and protection remain unchanged."]);
     }
 

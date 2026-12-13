@@ -22,7 +22,8 @@ internal interface IGrowwHistoricalFeedTransport
 // Read-only topics from the official Groww SDK. The ephemeral socket JWT/NKey
 // never enters files, reports, URLs, source control or application logs.
 internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
-    IGrowwAccessTokenProvider tokens, TimeProvider clock, ILogger<GrowwHistoricalFeedTransport>? logger = null) : IGrowwHistoricalFeedTransport
+    IGrowwAccessTokenProvider tokens, TimeProvider clock, ILogger<GrowwHistoricalFeedTransport>? logger = null,
+    string clientName = GrowwHistoricalFeedTransport.HttpClientName) : IGrowwHistoricalFeedTransport
 {
     internal const string HttpClientName = "GrowwHistoricalFeedAuth";
     internal const int MaximumSubjects = 1000;
@@ -38,10 +39,17 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
             throw new ArgumentException("Replay price/depth subscription budget exceeds 1000 subjects.", nameof(instruments));
         return count;
     }
-    public async Task ConsumeAsync(IReadOnlyList<HistoricalFeedInstrument> instruments,
+    public Task ConsumeAsync(IReadOnlyList<HistoricalFeedInstrument> instruments,
         Action<HistoricalFeedInstrument, string, GrowwFeedPoint, DateTimeOffset> onPoint,
         Action onGap, Action<DateTimeOffset> onSubscribed,
-        Action<HistoricalFeedInstrument, string, DateTimeOffset> onInvalidPoint, CancellationToken cancellationToken)
+        Action<HistoricalFeedInstrument, string, DateTimeOffset> onInvalidPoint, CancellationToken cancellationToken) =>
+        ConsumeAsync(instruments, onPoint, onGap, onSubscribed, onInvalidPoint, null, cancellationToken);
+
+    internal async Task ConsumeAsync(IReadOnlyList<HistoricalFeedInstrument> instruments,
+        Action<HistoricalFeedInstrument, string, GrowwFeedPoint, DateTimeOffset> onPoint,
+        Action onGap, Action<DateTimeOffset> onSubscribed,
+        Action<HistoricalFeedInstrument, string, DateTimeOffset> onInvalidPoint,
+        Func<CancellationToken, Task<HistoricalFeedInstrument[]>>? addMissingFutures, CancellationToken cancellationToken)
     {
         _ = SubscriptionCount(instruments); // Fail before auth or any partial subscription.
         using var key = KeyPair.CreatePair(PrefixByte.User);
@@ -51,33 +59,49 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
         {
             Url = "wss://socket-api.groww.in",
             AuthOpts = new NatsAuthOpts { Jwt = jwt, Seed = key.GetSeed() },
-            Name = "sarthi-historical-research"
+            Name = clientName == HttpClientName ? "sarthi-historical-research" : "sarthi-display-futures"
         });
         connection.ConnectionDisconnected += (_, _) => { onGap(); lifetime.Cancel(); return ValueTask.CompletedTask; };
         connection.MessageDropped += (_, _) => { onGap(); lifetime.Cancel(); return ValueTask.CompletedTask; };
         await connection.ConnectAsync();
-        var groups = instruments.SelectMany(instrument => (instrument.Type == InstrumentType.Index
+        IEnumerable<SubscriptionGroup> Groups(IEnumerable<HistoricalFeedInstrument> topics) =>
+            topics.SelectMany(instrument => (instrument.Type == InstrumentType.Index
                 ? IndexChannels : DerivativeChannels).Select(kind => (Instrument: instrument, Kind: kind)))
             .GroupBy(topic => (Market: topic.Instrument.Market, topic.Kind,
                 Option: topic.Instrument.Type is InstrumentType.CallOption or InstrumentType.PutOption))
             .Select(group => new SubscriptionGroup(group.Key.Kind, group.Key.Option,
-                group.Select(topic => topic.Instrument).ToArray())).ToArray();
+                addMissingFutures != null && group.First().Instrument.Type == InstrumentType.Future,
+                group.Select(topic => topic.Instrument).ToArray()));
+        var groups = Groups(instruments).ToList();
         try
         {
             foreach (var group in groups) await OpenAsync(group);
             var subscribed = clock.GetUtcNow();
+            var retryMissing = subscribed.AddSeconds(30);
             onSubscribed(subscribed);
             using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
             while (await tick.WaitForNextTickAsync(lifetime.Token))
             {
+                // Late contract discovery must not disconnect or clear a warm peer.
+                if (addMissingFutures != null && groups.Count < 6 && clock.GetUtcNow() >= retryMissing)
+                {
+                    var extra = await addMissingFutures(lifetime.Token);
+                    retryMissing = clock.GetUtcNow().AddSeconds(30);
+                    foreach (var group in Groups(extra))
+                    {
+                        groups.Add(group);
+                        await OpenAsync(group);
+                    }
+                }
                 foreach (var group in groups)
                 {
                     var now = clock.GetUtcNow();
-                    if (group.Recovery?.TryStartRenewal(subscribed, now) != true) continue;
+                    if (group.Recovery?.TryStartRenewal(group.Pressure ? group.Opened : subscribed, now) != true) continue;
                     if (logger is not null) RenewingOptionChannel(logger, group.Instruments[0].Market, group.Kind, null);
                     // Release old subjects first: never use a second connection or
                     // temporarily exceed the original plan's subscription budget.
                     await group.CloseAsync();
+                    if (group.Pressure) onInvalidPoint(group.Instruments[0], group.Kind, now);
                     await OpenAsync(group);
                 }
             }
@@ -93,6 +117,7 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
         {
             var groupStop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             group.Stop = groupStop;
+            group.Opened = clock.GetUtcNow();
             foreach (var instrument in group.Instruments)
             {
                 groupStop.Token.ThrowIfCancellationRequested();
@@ -107,7 +132,8 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
 
             void OnPoint(HistoricalFeedInstrument instrument, string kind, GrowwFeedPoint point, DateTimeOffset received)
             {
-                if (kind == "depth" ? point.Bid is > 0m && point.Offer >= point.Bid &&
+                if (group.Pressure) group.Recovery!.ObserveFuture(kind, point, received);
+                else if (kind == "depth" ? point.Bid is > 0m && point.Offer >= point.Bid &&
                     point.BidQuantity > 0 && point.OfferQuantity > 0 : point.Last is > 0m)
                     group.Recovery?.Observe(point.SourceAtUtc, received);
                 onPoint(instrument, kind, point, received);
@@ -115,11 +141,13 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
         }
     }
 
-    private sealed class SubscriptionGroup(string kind, bool option, HistoricalFeedInstrument[] instruments)
+    private sealed class SubscriptionGroup(string kind, bool option, bool pressure, HistoricalFeedInstrument[] instruments)
     {
         public string Kind { get; } = kind;
         public HistoricalFeedInstrument[] Instruments { get; } = instruments;
-        public GrowwOptionFeedRecovery? Recovery { get; } = option ? new() : null;
+        public bool Pressure { get; } = pressure;
+        public DateTimeOffset Opened { get; set; }
+        public GrowwOptionFeedRecovery? Recovery { get; } = option || pressure ? new(pressure) : null;
         public CancellationTokenSource? Stop { get; set; }
         public List<INatsSub<byte[]>> Subscriptions { get; } = [];
         public List<Task> Consumers { get; } = [];
@@ -154,7 +182,7 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
         request.Headers.Add("X-API-VERSION", "1.0");
-        using var response = await clients.CreateClient(HttpClientName).SendAsync(request,
+        using var response = await clients.CreateClient(clientName).SendAsync(request,
             HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);

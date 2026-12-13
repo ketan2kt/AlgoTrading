@@ -5,6 +5,7 @@ import { RouterOutlet } from '@angular/router';
 import { catchError, finalize, of, startWith, Subscription } from 'rxjs';
 import { AuthService, CurrentUser } from './auth.service';
 import { NiftyChartComponent } from './nifty-chart.component';
+import { FuturesPressureComponent } from './futures-pressure.component';
 import { TradeExitPriceComponent } from './trade-exit-price.component';
 import { CompactTradeLedgerComponent } from './compact-trade-ledger.component';
 import { PublicHomeComponent } from './public-home.component';
@@ -25,6 +26,7 @@ import { HeroZeroMonitor, HeroZeroService } from './hero-zero.service';
 import { SwingScannerComponent } from './swing-scanner.component';
 import { SessionTimelineComponent } from './session-timeline.component';
 import { DailyProfitReviewComponent } from './daily-profit-review.component';
+import { DailyPressureReviewComponent } from './daily-pressure-review.component';
 import { DailyCapitalSummaryComponent } from './daily-capital-summary.component';
 import { LiveProtectionMonitorComponent } from './live-protection-monitor.component';
 import { MarketControlsComponent } from './market-controls.component';
@@ -39,7 +41,7 @@ import {
 
 @Component({
   selector: 'app-root',
-  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyCapitalSummaryComponent, LiveProtectionMonitorComponent],
+  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, FuturesPressureComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyPressureReviewComponent, DailyCapitalSummaryComponent, LiveProtectionMonitorComponent],
   templateUrl: './app.html',
   styleUrls: ['./app.scss', './trading-desk.scss', './chart-terminal.scss'],
 })

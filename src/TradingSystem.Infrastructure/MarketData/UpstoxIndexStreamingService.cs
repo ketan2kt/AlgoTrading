@@ -18,7 +18,8 @@ internal sealed class WorkspaceIndexStreamOwner(LivePriceStreamLease storage) : 
 // per browser. Separate lease/lifetime from capture, orders and strategy feeds.
 internal sealed partial class UpstoxIndexStreamingService(IUpstoxIndexStreamTransport transport,
     IWorkspaceIndexStreamOwner owner, IConfiguration configuration, IOptions<LiveNiftyOptions> options,
-    WorkspaceIndexQuoteCache quotes, TimeProvider clock, ILogger<UpstoxIndexStreamingService> logger) : BackgroundService
+    WorkspaceIndexQuoteCache quotes, TimeProvider clock, ILogger<UpstoxIndexStreamingService> logger,
+    WorkspaceFuturesStream? futures = null) : BackgroundService
 {
     internal static bool Enabled(IConfiguration configuration, LiveNiftyOptions options) => options.Enabled &&
         !ReplayRecorderHosting.IsRecorder(configuration) && configuration["ReplayBackup:Host"] == "Website" &&
@@ -26,7 +27,9 @@ internal sealed partial class UpstoxIndexStreamingService(IUpstoxIndexStreamTran
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!Enabled(configuration, options.Value)) return;
+        var upstox = Enabled(configuration, options.Value);
+        if (!upstox && (futures is null || !options.Value.Enabled || ReplayRecorderHosting.IsRecorder(configuration) ||
+            configuration["ReplayBackup:Host"] != "Website")) return;
         while (!stoppingToken.IsCancellationRequested)
         {
             var local = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5));
@@ -36,7 +39,12 @@ internal sealed partial class UpstoxIndexStreamingService(IUpstoxIndexStreamTran
                 var remaining = new DateTimeOffset(local.Date.AddHours(15.5), local.Offset) - clock.GetUtcNow();
                 using var end = new CancellationTokenSource(remaining, clock);
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, end.Token);
-                try { await owner.RunAsync(RunOwnedAsync, session.Token); }
+                try
+                {
+                    await owner.RunAsync(token => Task.WhenAll(
+                        upstox ? RunOwnedAsync(token) : Task.CompletedTask,
+                        futures?.RunAsync(token) ?? Task.CompletedTask), session.Token);
+                }
                 catch (OperationCanceledException) when (session.IsCancellationRequested) { }
                 catch (Exception error) { Failed(logger, error.GetType().Name, 30); }
             }

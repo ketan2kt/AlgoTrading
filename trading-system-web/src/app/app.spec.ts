@@ -320,6 +320,7 @@ describe('App', () => {
     expect(desk.querySelector('.desk-session-summary')?.textContent).toContain('Session P&L');
     expect(desk.querySelector('.desk-session-summary')?.textContent).toContain('Updated');
     expect(desk.querySelector('.desk-previous-close')?.textContent).toContain('Prev close');
+    expect(desk.querySelectorAll('.desk-quote-header app-futures-pressure')).toHaveLength(1);
     expect(desk.querySelector('.workspace-priority-chart')?.nextElementSibling?.classList.contains('terminal-positions')).toBe(true);
     expect(desk.querySelector('.desk-chart-toolbar .desk-paper-stop')).toBeNull();
     expect(desk.querySelectorAll('.terminal-position-market')).toHaveLength(3);

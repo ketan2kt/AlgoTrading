@@ -34,10 +34,13 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     // Display subscribers must use the same independently verified dated
     // exchange/expiry/strike/side identity as the paper data provider.
     internal string? CachedOptionKey(Instrument instrument)
+        => instrument.Type is InstrumentType.CallOption or InstrumentType.PutOption ? CachedDerivativeKey(instrument) : null;
+
+    internal string? CachedDerivativeKey(Instrument instrument)
     {
         lock (catalogSnapshotLock)
         {
-            if (catalogDate != Today || instrument.Type is not (InstrumentType.CallOption or InstrumentType.PutOption)) return null;
+            if (catalogDate != Today || instrument.Type == InstrumentType.Index) return null;
             var key = instrument.Exchange + "_FO|" + instrument.ExchangeToken;
             return catalog.TryGetValue(key, out var row) && Matches(row, instrument) ? key : null;
         }

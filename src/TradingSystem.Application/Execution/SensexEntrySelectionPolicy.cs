@@ -88,6 +88,29 @@ public static class SensexEntrySelectionPolicy
 
     public const string RepeatedTurn = "Sensex repeated peer turn";
 
+    public static SensexEntrySelection OfferPressure(SensexEntrySelection existing,
+        IReadOnlyList<StrategyPriceBar> bars, decimal vwap, MarketStateAssessmentV2 marketState,
+        PressureWindow? frame, Func<SensexEntrySelection,EntryOpportunityReadiness> readiness)
+    {
+        if (!existing.Unclaimed || existing.Candidate.Direction != null || frame == null ||
+            FuturesPressureEntryPolicy.Turn("sensex",bars,frame,vwap) is not { Direction: { } side } turn ||
+            MiddayChopConfirmationPolicy.IsRangeLike(bars) ||
+            PersistentDirectionalThesisAnalyzerV1.EntryExtensionAtr(bars) is not (<= MaximumPersistentEntryExtensionAtr) ||
+            SensexFailedBreakoutEntryPolicy.LocalRejection(bars,side) != null ||
+            SensexFailedBreakoutEntryPolicy.Rejection(bars,side,marketState) != null) return existing;
+        var candidate = new SensexEntrySelection(new(side,turn.Confidence,"Sensex early pullback resumption",
+            turn.Reasons),true,false,null,null);
+        var strategy = candidate.Candidate.Strategy;
+        var choice = EntryOpportunityPolicy.Select("sensex",bars,60,
+            [new EntryOpportunityRoute<SensexEntrySelection>(candidate,side,strategy,EntryOpportunityPlaybook.Continuation,
+                side == Direction.Buy ? bars.TakeLast(5).Min(b=>b.Low) : bars.TakeLast(5).Max(b=>b.High),
+                MarketOptionPositionPolicy.ExitPlan("sensex",strategy),MarketOptionPositionPolicy.AllowsTargetExtension(strategy))],
+            readiness);
+        return choice.Opportunity is { } intent ? candidate with {
+            Opportunity = FuturesPressureEntryPolicy.Bind(intent,frame,bars[^2]),
+            Candidate = candidate.Candidate with { Reasons = [..turn.Reasons,..choice.Reasons] } } : existing;
+    }
+
     public static SensexEntrySelection OfferRepeatedTurn(SensexEntrySelection existing,
         NiftyPeerTurnEntryPolicy.Turn turn, decimal participation, int filled, decimal confidence,
         IReadOnlyList<StrategyPriceBar> bars, Func<SensexEntrySelection,EntryOpportunityReadiness> readiness)

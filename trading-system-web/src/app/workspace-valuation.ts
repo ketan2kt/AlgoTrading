@@ -11,7 +11,14 @@ export interface WorkspaceValuationSnapshot {
   market:string; readAtUtc:string; observedAtUtc:string; positions:WorkspacePositionValuation[];
   indexQuote?:WorkspaceIndexQuote|null;
 }
-export interface WorkspaceIndexQuote {market:string;price:number;provider:string;sourceAtUtc:string;receivedAtUtc:string;}
+export interface WorkspaceFuturesPressure {
+  minutes:number; openUtc:string; asOfUtc:string; provider:string; contract:string;
+  buyPercent:number|null; confidence:'Low'|'Medium'|'High'; coveragePercent:number; samples:number;
+}
+export interface WorkspaceIndexQuote {
+  market:string;price:number;provider:string;sourceAtUtc:string;receivedAtUtc:string;
+  futuresPressure?:WorkspaceFuturesPressure[]|null;
+}
 export function indexQuoteFresh(q:WorkspaceIndexQuote,now=Date.now()):boolean {
   const source=Date.parse(q.sourceAtUtc),receipt=Date.parse(q.receivedAtUtc);
   return q.price>0 && Number.isFinite(q.price+source+receipt) && source<=receipt && receipt<=now+2000 &&

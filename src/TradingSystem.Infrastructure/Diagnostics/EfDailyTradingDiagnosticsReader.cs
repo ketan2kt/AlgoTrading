@@ -284,7 +284,8 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             .ToListAsync(cancellationToken);
 
         var events = await db.SystemEvents.AsNoTracking()
-            .Where(value => value.OccurredAtUtc >= startUtc && value.OccurredAtUtc < endUtc)
+            .Where(value => value.OccurredAtUtc >= startUtc && value.OccurredAtUtc < endUtc &&
+                !value.EventType.EndsWith(".pressure"))
             .OrderByDescending(value => value.OccurredAtUtc)
             .Take(MaximumEvents)
             .Select(value => new DailyTradingSystemEvent(
@@ -602,6 +603,23 @@ internal sealed class EfDailyTradingDiagnosticsReader(
                 }
             }
         }
+        IReadOnlyList<DailyPressureReview> pressureReview = [];
+        if (!withTimeline && engineCoverage.Any(e => e.EngineKey.EndsWith(".pressure", StringComparison.Ordinal)))
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                pressureReview = await DailyPressureReviewReader.ReadAsync(db, selectedMarketCodes,
+                    startUtc, endUtc, trades, budget.Token);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                ex is OperationCanceledException or TimeoutException or System.Data.Common.DbException or
+                    InvalidOperationException or System.Text.Json.JsonException or ArithmeticException)
+            {
+                warnings.Add("Pressure comparison unavailable. Ledger totals are unaffected.");
+            }
+        }
         return new DailyTradingDiagnosticsReport(
             tradingDate,
             normalizedMarket,
@@ -618,6 +636,7 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             ExecutionReview = reviews,
             ProfitReview = profitReview,
             CapitalSummary = capitalSummary,
+            PressureReview = pressureReview,
             LivePnl = LiveFillPnl.Summarize(reviews.Select(r=>r.Pnl!)),
             ExpansionPairObservations = audits
                 .Where(value => value.Outcome == "ExpansionPair:Observation")

@@ -4,11 +4,10 @@ using TradingSystem.Application.MarketData;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-// Deliberately only the LTPC subset of the official V3 schema (checked7Dec2026):
+// LTPC and display-only futures subsets of the official V3 schema:
 // https://assets.upstox.com/feed/market-data-feed/v3/MarketDataFeed.proto
 // FeedResponse(type1, feeds2, currentTs3), map(key1,value2), Feed(ltpc1), LTPC(ltp1,ltt2).
-// No option/depth/strategy data is decoded or written; no new package/codegen.
-internal static class UpstoxIndexStreamCodec
+internal static partial class UpstoxIndexStreamCodec
 {
     internal const int MaximumFrameBytes = 65536;
     internal static readonly IReadOnlyDictionary<string, string> Markets = new Dictionary<string, string>(StringComparer.Ordinal)

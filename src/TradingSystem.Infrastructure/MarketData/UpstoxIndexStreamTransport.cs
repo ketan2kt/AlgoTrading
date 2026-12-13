@@ -32,7 +32,9 @@ internal sealed class IndexStreamRetryException(TimeSpan delay) : Exception("Ind
 }
 
 internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUpstoxIndexSocketFactory sockets,
-    TimeProvider clock, WorkspaceOptionStreamCache? optionQuotes = null) : IUpstoxIndexStreamTransport
+    TimeProvider clock, WorkspaceOptionStreamCache? optionQuotes = null,
+    IFuturesDisplaySubscriptions? futures = null, WorkspaceFuturesPressureCache? pressure = null,
+    PeerTurnVolumeCache? leaders = null) : IUpstoxIndexStreamTransport
 {
     internal const string ClientName = "UpstoxIndexDisplayStreamAuth";
     internal static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(8);
@@ -63,7 +65,8 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
         using var subscriptionsStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var seen = new ConcurrentDictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         foreach (var key in UpstoxIndexStreamCodec.Markets.Keys) seen[key] = clock.GetUtcNow();
-        var subscriptions = MaintainSubscriptionsAsync(socket, seen, subscriptionsStop.Token);
+        var full = new ConcurrentDictionary<string, FuturesDisplayContract>(StringComparer.Ordinal);
+        var subscriptions = MaintainSubscriptionsAsync(socket, seen, full, subscriptionsStop.Token);
         _ = subscriptions.ContinueWith(_ => subscriptionsStop.Cancel(), CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         try
@@ -102,16 +105,20 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                         optionQuotes.Observe(contract, quote.Price, quote.SourceAtUtc, quote.ReceivedAtUtc);
                     }
             }
+            if (leaders != null || pressure != null && !full.IsEmpty)
+                UpstoxIndexStreamCodec.ObserveFutures(buffer.AsSpan(0, used), now, full, pressure, seen, leaders);
         }
         }
         finally
         {
             subscriptionsStop.Cancel();
+            pressure?.Reset("Upstox");
             try { await subscriptions; } catch (OperationCanceledException) when (subscriptionsStop.IsCancellationRequested) { }
         }
     }
 
-    private async Task MaintainSubscriptionsAsync(WebSocket socket, ConcurrentDictionary<string, DateTimeOffset> seen, CancellationToken token)
+    private async Task MaintainSubscriptionsAsync(WebSocket socket, ConcurrentDictionary<string, DateTimeOffset> seen,
+        ConcurrentDictionary<string, FuturesDisplayContract> full, CancellationToken token)
     {
         var current = new HashSet<string>(StringComparer.Ordinal);
         var retried = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
@@ -128,7 +135,43 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 foreach (var key in add) seen[key] = clock.GetUtcNow();
             }
             current = wanted;
+            if (futures != null && pressure != null)
+            {
+                var contracts = futures.Subscriptions();
+                // A healthy spot stream can conceal a silent futures subscription.
+                // Refresh only that contract, without reconnecting the desk.
+                var gone = full.Keys.Where(key => !contracts.ContainsKey(key) ||
+                    seen.TryGetValue(key, out var last) && clock.GetUtcNow() - last >= TimeSpan.FromSeconds(30)).ToArray();
+                if (gone.Length > 0) await Send("unsub", gone, "full");
+                foreach (var key in gone)
+                {
+                    if (full.TryRemove(key, out var old)) pressure.Reset("Upstox", old.Market);
+                    seen.TryRemove(key, out _);
+                }
+                var extra = contracts.Keys.Except(full.Keys).ToArray();
+                if (extra.Length > 0)
+                {
+                    foreach (var key in extra)
+                    {
+                        seen[key] = clock.GetUtcNow();
+                        full[key] = contracts[key];
+                    }
+                    await Send("sub", extra, "full");
+                }
+            }
             var now = clock.GetUtcNow();
+            if (leaders != null)
+            {
+                var quiet = PeerTurnVolumeCache.Keys.Where(key =>
+                    seen.TryGetValue(key, out var previous) && now - previous >= TimeSpan.FromSeconds(90)).ToArray();
+                if (quiet.Length > 0) await Send("unsub", quiet, "full");
+                var subscribe = PeerTurnVolumeCache.Keys.Where(key => !seen.ContainsKey(key) || quiet.Contains(key)).ToArray();
+                if (subscribe.Length > 0)
+                {
+                    await Send("sub", subscribe, "full");
+                    foreach (var key in subscribe) seen[key] = now;
+                }
+            }
             var due = UpstoxIndexStreamCodec.Markets.Keys.Concat(current).Where(key =>
                 seen.TryGetValue(key, out var last) && now - last >= SilenceLimit &&
                 (!retried.TryGetValue(key, out var retry) || now - retry >= TimeSpan.FromSeconds(15))).ToArray();
@@ -142,10 +185,10 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
             }
             await Task.Delay(TimeSpan.FromSeconds(1), clock, token);
         }
-        async Task Send(string method, string[] keys)
+        async Task Send(string method, string[] keys, string mode = "ltpc")
         {
             var message = JsonSerializer.SerializeToUtf8Bytes(new { guid = Guid.NewGuid().ToString("N"), method,
-                data = new { mode = "ltpc", instrumentKeys = keys } });
+                data = new { mode, instrumentKeys = keys } });
             using var deadline = new CancellationTokenSource(SubscriptionTimeout, clock);
             using var send = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             try { await socket.SendAsync(message.AsMemory(), WebSocketMessageType.Binary, true, send.Token).AsTask().WaitAsync(send.Token); }

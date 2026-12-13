@@ -10,7 +10,7 @@ namespace TradingSystem.Infrastructure.MarketData;
 
 // Display only. Consumes existing responses BEFORE persistence/full chart reads.
 // Never polls, changes provider selection, or advances trading/capture clocks.
-internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock) : IWorkspaceIndexQuoteSink
+internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock, WorkspaceFuturesPressureCache? pressure = null) : IWorkspaceIndexQuoteSink
 {
     private readonly ConcurrentDictionary<string, WorkspaceIndexQuote> latest = new();
     private readonly Dictionary<string, Channel<bool>> changes = MarketWorkspaceRefreshQueue.Markets
@@ -35,7 +35,11 @@ internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock) : IWorkspaceI
             source > old.SourceAtUtc || source == old.SourceAtUtc && received > old.ReceivedAtUtc ? value : old);
         if (ReferenceEquals(stored, value)) channel.Writer.TryWrite(true);
     }
-    public WorkspaceIndexQuote? Read(string market) => latest.GetValueOrDefault(market);
+    public WorkspaceIndexQuote? Read(string market)
+    {
+        var quote = latest.GetValueOrDefault(market);
+        return quote != null && pressure?.Read(market) is { } data ? quote with { FuturesPressure = data } : quote;
+    }
     internal ChannelReader<bool> Changes(string market) => changes[market].Reader;
 }
 

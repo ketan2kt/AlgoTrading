@@ -1,0 +1,214 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using TradingSystem.Application.Broker;
+using TradingSystem.Application.Diagnostics;
+using TradingSystem.Application.Execution;
+using TradingSystem.Domain.Trading;
+using TradingSystem.Infrastructure.Persistence;
+
+namespace TradingSystem.Infrastructure.Diagnostics;
+
+internal static class DailyPressureReviewReader
+{
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+    private sealed record Envelope(PressureObservation? Evidence);
+    private sealed record Payload(IReadOnlyList<GrowwOptionStrike>? SelectedStrikes);
+
+    internal static async Task<IReadOnlyList<DailyPressureReview>> ReadAsync(TradingDbContext db,
+        string[] markets, DateTimeOffset start, DateTimeOffset end,
+        IReadOnlyList<DailyTradingTrade> trades, CancellationToken token)
+    {
+        var keys = markets.Select(m => $"EngineEvidence.{m}.pressure").ToArray();
+        var records = await db.SystemEvents.AsNoTracking().Where(e => keys.Contains(e.EventType) &&
+            e.OccurredAtUtc >= start && e.OccurredAtUtc < end)
+            .OrderBy(e => e.OccurredAtUtc).Select(e => new { e.EventType, e.DetailsJson }).ToListAsync(token);
+        var observations = new List<PressureObservation>();
+        foreach (var record in records)
+        {
+            if (record.DetailsJson == null) continue;
+            try
+            {
+                if (JsonSerializer.Deserialize<Envelope>(record.DetailsJson, Web)?.Evidence is
+                    { Version: 1, Opinion: not null } row && row.EndUtc >= start && row.EndUtc < end &&
+                    row.SeenUtc >= row.EndUtc && row.SeenUtc < row.EndUtc.AddMinutes(1) &&
+                    record.EventType == $"EngineEvidence.{row.Market}.pressure") observations.Add(row);
+            }
+            catch (JsonException) { /* malformed events cannot be matched */ }
+        }
+        if (observations.Count == 0) return [];
+        var result = new List<DailyPressureReview>();
+        foreach (var market in markets)
+        {
+            var rows = observations.Where(o => o.Market == market).ToArray();
+            var scans = rows.Where(r => !r.EntryId.HasValue).OrderBy(r => r.SeenUtc).DistinctBy(r => r.EndUtc).ToArray();
+            var ledger = trades.Where(t => IsRegularTrade(t) &&
+                string.Equals(t.Market.Replace("-", "", StringComparison.Ordinal),
+                    market.Replace("-", "", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase))
+                .OrderBy(t => t.OpenedAtUtc).ToArray();
+            var turns = scans.Where(s => s.Selected == null && s.Opinion.Action == "Early" &&
+                s.Opinion.Side != null && Rated(s)).ToArray();
+            var trials = turns.Length == 0 ? [] : await TrialsAsync(db, turns, ledger, token);
+            result.Add(Summarize(market, scans, rows, ledger, trials));
+        }
+        return result;
+    }
+
+    internal static bool IsRegularTrade(DailyTradingTrade trade) =>
+        trade.Source is "PaperTradeResult" or "MarketPaperPosition" &&
+        !trade.Strategy.StartsWith("Hero Zero|", StringComparison.Ordinal) &&
+        !trade.Strategy.StartsWith("Expansion Pair|", StringComparison.Ordinal);
+
+    private static bool Rated(PressureObservation row) => row.Opinion.Action != "Unrated" &&
+        row.Window?.QualifiedAt(row.EndUtc) == true &&
+        row.SeenUtc >= row.EndUtc && row.SeenUtc - row.EndUtc <= FuturesPressureEntryPolicy.Validity;
+
+    internal static DailyPressureReview Summarize(string market, PressureObservation[] scans,
+        PressureObservation[] rows, DailyTradingTrade[] ledger, IReadOnlyList<PressureTimingTrial> trials)
+    {
+        var final = rows.Where(r => r.EntryId != null).ToLookup(r => r.EntryId!.Value);
+        var closed = ledger.Where(t => t.ClosedAtUtc != null).OrderBy(t => t.ClosedAtUtc).ToArray();
+        var entries = new List<PressureTradeReview>();
+        foreach (var trade in closed)
+        {
+            var match = final[trade.SignalId ?? trade.TradeId].Distinct().ToArray();
+            if (match.Length != 1 || !Rated(match[0]) || match[0].Selected == null ||
+                match[0].Selected != match[0].Opinion.Side ||
+                !trade.Symbol.EndsWith(match[0].Selected == Direction.Buy ? "CE" : "PE", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var opinion = match[0].Opinion;
+            entries.Add(new(trade.TradeId, trade.Symbol, trade.OpenedAtUtc, opinion.Action, opinion.Reason, trade.NetRealisedPnl));
+        }
+        var skipped = entries.Where(e => e.Action == "Wait").ToArray();
+        var keep = closed.Where(t => !skipped.Any(e => e.TradeId == t.TradeId)).ToArray();
+        return new(market, scans.Length, scans.Count(Rated), scans.Count(s => s.Window?.Provider == "Groww"),
+            closed.Length, entries.Count, closed.Sum(t => t.NetRealisedPnl),
+            entries.Count == 0 ? null : keep.Sum(t => t.NetRealisedPnl), Drawdown(closed),
+            entries.Count == 0 ? null : Drawdown(keep), -skipped.Sum(e => Math.Min(e.Net, 0m)),
+            skipped.Sum(e => Math.Max(e.Net, 0m)), entries, trials)
+        {
+            DeferredBreaks = scans.Count(s => s.Opinion.Action == "Deferred"),
+            FeedChecks = scans.Count(s => s.UpstoxReady.HasValue && s.GrowwReady.HasValue),
+            UpstoxReady = scans.Count(s => s.UpstoxReady == true),
+            GrowwReady = scans.Count(s => s.GrowwReady == true),
+            GrowwRescues = scans.Count(s => s.GrowwReady == true && s.UpstoxReady == false)
+        };
+    }
+
+    private static decimal Drawdown(IEnumerable<DailyTradingTrade> trades)
+    {
+        decimal balance = 0, peak = 0, worst = 0;
+        foreach (var t in trades)
+        {
+            balance += t.NetRealisedPnl;
+            peak = Math.Max(balance, peak);
+            worst = Math.Max(worst, peak - balance);
+        }
+        return worst;
+    }
+
+    // The snapshot time is the poll minute, not an exchange execution timestamp.
+    // Start in the NEXT full minute. Never choose strikes, provider or expiry
+    // based on which of the later marks happen to be available.
+    private static async Task<PressureTimingTrial[]> TrialsAsync(TradingDbContext db,
+        PressureObservation[] turns, DailyTradingTrade[] ledger, CancellationToken token)
+    {
+        var ids = turns.Select(t => t.Underlying).Distinct().ToArray();
+        var minutes = turns.SelectMany(t => new[] { t.EndUtc.AddMinutes(1), t.EndUtc.AddMinutes(2),
+            t.EndUtc.AddMinutes(6) }).Distinct().ToArray();
+        var snapshots = await db.OptionChainSnapshots.AsNoTracking().Where(s =>
+            ids.Contains(s.UnderlyingInstrumentId) && minutes.Contains(s.SourceTimestampUtc) &&
+            s.IsFresh && s.IsValid && (s.Source == "GrowwOptionChainApiV1" || s.Source == "UpstoxOptionChainApiV2"))
+            .OrderBy(s => s.ReceivedAtUtc).ThenBy(s => s.ExpiryDate).ThenBy(s => s.Source).ToListAsync(token);
+        var byTime = snapshots.ToLookup(s => (s.UnderlyingInstrumentId, s.SourceTimestampUtc));
+        var exchange = turns[0].Market == "sensex" ? "BSE" : "NSE";
+        var picks = turns.Select(t =>
+        {
+            var first = byTime[(t.Underlying, t.EndUtc.AddMinutes(1))].FirstOrDefault();
+            var call = t.Opinion.Side == Direction.Buy;
+            return (Row: t, First: first, Mark: Pick(first, call, t.Spot, null));
+        }).ToArray();
+        var symbols = picks.Where(p => p.Mark != null).Select(p => p.Mark!.TradingSymbol).Distinct().ToArray();
+        var lots = await db.Instruments.AsNoTracking().Where(i => i.Exchange == exchange &&
+            symbols.Contains(i.TradingSymbol) && i.LotSize > 1 && i.ExpiryDate != null)
+            .Select(i => new { i.TradingSymbol, i.ExpiryDate, i.LotSize }).ToListAsync(token);
+        var trials = new List<PressureTimingTrial>();
+        var reservedUntil = DateTimeOffset.MinValue;
+        foreach (var (row, first, mark) in picks)
+        {
+            var call = row.Opinion.Side == Direction.Buy;
+            var trial = new PressureTimingTrial(row.SeenUtc, call ? "CE" : "PE", "Missing marks");
+            var at = row.EndUtc.AddMinutes(1);
+            var held = ledger.FirstOrDefault(t => t.OpenedAtUtc < at &&
+                (!t.ClosedAtUtc.HasValue || t.ClosedAtUtc > row.SeenUtc));
+            if (held != null || at < reservedUntil)
+            {
+                trials.Add(trial with { Status = held != null ? "Already in trade" : "Overlapping turn" });
+                continue;
+            }
+            reservedUntil = at.AddMinutes(6);
+            if (first == null || mark == null || first.ExpiryDate < DateOnly.FromDateTime(at.UtcDateTime))
+            {
+                trials.Add(trial);
+                continue;
+            }
+            var units = lots.Where(l => l.TradingSymbol == mark.TradingSymbol && l.ExpiryDate == first.ExpiryDate)
+                .Select(l => l.LotSize).Distinct().ToArray();
+            trial = trial with { Symbol = mark.TradingSymbol, Source = first.Source };
+            if (units.Length != 1)
+            {
+                trials.Add(trial with { Status = "Unverified lot" });
+                continue;
+            }
+            OptionChainSnapshot? Next(int offset) => byTime[(row.Underlying, at.AddMinutes(offset))]
+                .FirstOrDefault(s => s.Source == first.Source && s.ExpiryDate == first.ExpiryDate);
+            var later = Next(1);
+            var finish = Next(5);
+            trials.Add(Price(trial, first, later, finish, units[0], exchange, ledger));
+        }
+        return trials.ToArray();
+    }
+
+    internal static PressureTimingTrial Price(PressureTimingTrial trial, OptionChainSnapshot first,
+        OptionChainSnapshot? later, OptionChainSnapshot? finish, int units, string exchange, DailyTradingTrade[] ledger)
+    {
+        var at = first.SourceTimestampUtc;
+        if (later == null || finish == null || trial.Symbol == null || units <= 1 ||
+            at <= trial.AtUtc || at - trial.AtUtc > TimeSpan.FromMinutes(1) ||
+            later.SourceTimestampUtc != at.AddMinutes(1) || finish.SourceTimestampUtc != at.AddMinutes(5) ||
+            later.Source != first.Source || finish.Source != first.Source ||
+            later.ExpiryDate != first.ExpiryDate || finish.ExpiryDate != first.ExpiryDate ||
+            later.UnderlyingInstrumentId != first.UnderlyingInstrumentId ||
+            finish.UnderlyingInstrumentId != first.UnderlyingInstrumentId) return trial;
+        GrowwOptionContract? Same(OptionChainSnapshot s) => Pick(s, trial.Side == "CE", 0, trial.Symbol);
+        var mark = Same(first);
+        var wait = Same(later);
+        var exit = Same(finish);
+        if (mark == null || exit == null || wait == null || wait.Volume <= mark.Volume ||
+            exit.Volume <= wait.Volume) return trial;
+        var overlap = ledger.FirstOrDefault(t => t.OpenedAtUtc >= at && t.OpenedAtUtc <= finish.ReceivedAtUtc);
+        decimal Net(decimal entry) => (exit.LastPrice - entry) * units -
+            PaperTradingCostModel.CalculateOptionCharges([new(PaperOptionTransactionSide.Buy, entry, units),
+                new(PaperOptionTransactionSide.Sell, exit.LastPrice, units)], exchange).Total;
+        return trial with { Status = "Estimated", Units = units,
+            EarlierAtUtc = first.ReceivedAtUtc, LaterAtUtc = later.ReceivedAtUtc, EndAtUtc = finish.ReceivedAtUtc,
+            EarlierNet = Net(mark.LastPrice), LaterNet = Net(wait.LastPrice),
+            OverlapSymbol = overlap?.Symbol, OverlapNet = overlap?.ClosedAtUtc == null ? null : overlap.NetRealisedPnl };
+    }
+
+    private static GrowwOptionContract? Pick(OptionChainSnapshot? snapshot, bool call, decimal spot, string? symbol)
+    {
+        if (snapshot == null || snapshot.ReceivedAtUtc < snapshot.SourceTimestampUtc ||
+            snapshot.ReceivedAtUtc >= snapshot.SourceTimestampUtc.AddMinutes(1)) return null;
+        try
+        {
+            var strikes = JsonSerializer.Deserialize<Payload>(snapshot.PayloadJson, Web)?.SelectedStrikes;
+            if (strikes == null) return null;
+            var option = strikes.Where(s => s is { StrikePrice: > 0 })
+                .OrderBy(s => Math.Abs(s.StrikePrice - spot)).ThenBy(s => s.StrikePrice)
+                .Select(s => call ? s.Call : s.Put).FirstOrDefault(c => symbol == null || c?.TradingSymbol == symbol);
+            return option is { LastPrice: > 0, Volume: > 0, TradingSymbol: not null } &&
+                option.TradingSymbol.EndsWith(call ? "CE" : "PE", StringComparison.OrdinalIgnoreCase) ? option : null;
+        }
+        catch (JsonException) { return null; }
+    }
+}

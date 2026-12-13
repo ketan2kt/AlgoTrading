@@ -25,7 +25,9 @@ internal sealed partial class MultiMarketPaperTradingService(
     TimeProvider timeProvider,
     LiveExecutionWakeSignal liveWakeSignal,
     TradingEngineEvidenceRecorder evidenceRecorder,
-    ILogger<MultiMarketPaperTradingService> logger, ProtectionQuoteCache? protectionQuotes = null) : BackgroundService
+    ILogger<MultiMarketPaperTradingService> logger, ProtectionQuoteCache? protectionQuotes = null,
+    PressureShadowObserver? pressureShadow = null, WorkspaceFuturesPressureCache? futuresPressure = null,
+    PeerTurnVolumeCache? peerVolumes = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private readonly ConcurrentDictionary<string, DateTimeOffset> lastEvaluated = new(StringComparer.OrdinalIgnoreCase);
@@ -376,6 +378,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             decisionSnapshotV2 = snapshotV2;
         }
         var supplementalSensexEntry = false;
+        PressureObservation? pressureScan = null;
         var persistentDirectionalEntry = false;
         Candle[] opportunityPrevious=[];
         EntryOpportunity? entryOpportunity=null;
@@ -402,6 +405,22 @@ internal sealed partial class MultiMarketPaperTradingService(
                 selection=await OfferPeerTurnAsync(db,scope.ServiceProvider,selection,priceBars,today,now,
                     marketStateV2!.Confidence,s=>SensexEntryOpportunityReadiness.Assess(s,priceBars,previousBars,
                         lifecycle!,sensexVwap,interval,now),cancellationToken);
+            var pressureFrame = !hasActivePosition && interval == 60
+                ? futuresPressure?.AtClose(market.Code,latest.OpenTimeUtc.AddMinutes(1)) : null;
+            if (selection.Unclaimed && pressureFrame != null)
+                selection = SensexEntrySelectionPolicy.OfferPressure(selection,priceBars,sensexVwap,marketStateV2!,
+                    pressureFrame,s=>SensexEntryOpportunityReadiness.Assess(s,priceBars,previousBars,lifecycle!,
+                        sensexVwap,interval,now));
+            var delay = FuturesPressureEntryPolicy.DelayReason(selection.Opportunity,priceBars,pressureFrame);
+            if (!hasActivePosition)
+                pressureScan = pressureShadow?.Scan(market.Code,underlying.Id,priceBars,interval,
+                    selection.Candidate.Direction,selection.Opportunity,delay);
+            if (delay != null)
+            {
+                await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"PressureBreakDeferred",
+                    selection.Candidate.Confidence,[delay],cancellationToken);
+                return;
+            }
             entryOpportunity=selection.Opportunity;
             if (selection.EarlyCandidate is { } early)
             {
@@ -866,6 +885,13 @@ internal sealed partial class MultiMarketPaperTradingService(
             ? SensexBreakoutAtFill.Freeze(recordedStrategy, decision.Direction.Value, priceBars, interval) : null;
         var spotSample = breakout is not null ? new SensexFillSpotSample(protectionQuotes?.SensexSpot) : null;
         var filledAt = timeProvider.GetUtcNow();
+        if (entryOpportunity?.PressureTrigger is { } trigger && !FuturesPressureEntryPolicy.StillConfirmed(
+            entryOpportunity,futuresPressure?.AtClose(market.Code,trigger.EndUtc),filledAt))
+        {
+            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"PressureConfirmationLost",
+                decision.Confidence,["The early futures pressure confirmation expired or was lost."],cancellationToken);
+            return;
+        }
         if(entryOpportunity is {} opportunityExpiry && filledAt>opportunityExpiry.ExpiresAtUtc)
         {
             await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
@@ -889,6 +915,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             execution.Id, market == TradingMarketCatalog.NaturalGas
                 ? $"Manual execution alert · {decision.Strategy}" : recordedStrategy,
             executionDirection, quantity, entry, stop, target, filledAt);
+        pressureShadow?.AtEntry(pressureScan, position.Id, decision.Direction);
         db.MarketPaperPositions.Add(position);
         db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id, latest.OpenTimeUtc,
             "PaperPositionOpened",
@@ -983,8 +1010,11 @@ internal sealed partial class MultiMarketPaperTradingService(
                 e is System.Data.Common.DbException or TimeoutException or OperationCanceledException)
             {decision=decision with {Reasons=[..decision.Reasons,"Peer confirmation unavailable."]};}
         }
-        if (decision.Direction is null && peer is null)
+        var pressureFrame = interval == 60 ? futuresPressure?.AtClose(market.Code,latest.OpenTimeUtc.AddMinutes(1)) : null;
+        if (decision.Direction is null && peer is null &&
+            (!unclaimed || FuturesPressureEntryPolicy.Turn(market.Code,completed,pressureFrame) == null))
         {
+            pressureShadow?.Scan(market.Code, underlying.Id, completed, interval, null);
             await AuditIfDueAsync(db, market, underlying.Id, latest.OpenTimeUtc,
                 decision, cancellationToken);
             return;
@@ -1023,7 +1053,34 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
         selectedEntry=peer is null ? BankNiftyEntrySelectionPolicy.Evaluate(candles,Ready) :
             BankNiftyEntrySelectionPolicy.OfferRepeatedTurn(selectedEntry,unclaimed,peer.Turn,peer.Participation,peer.Filled,peer.Regular,Ready);
+        // Position/history queries can span a disconnect or the end of the timing window.
+        if (pressureFrame != null && futuresPressure?.AtClose(market.Code,pressureFrame.EndUtc) != pressureFrame)
+            pressureFrame = null;
+        if (peer == null && unclaimed && pressureFrame != null)
+            selectedEntry = BankNiftyEntrySelectionPolicy.OfferPressure(selectedEntry,unclaimed,completed,pressureFrame,Ready);
         decision=new(selectedEntry.Direction,selectedEntry.Confidence,selectedEntry.EntryRoute,selectedEntry.Reasons);
+        if (selectedEntry.EntryRoute == BankNiftyEntrySelectionPolicy.RepeatedPeerTurn &&
+            selectedEntry.Direction is { } side && peer is not null)
+        {
+            var activity = peerVolumes?.Read(market.Code, selectedEntry.EntryRoute, peer.Regular, side);
+            if (activity is { Rejected: true } rejected)
+            {
+                pressureShadow?.Scan(market.Code, underlying.Id, completed, interval, null);
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "PeerTurnAbsorption",
+                    decision.Confidence, [rejected.Reason], cancellationToken);
+                return;
+            }
+            decision = decision with { Reasons = [.. decision.Reasons, activity?.Reason ?? "Incomplete leader volumes"] };
+        }
+        var delay = FuturesPressureEntryPolicy.DelayReason(selectedEntry.Opportunity,completed,pressureFrame);
+        var pressureScan = pressureShadow?.Scan(market.Code, underlying.Id, completed, interval,
+            decision.Direction,selectedEntry.Opportunity,delay);
+        if (delay != null)
+        {
+            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"PressureBreakDeferred",
+                decision.Confidence,[delay],cancellationToken);
+            return;
+        }
         if(decision.Direction is null)
         {
             await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityNotReady",
@@ -1204,6 +1261,13 @@ internal sealed partial class MultiMarketPaperTradingService(
             return;
         }
         var filledAt = timeProvider.GetUtcNow();
+        if (selectedEntry.Opportunity?.PressureTrigger is { } trigger && !FuturesPressureEntryPolicy.StillConfirmed(
+            selectedEntry.Opportunity,futuresPressure?.AtClose(market.Code,trigger.EndUtc),filledAt))
+        {
+            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"PressureConfirmationLost",
+                decision.Confidence,["The early futures pressure confirmation expired or was lost."],cancellationToken);
+            return;
+        }
         if(selectedEntry.Opportunity is {} opportunityExpiry && filledAt>opportunityExpiry.ExpiresAtUtc)
         {
             await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
@@ -1220,6 +1284,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         var position = new MarketPaperPosition(Guid.NewGuid(), market.Code, underlying.Id,
             execution.Id, BankNiftyFailedSetupCooldownPolicy.Strategy, Direction.Buy,
             quantity, entry, stop, target, filledAt);
+        pressureShadow?.AtEntry(pressureScan, position.Id, decision.Direction);
         db.MarketPaperPositions.Add(position);
         db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
             latest.OpenTimeUtc, "PaperPositionOpened", decision.Confidence,

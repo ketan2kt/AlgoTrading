@@ -82,7 +82,13 @@ public sealed record WorkspaceValuationSnapshot(string Market, DateTimeOffset Re
     public WorkspaceIndexQuote? IndexQuote { get; init; }
 }
 public sealed record WorkspaceIndexQuote(string Market, decimal Price, string Provider,
-    DateTimeOffset SourceAtUtc, DateTimeOffset ReceivedAtUtc);
+    DateTimeOffset SourceAtUtc, DateTimeOffset ReceivedAtUtc)
+{
+    public IReadOnlyList<WorkspaceFuturesPressure>? FuturesPressure { get; init; }
+}
+// Display estimates only. Confidence describes the sample, never the next price move.
+public sealed record WorkspaceFuturesPressure(int Minutes, DateTimeOffset OpenUtc, DateTimeOffset AsOfUtc,
+    string Provider, string Contract, int? BuyPercent, string Confidence, int CoveragePercent, int Samples);
 public interface IWorkspaceIndexQuoteSink
 {
     WorkspaceIndexQuote? Read(string market);

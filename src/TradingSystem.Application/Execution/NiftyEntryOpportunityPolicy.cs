@@ -34,14 +34,41 @@ public static class NiftyEntryOpportunityPolicy
             new(null,[..existing.FailedConditions,..selected.Reasons]);
     }
 
+    public static StrategyEvaluationResult OfferPressure(StrategyEvaluationResult existing, StrategyEvaluationContext context,
+        IReadOnlyList<StrategyPriceBar> session, IReadOnlyList<StrategyPriceBar> previous, DateTimeOffset now,
+        PressureWindow? frame)
+    {
+        if (existing.Signal != null || frame == null || context.CandleIntervalSeconds != 60 ||
+            !context.DataTradingPermitted || !context.RegimeTradingPermitted ||
+            FuturesPressureEntryPolicy.Turn("nifty",session,frame,context.Vwap) is not { Direction: { } side } turn ||
+            context.CurrentPrice != session[^1].Close || context.RegimeBias is { } bias && bias != side ||
+            EarlyContinuationEntryPolicy.EvaluateNifty(context.RecentCandles,context.Vwap).Direction != null)
+            return existing;
+        var signal = EarlyContinuationEntryPolicy.ToSignal(context,turn);
+        var plan = NiftySignalRecoveryPolicy.ExitPlan(signal.Regime);
+        var choice = EntryOpportunityPolicy.Select("nifty",session,60,
+            [new EntryOpportunityRoute<StrategySignal>(signal,side,signal.StrategyId,EntryOpportunityPlaybook.Continuation,
+                signal.ProposedStopLoss,plan,plan.ExtendTarget)], s => Assess(context,s,session,previous,now,
+                    newlyDiscovered:false, useSignalRisk:true));
+        if (choice.Opportunity is not { } intent)
+            return existing with { FailedConditions = [..existing.FailedConditions,..choice.Reasons] };
+        var bound = FuturesPressureEntryPolicy.Bind(intent,frame,session[^2]);
+        if (now > bound.ExpiresAtUtc) return existing;
+        return new(signal with { Opportunity = bound, SupportingReasons = [..signal.SupportingReasons,..choice.Reasons] },[]);
+    }
+
     private static EntryOpportunityReadiness Assess(StrategyEvaluationContext context,StrategySignal signal,
-        IReadOnlyList<StrategyPriceBar> session,IReadOnlyList<StrategyPriceBar> previous,DateTimeOffset? evaluatedAtUtc,bool newlyDiscovered)
+        IReadOnlyList<StrategyPriceBar> session,IReadOnlyList<StrategyPriceBar> previous,DateTimeOffset? evaluatedAtUtc,
+        bool newlyDiscovered, bool useSignalRisk=false)
     {
         var timing=FirstEntryTimingPolicy.Evaluate(context.RecentCandles,signal.Direction);
         if(!timing.Permitted)return new(false,"FirstEntryTimingRejected",timing.Reasons);
         if(!NiftyBreakoutRetestStrategy.AllowsCurrentPrice(signal,context.CurrentPrice))
             return new(false,"RetestPriceRejected",["The accepted retest does not hold."]);
-        var structure=NiftySignalFeaturePolicy.EntryStructure(context);
+        // Pressure is a primary opportunity only when normal discovery was silent.
+        // Price it with the exact risk-aware structure and quality policy used at final admission.
+        var structure=useSignalRisk ? NiftySignalFeaturePolicy.EntryStructure(context,signal) :
+            NiftySignalFeaturePolicy.EntryStructure(context);
         var gate=NiftyPreQuoteEntryGatePolicy.Evaluate(TimeOnly.FromDateTime((evaluatedAtUtc??session[^1].OpenTimeUtc
                 .AddSeconds(context.CandleIntervalSeconds)).ToOffset(TimeSpan.FromHours(5.5)).DateTime),
             session,previous,signal.Direction,structure,MultiTimeframeDecisionPolicy.Analyze(session,signal.Direction,

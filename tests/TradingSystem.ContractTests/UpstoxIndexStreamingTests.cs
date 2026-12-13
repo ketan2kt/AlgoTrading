@@ -13,7 +13,7 @@ using TradingSystem.Infrastructure.MarketData;
 
 namespace TradingSystem.ContractTests;
 
-public sealed class UpstoxIndexStreamingTests
+public sealed partial class UpstoxIndexStreamingTests
 {
     private static readonly DateTimeOffset At = new(2026, 12, 7, 6, 0, 0, TimeSpan.Zero);
     private static readonly string[] ExpectedMarkets = ["bank-nifty", "nifty", "sensex"];
