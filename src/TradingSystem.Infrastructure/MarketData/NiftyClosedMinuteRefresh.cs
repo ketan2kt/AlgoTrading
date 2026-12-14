@@ -2,7 +2,7 @@ namespace TradingSystem.Infrastructure.MarketData;
 
 // At most two history attempts per minute per provider, even if feeds switch
 // repeatedly: one after close and one retry if the bar was not published.
-internal sealed class NiftyClosedMinuteRefresh
+internal sealed class NiftyClosedMinuteRefresh(int retrySeconds = 15)
 {
     private DateTimeOffset minute;
     private sealed class Attempt { public DateTimeOffset First; public int Count; public bool Done; }
@@ -22,7 +22,7 @@ internal sealed class NiftyClosedMinuteRefresh
         }
         if (!providers.TryGetValue(provider, out current)) providers[provider] = current = new();
         if (current.Done || current.Count >= 2 || now < close.AddSeconds(1) ||
-            current.Count == 1 && now < current.First.AddSeconds(15)) return false;
+            current.Count == 1 && now < current.First.AddSeconds(retrySeconds)) return false;
         if (current.Count++ == 0) current.First = now;
         return true;
     }

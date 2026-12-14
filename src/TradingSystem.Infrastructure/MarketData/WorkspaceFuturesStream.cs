@@ -117,7 +117,7 @@ internal sealed partial class WorkspaceFuturesStream(IServiceScopeFactory scopes
                 point.OfferQuantity > 0 ? point.Offer : null);
         else if (kind == "price")
             pressure.Observe(instrument.Market, instrument.TradingSymbol, "Groww", received,
-                point.SourceAtUtc, point.Last, point.Volume, null, null, null, null);
+                point.SourceAtUtc, point.Last, point.Volume, null, null, null, null, instrument.LotSize);
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Groww futures pressure unavailable ({FailureType}); retrying independently.")]

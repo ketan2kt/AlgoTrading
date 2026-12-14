@@ -21,7 +21,7 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private readonly Dictionary<string, DateOnly> bootstrapped = new(StringComparer.Ordinal);
-    private readonly NiftyClosedMinuteRefresh refresh = new();
+    private readonly NiftyClosedMinuteRefresh refresh = new(retrySeconds: 4);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

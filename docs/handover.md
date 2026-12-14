@@ -1,10 +1,18 @@
-# Current handover — 13 December 2026
+# Current handover — 14 December 2026
+
+## Pressure recovery and closed-candle timing — release candidate
+
+The [13 Dec website rollout](https://github.com/ketan2kt/AlgoTrading/actions/runs/49131805507) for 497ee92 succeeded. On 14 Dec through ~10:24 IST, read-only engine evidence found 0/66 Nifty, 0/53 Bank Nifty and 0/46 Sensex qualified pressure checks; 14 Sensex decisions exceeded the 12s limit. This is prior-build evidence, not an estimate for the edits. No per-tick raw history to establish an exact split of missed trades by cause.
+
+Local market-data changes only: keep a bounded pre-trade book history per provider/contract; require three distinct agreeing volume/price observations before accepting unit-denominated Groww single-lot increments. Never sum providers or classify unknown batch volume. Separate market minute reads from slow quotes for Sensex and Bank Nifty, refresh Upstox completed bars across all three on rollover, deduplicate and exclude forming bars, allow an early publication retry. No strategy, confidence, size, order, exit or stop edits. Each pressure scan now includes UpstoxMinute/GrowwMinute and DecisionLate in the existing evidence. No raw tick storage.
+
+Targeted backend: 119 passed. Final full backend: 2,084 passed, 0 failed, 32 PostgreSQL-only skipped locally (Docker unavailable). In-session website restart explicitly accepted for this release only, subject to successful main CI. After rollout, verify both broker health summaries, qualified five-minute windows, decision latency and per-market recovery on fresh post-warm-up scans. Zero-volume Sensex minutes and genuine gaps must still fail closed.
 
 ## Swing ledger and recovery — combined website release
 
-The [strategy CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/49130210893) passed; that package was held to include the screen. Deploy only the combined commit after its own [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml). The administrator monitor uses one database snapshot for all three markets (up to 100 rows per market, active first), a separate bounded read rate and local switching. Transient refresh failures retain labeled last-saved rows, not fresh marks; authorization failure clears the view. Active and History use the compact ledger styling with actual expiry, peak, MAE and weighted closed exit. No change to trading, stops or exits in the monitor work.
+Combined [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/49131393433) passed; deployed with the Swing entries. The administrator monitor uses one database snapshot for all three markets (up to 100 rows per market, active first), a separate bounded read rate and local switching. Transient refresh failures retain labeled last-saved rows, not fresh marks; authorization failure clears the view. Active and History use the compact ledger styling with actual expiry, peak, MAE and weighted closed exit. No change to trading, stops or exits in the monitor work.
 
-Local Swing checks passed (PostgreSQL tests run in CI), all 186 frontend tests passed. Local production-build smoke passed on desktop and mobile, including history, isolated tab switches, simulated 503 and recovery. [Website rollout](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) is not verified by dispatch.
+Local Swing checks passed (PostgreSQL tests run in CI), all 186 frontend tests passed. Production-build smoke passed on desktop and mobile. On 14 Dec, all three production tabs refreshed and their Active/History counts matched the displayed rows.
 
 ## Swing multiplier entry accuracy — release authorized after main CI
 
@@ -28,7 +36,7 @@ Historical check: 731 shared chart dates (2024-01-01 through 2026-12-11). Compil
 
 ## Futures pressure · active entry timing and chart display
 
-Branch codex/futures-pressure off 93112fb. The website owner runs Upstox V3 and Groww simultaneously for Nifty, Bank Nifty and Sensex futures. Chart windows and closed decisions rank their own same-contract readings by grade, classified coverage, freshness and samples; ties favor Upstox. Never sum across providers or rank by direction. Groww detailed ticks lack last quantity: only a single integral volume increment with advancing time and a valid earlier book is attributable. Batches count against coverage. A recovered source needs five consecutive qualifying minutes. The original snapshot must survive final submission; no substitution mid-order. Neither source passing leaves ordinary entries unchanged.
+On the 13 Dec build the website owner runs Upstox V3 and Groww simultaneously for all three markets. Rank each provider separately, without combining volume or choosing by direction. Groww +1 only was the original assumption; see 14 Dec changes above. Both feeds need five qualifying minutes. No substitution mid-order; ordinary entries continue on inadequate data.
 
 Fresh price/depth watchdogs renew affected subscriptions; late Groww contracts join without cycling warm peers. Daily Analysis reports qualified pressure per distinct scan, both providers' readiness, Groww-only saves and neither qualified. This is scan coverage, not full-session uptime, signal accuracy or profitability. No additional quote polling, replay, raw archive or external service. Verify actual per-index coverage (goal 95% of eligible scans) and Groww single-increment frequency in a market session after an authorized rollout.
 

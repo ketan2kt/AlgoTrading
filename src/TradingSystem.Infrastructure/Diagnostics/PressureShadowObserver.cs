@@ -14,6 +14,9 @@ internal sealed record PressureObservation(string Market, Guid Underlying, DateT
 {
     public bool? UpstoxReady { get; init; }
     public bool? GrowwReady { get; init; }
+    public PressureMinuteHealth? UpstoxMinute { get; init; }
+    public PressureMinuteHealth? GrowwMinute { get; init; }
+    public bool DecisionLate { get; init; }
 }
 
 // No broker calls, DB operations or waits in the entry path. This observer has no
@@ -40,7 +43,12 @@ internal sealed partial class PressureShadowObserver(WorkspaceFuturesPressureCac
             if (delay != null) opinion = new("Deferred",opinion.Reason,selected);
             else if (intent?.PressureTrigger != null) opinion = new("Advanced","PullbackTurn",selected);
             var scan = new PressureObservation(market, underlying, end, seen, bar.Close, selected, window, opinion)
-                { UpstoxReady = upstoxReady, GrowwReady = growwReady };
+            {
+                UpstoxReady = upstoxReady, GrowwReady = growwReady,
+                DecisionLate = seen - end > FuturesPressureEntryPolicy.Validity,
+                UpstoxMinute = cache.Inspect(market, "Upstox", end),
+                GrowwMinute = cache.Inspect(market, "Groww", end)
+            };
             Enqueue(scan);
             return scan;
         }

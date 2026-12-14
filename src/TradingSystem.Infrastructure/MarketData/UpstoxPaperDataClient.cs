@@ -28,6 +28,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     private DateTimeOffset nextQuoteAt;
     private long retryNotBeforeTicks;
     private readonly ConcurrentDictionary<string, (DateTimeOffset At, GrowwHistoricalCandles Data)> histories = new();
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> historyReaders = new();
     private readonly ConcurrentDictionary<GrowwOptionChainRequest, (DateTimeOffset At, GrowwOptionChain Data)> chains = new();
     public bool Enabled => !string.IsNullOrWhiteSpace(configuration["ReplayBackup:UpstoxAnalyticsToken"]);
     public Task PrepareAsync(CancellationToken token) => EnsureCatalogAsync(token);
@@ -112,18 +113,27 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         {
             if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
             var cacheKey = key + ":" + day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            if (!histories.TryGetValue(cacheKey, out var saved) || day == Today &&
-                (clock.GetUtcNow() - saved.At >= TimeSpan.FromSeconds(15) ||
-                 request.Exchange == "NSE" && PaperMarketDataGateway.Market(request.GrowwSymbol) == "NIFTY" &&
-                 saved.At < NiftyClosedMinuteRefresh.CloseAt(request.EndUtc)))
+            // The continuity worker and minute readers can request the same pair together.
+            // Only share the native history of this specific contract, never its caller's time bounds.
+            var gate = historyReaders.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(token);
+            (DateTimeOffset At, GrowwHistoricalCandles Data) saved;
+            try
             {
-                var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                var path = day == Today ? $"intraday/{Uri.EscapeDataString(key)}/minutes/1" :
-                    $"{Uri.EscapeDataString(key)}/minutes/1/{date}/{date}";
-                using var result = await GetAsync("https://api.upstox.com/v3/historical-candle/" + path, token);
-                saved = (clock.GetUtcNow(), UpstoxHistoricalCandleBackup.Parse(result.RootElement, day));
-                histories[cacheKey] = saved;
+                var started = clock.GetUtcNow();
+                if (!histories.TryGetValue(cacheKey, out saved) || day == Today &&
+                    NeedsMinuteRefresh(saved.At, saved.Data, request.EndUtc, started))
+                {
+                    var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    var path = day == Today ? $"intraday/{Uri.EscapeDataString(key)}/minutes/1" :
+                        $"{Uri.EscapeDataString(key)}/minutes/1/{date}/{date}";
+                    using var result = await GetAsync("https://api.upstox.com/v3/historical-candle/" + path, token);
+                    var parsed = UpstoxHistoricalCandleBackup.Parse(result.RootElement, day);
+                    saved = (started, ClosedHistory(parsed, started));
+                    histories[cacheKey] = saved;
+                }
             }
+            finally { gate.Release(); }
             rows.AddRange(saved.Data.Candles.Where(x =>
             {
                 var at = GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp);
@@ -279,5 +289,29 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     private static string? Text(JsonElement row, string name) => row.ValueKind == JsonValueKind.Object && row.TryGetProperty(name, out var value) &&
         value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     private static decimal Number(JsonElement row, string name) => row.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number) ? number : 0;
-    public void Dispose() { catalogGate.Dispose(); quoteGate.Dispose(); }
+    // A request started before the boundary may contain a still-forming candle.
+    // Never promote it to completed just because the response arrived later.
+    internal static GrowwHistoricalCandles ClosedHistory(GrowwHistoricalCandles history, DateTimeOffset started)
+    {
+        var closed = history.Candles.Where(c =>
+            GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp).AddMinutes(1) <= started)
+            .OrderBy(c => c.SourceTimestamp, StringComparer.Ordinal).ToArray();
+        return history with { Candles = closed, ClosingPrice = closed.LastOrDefault()?.Close };
+    }
+
+    internal static bool NeedsMinuteRefresh(DateTimeOffset fetched, GrowwHistoricalCandles history,
+        DateTimeOffset requestedEnd, DateTimeOffset now)
+    {
+        var close = NiftyClosedMinuteRefresh.CloseAt(requestedEnd);
+        if (now - fetched >= TimeSpan.FromSeconds(15) || fetched < close) return true;
+        return now - fetched >= TimeSpan.FromSeconds(4) && now < close.AddSeconds(12) &&
+            !history.Candles.Any(c => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp) == close.AddMinutes(-1));
+    }
+
+    public void Dispose()
+    {
+        catalogGate.Dispose();
+        quoteGate.Dispose();
+        foreach (var gate in historyReaders.Values) gate.Dispose();
+    }
 }
