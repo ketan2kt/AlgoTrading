@@ -5,6 +5,23 @@ namespace TradingSystem.Application.Execution;
 
 public static class NiftyEntryOpportunityPolicy
 {
+    public static StrategyEvaluationResult OfferMomentum(StrategyEvaluationContext context, StrategySignal signal,
+        IReadOnlyList<StrategyPriceBar> session, IReadOnlyList<StrategyPriceBar> previous, DateTimeOffset now)
+    {
+        if (!NiftyMomentumPolicy.Owns(signal.StrategyId) || now < signal.MarketDataTimestampUtc ||
+            now >= signal.ExpiresAtUtc) return new(null, ["Invalid or expired momentum decision."]);
+        var plan = NiftySignalRecoveryPolicy.ExitPlan(signal.Regime);
+        var result = EntryOpportunityPolicy.Select("nifty", session, 60,
+            [new EntryOpportunityRoute<StrategySignal>(signal, signal.Direction, signal.StrategyId,
+                EntryOpportunityPlaybook.Continuation, signal.ProposedStopLoss, plan, plan.ExtendTarget)],
+            s => Assess(context, s, session, previous, now, newlyDiscovered: false, useSignalRisk: true));
+        return result.Opportunity is { } intent && result.Candidate is not null
+            ? new(signal with { Opportunity = intent with
+                { ExpiresAtUtc = intent.ExpiresAtUtc < signal.ExpiresAtUtc ? intent.ExpiresAtUtc : signal.ExpiresAtUtc },
+                SupportingReasons = [..signal.SupportingReasons, ..result.Reasons] }, [])
+            : new(null, result.Reasons);
+    }
+
     public static StrategyEvaluationResult Evaluate(StrategyEvaluationContext context,StrategyEvaluationResult existing,
         IReadOnlyList<StrategyPriceBar> session,IReadOnlyList<StrategyPriceBar> previous,DateTimeOffset? evaluatedAtUtc=null,
         IReadOnlyList<StrategySignal>? confirmedAlternatives=null)

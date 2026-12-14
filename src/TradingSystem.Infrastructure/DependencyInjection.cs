@@ -465,6 +465,7 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.AddSingleton<PaperAutomationState>();
         services.AddSingleton<PeerTurnSessionRanges>();
+        services.AddSingleton<NiftyMomentumHistory>();
         services.AddSingleton<IPaperAutomationReader>(provider =>
             provider.GetRequiredService<PaperAutomationState>());
         services.AddSingleton<AutomatedPaperTradingService>();
