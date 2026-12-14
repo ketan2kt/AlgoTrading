@@ -122,7 +122,12 @@ public sealed class PostgreSqlPersistenceTests
     {
         await using var container = new PostgreSqlBuilder("postgres:18.4-alpine").Build();
         await container.StartAsync(CancellationToken.None);
-        await using var provider = CreatePaperProvider(container.GetConnectionString());
+        await VerifyDailyReportAsync(container.GetConnectionString());
+    }
+
+    internal static async Task VerifyDailyReportAsync(string connectionString)
+    {
+        await using var provider = CreatePaperProvider(connectionString);
         await using var scope = provider.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         await db.Database.MigrateAsync(CancellationToken.None);
@@ -135,6 +140,23 @@ public sealed class PostgreSqlPersistenceTests
             db.Instruments.AddRange(underlying, option);
             // A session with candles but no trades must remain in the navigation catalog.
             db.Candles.Add(new(Guid.NewGuid(), underlying.Id, at.AddDays(-1), 60, 100, 101, 99, 100, 0, "Test"));
+            db.Candles.Add(new(Guid.NewGuid(), underlying.Id, at, 60, 100, 101, 99, 100, 0, "Test"));
+            var error = market switch
+            {
+                "nifty" => """{"reason":"Automation cycle failed (PostgresException/22001); new entries are blocked."}""",
+                "sensex" => """{"evidence":{"sqlState":"53300"}}""",
+                _ => """{"evidence":{"failure":{"exceptionType":"System.TimeoutException"}}}"""
+            };
+            var engine = market == "bank-nifty" ? "positions" : "regular";
+            db.SystemEvents.Add(new(Guid.NewGuid(), "Error", $"EngineEvidence.{market}.{engine}", "Failed", at,
+                """{"status":"Faulted","phase":"Persistence","other":true,""" + error[1..]));
+            db.SystemEvents.Add(new(Guid.NewGuid(), "Information", $"EngineEvidence.{market}.latency", "Slow", at,
+                """{"status":"SlowCycle","phase":"Quote","evidence":{"elapsedMs":7132}}"""));
+            db.SystemEvents.Add(new(Guid.NewGuid(), "Error", $"EngineEvidence.{market}.regular", "Other date", at.AddDays(1),
+                """{"status":"Faulted"}"""));
+            for (var i = 0; i < 101; i++)
+                db.SystemEvents.Add(new(Guid.NewGuid(), "Information", $"EngineEvidence.{market}.regular", "OK",
+                    at.AddSeconds(i+1), """{"status":"Scanning"}"""));
             var position = new MarketPaperPosition(Guid.NewGuid(), market, underlying.Id, option.Id,
                 "Core", Direction.Buy, 100, 100, 90, 120, at);
             position.Mark(110, 90, at.AddMinutes(5));
@@ -170,6 +192,19 @@ public sealed class PostgreSqlPersistenceTests
         Assert.Equal(new DateOnly[] { new(2026, 11, 13) },
             await reader.ReadSessionDatesAsync(new(2026, 11, 13), new(2026, 11, 13), CancellationToken.None));
         var report = await reader.ReadAsync(new(2026, 11, 13), "all", CancellationToken.None);
+        Assert.Equal(3, report.EngineHealth.Count);
+        Assert.DoesNotContain(report.SystemEvents, e => e.Severity == "Error");
+        foreach (var h in report.EngineHealth)
+        {
+            Assert.Equal("Attention", h.Status);
+            Assert.Equal(2, h.Observations);
+            var expected = h.Market switch { "nifty" => "22001", "sensex" => "53300", _ => "Timeout" };
+            Assert.Contains(h.Issues, i => i.Code == expected && i.FirstAtUtc == at);
+            Assert.Contains(h.Issues, i => i.Code == "SlowCycle" && i.MaxElapsedMs == 7132);
+        }
+        var bank = await reader.ReadAsync(new(2026, 11, 13), "bank-nifty", CancellationToken.None);
+        Assert.Equal("bank-nifty", Assert.Single(bank.EngineHealth).Market);
+        Assert.All(bank.EngineEvidenceCoverage, c => Assert.StartsWith("EngineEvidence.bank-nifty.", c.EngineKey));
         Assert.NotNull(report.ProfitReview);
         Assert.NotNull(report.CapitalSummary);
         Assert.Equal("Verified", report.CapitalSummary.Status);

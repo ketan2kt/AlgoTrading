@@ -265,6 +265,27 @@ internal sealed class OperationalAutomationService(
                 : "Trade, decision and profit-path telemetry is complete.";
         }
 
+        // Successful trades do not cancel earlier failures. Readiness is a separate
+        // pre-open provider check, not a claim about the day's trading engine.
+        if (slot.Name != "Readiness" && source.EngineHealth.Count > 0)
+        {
+            var observations = source.EngineHealth.Sum(h => h.Observations);
+            metrics["technicalObservations"] = observations.ToString(CultureInfo.InvariantCulture);
+            foreach (var health in source.EngineHealth)
+            {
+                if (health.CoverageWarning is not null) findings.Add(health.CoverageWarning);
+                foreach (var issue in health.Issues)
+                    findings.Add($"{health.Market} {issue.Engine}/{issue.Phase}: {issue.Description} ({issue.Code}) × {issue.Count}.");
+            }
+            if (observations > 0 || source.EngineHealth.Any(h => h.CoverageWarning is not null))
+            {
+                if (status != "Critical") status = "Attention";
+                if (!actionRequired) headline = "Review trading engine health.";
+                if (observations > 0) headline += $" {observations} technical observation(s); not a missed trade count.";
+                actionRequired = true;
+            }
+        }
+
         return new OperationalAutomationReport(
             "operational-automation-v1", source.Market.ToLowerInvariant(), source.TradingDate,
             slot.Name, status, headline, metrics, findings.Distinct().ToArray(), actionRequired, now);

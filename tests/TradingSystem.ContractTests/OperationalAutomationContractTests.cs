@@ -103,4 +103,74 @@ public sealed class OperationalAutomationContractTests
     private static DailyTradingDiagnosticsSummary EmptySummary() =>
         new(0, 0, 0, new Dictionary<string, int>(), 0, 0, 0, 0,
             0m, 0m, 0m, null, null, null);
+
+    [Theory]
+    [InlineData("nifty", "22001")]
+    [InlineData("bank-nifty", "53300")]
+    [InlineData("sensex", "Timeout")]
+    public void SuccessfulTradesNeverClearTechnicalFindings(string market, string code)
+    {
+        var key = $"EngineEvidence.{market}.regular";
+        DailyTradingDecision Decision(string outcome) => new(market.ToUpperInvariant(),
+            "StrategyEvaluation", Now, outcome, 0, null, null, null, "{}", null);
+        DailyTradingDecision[] decisions = [Decision("EntryQuoteExpired"), Decision("EntryStage:EntryQuoteExpired"),
+            Decision("EntryQualityRejected"), Decision("EntryStage:EntryDeadlineExpired"), Decision("NoSignal")];
+        var health = DailyEngineHealthReader.Build(market, [
+            new(key, "Faulted", "Entry", code == "Timeout" ? null : code, "System.TimeoutException", 2, Now, Now, null),
+            new(key, "EntryDeadlineExpired", "Entry", null, null, 1, Now, Now, null),
+            new(key, "DataStale", "Data", null, null, 3, Now, Now, null),
+            new(key, "ProtectionDegraded", "PositionManagement", null, null, 1, Now, Now, null),
+            new(key, "Scanning", "Entry", null, null, 51, Now, Now, null),
+            new("EngineEvidence.other.regular", "Faulted", "Entry", null, null, 33, Now, Now, null)
+        ], decisions, null);
+        Assert.Equal(8, health.Observations);
+        Assert.Contains(health.Issues, issue => issue.Code == code && issue.Count == 2);
+        var source = Report(EmptySummary() with { DecisionCount = 5, CompletedTradeCount = 1,
+            Wins = 1, NetRealisedPnl = 100m, LastCandleAtUtc = Now }) with
+            { Market = market, EngineHealth = [health], Decisions = decisions };
+        foreach (var slot in new[] { "NoTradeWatch:1030", "NoTradeWatch:1400", "DailyReport", "TelemetryAudit" })
+        {
+            var result = OperationalAutomationService.BuildReport(new(slot, new TimeOnly(14, 0)), source, true, null, Now);
+            Assert.Equal("Attention", result.Status);
+            Assert.True(result.ActionRequired);
+            Assert.Equal("100.00", result.Metrics["netPnl"]);
+            Assert.Contains(result.Findings, f => f.Contains(code, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void DeadlinesAreDistinguishedFromNormalPriceRejectionsBeforeTheDisplayLimit()
+    {
+        DailyTradingDecision Decision(string outcome, string reason) => new("BANK-NIFTY",
+            "MarketStrategyAudit", Now, outcome, 0, null, null, null, reason, null);
+        var decisions = new List<DailyTradingDecision>
+        {
+            Decision("OpportunityExpired", "The entry deadline passed during input persistence."),
+            Decision("OpportunityExpired", "The same entry attempt expired or lost its approved price area.")
+                with { CandleTimeUtc = Now.AddMinutes(1) },
+            Decision("EntryRevalidationRejected", "Price left the approved area.")
+        };
+        decisions.AddRange(Enumerable.Repeat(Decision("NoSignal", ""), 501));
+        var issue = Assert.Single(DailyEngineHealthReader.Build("bank-nifty", [], decisions, null).Issues);
+        Assert.Equal("PersistenceDeadline", issue.Code);
+        Assert.Equal(1, issue.Count);
+        Assert.Equal(Now, issue.FirstAtUtc);
+    }
+
+    [Fact]
+    public void IncompleteEvidenceIsNotAHealthyDayAndStrategyRejectionsAreNotFailures()
+    {
+        var noEvidence = DailyEngineHealthReader.Build("nifty", [], [], null);
+        Assert.Equal("Unverified", noEvidence.Status);
+        var clean = DailyEngineHealthReader.Build("nifty", [
+            new("EngineEvidence.nifty.regular", "EntryTimingRejected", "Entry", null, null, 1, Now, Now, null)
+        ], [], null);
+        Assert.Equal("No issues recorded", clean.Status);
+        var source = Report(EmptySummary() with { DecisionCount = 2, CompletedTradeCount = 1 });
+        var slot = new OperationalAutomationService.Slot("DailyReport", new TimeOnly(16, 0));
+        Assert.Equal("Healthy", OperationalAutomationService.BuildReport(slot,
+            source with { EngineHealth = [clean] }, true, null, Now).Status);
+        Assert.Equal("Attention", OperationalAutomationService.BuildReport(slot,
+            source with { EngineHealth = [noEvidence] }, true, null, Now).Status);
+    }
 }

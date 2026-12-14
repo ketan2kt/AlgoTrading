@@ -82,6 +82,22 @@ describe('App', () => {
     return {app,http,fixture};
   }
 
+  it('includes system failures in the copied review even with completed trades', () => {
+    const {http,fixture} = dailyNavigation();
+    const health = ['nifty','bank-nifty','sensex'].map(market => ({
+      market, status:'Attention', coverageWarning:null, observations:2,
+      issues:[{code:'53300',count:2,phase:'PositionManagement',firstAtUtc:'2026-11-30T04:00:00Z'}]
+    }));
+    http.expectOne('/api/market-analysis/daily?date=2026-11-30').flush({
+      tradingDate:'2026-11-30', trades:[], telemetryWarnings:[], engineHealth:health,
+      summary:{completedTradeCount:1, grossPnl:300, costs:50, netRealisedPnl:250}
+    });
+    const prompt = fixture.componentInstance['dailyAnalysisPrompt']();
+    expect(prompt).toContain(JSON.stringify(health));
+    expect(prompt).toContain('not confirmed missed trades');
+    expect(prompt).toContain('net ₹250.00');
+  });
+
   it('opens the latest recorded session, skips absent days, and cancels obsolete report loads', () => {
     const {app,http,fixture} = dailyNavigation();
     const latest = http.expectOne('/api/market-analysis/daily?date=2026-11-30');

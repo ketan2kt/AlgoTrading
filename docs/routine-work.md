@@ -332,10 +332,17 @@ without opening the UI or exposing PostgreSQL:
 ```powershell
 ./scripts/tasks.ps1 analysis -Date 2026-10-22 -Market all
 ./scripts/tasks.ps1 analysis -Date 2026-10-22 -Market nifty
+./scripts/tasks.ps1 analysis -Date 2026-10-22 -Market bank-nifty
 ./scripts/tasks.ps1 analysis -Date 2026-10-22 -Market sensex
 ./scripts/tasks.ps1 ops -Date 2026-10-22 -Market all
 ./scripts/tasks.ps1 replay -Days 30
 ```
+
+Read `engineHealth` for **each index first**, even on profitable or zero-trade
+days. Report failures by step, count and IST time range; distinguish engine
+events from decision candles. Retries, slow-cycle warnings and data gaps
+can overlap; they are not lost trades. Missing health evidence is unverified,
+not a clean session. Do not use today's provider snapshot to explain old dates.
 
 The command obtains the dedicated diagnostics key from the Azure App Service settings
 without printing it, calls the bounded read-only endpoint, and emits JSON. It requires

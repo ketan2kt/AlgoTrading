@@ -124,8 +124,10 @@ internal sealed partial class MultiMarketPaperTradingService(
                     (lastSlowLog is null || now - lastSlowLog >= TimeSpan.FromSeconds(20)))
                 {
                     lastSlowLog = now;
-                    LogSlowEntryCycle(logger, market.Code, entryPhases.GetValueOrDefault(market.Code, "Startup"),
-                        timer.ElapsedMilliseconds);
+                    var phase = entryPhases.GetValueOrDefault(market.Code, "Startup");
+                    var elapsedMs = timer.ElapsedMilliseconds;
+                    LogSlowEntryCycle(logger, market.Code, phase, elapsedMs);
+                    evidenceRecorder.RecordSlowCycle(market.Code, phase, elapsedMs, now);
                 }
             }
         }, stoppingToken);

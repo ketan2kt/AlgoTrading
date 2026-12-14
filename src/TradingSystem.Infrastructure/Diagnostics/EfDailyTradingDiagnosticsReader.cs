@@ -296,15 +296,13 @@ internal sealed class EfDailyTradingDiagnosticsReader(
                 value.DetailsJson))
             .ToListAsync(cancellationToken);
 
-        DateTimeOffset? lastCandleAtUtc = null;
-        if (underlyingIds.Length > 0)
-        {
-            lastCandleAtUtc = await db.Candles.AsNoTracking()
-                .Where(value => underlyingIds.Contains(value.InstrumentId) &&
-                                value.OpenTimeUtc >= startUtc && value.OpenTimeUtc < endUtc)
-                .Select(value => (DateTimeOffset?)value.OpenTimeUtc)
-                .MaxAsync(cancellationToken);
-        }
+        var latestCandles = await db.Candles.AsNoTracking()
+            .Where(value => underlyingIds.Contains(value.InstrumentId) &&
+                            value.OpenTimeUtc >= startUtc && value.OpenTimeUtc < endUtc)
+            .GroupBy(c => c.InstrumentId)
+            .Select(g => new { InstrumentId = g.Key, At = g.Max(c => (DateTimeOffset?)c.OpenTimeUtc) })
+            .ToListAsync(cancellationToken);
+        var lastCandleAtUtc = latestCandles.Max(c => c.At);
 
         if (decisions.Count == 0)
             warnings.Add("No strategy decision telemetry exists for the selected date and market.");
@@ -319,11 +317,12 @@ internal sealed class EfDailyTradingDiagnosticsReader(
         if (decisions.Count > MaximumDecisions)
             warnings.Add($"Decision details were limited to the latest {MaximumDecisions}; summary counts cover the full day.");
 
-        var engineCoverage = await EfEngineEvidenceReader.Query(db, tradingDate, market)
-            .GroupBy(value => value.EventType)
-            .Select(group => new EngineEvidenceCoverage(group.Key, group.Count(),
-                group.Min(value => value.OccurredAtUtc), group.Max(value => value.OccurredAtUtc)))
+        var buckets = await DailyEngineHealthReader.Query(db, startUtc, endUtc, selectedMarketCodes)
             .ToListAsync(cancellationToken);
+        var engineCoverage = buckets.GroupBy(b => b.EngineKey)
+            .Select(g => new EngineEvidenceCoverage(g.Key, g.Sum(b => b.Count),
+                g.Min(b => b.FirstAtUtc), g.Max(b => b.LastAtUtc))).ToList();
+        var engineHealth = new List<DailyEngineHealth>();
         foreach (var marketCode in selectedMarketCodes)
         {
             var symbol = marketCode.Replace("-", "", StringComparison.Ordinal).ToUpperInvariant();
@@ -334,10 +333,13 @@ internal sealed class EfDailyTradingDiagnosticsReader(
                     (value.Outcome == "NoSignal" || value.Outcome == "PaperPositionOpened" ||
                      value.Outcome == "DecisionSnapshot:v2"))
                     .Select(value => (DateTimeOffset?)value.CandleTimeUtc)).DefaultIfEmpty().Max();
+            var marketCandle = latestCandles.Where(c => instrumentMarkets[c.InstrumentId] == symbol).Max(c => c.At);
             var coverageWarning = TradingEvidenceCoveragePolicy.Warning(marketCode, tradingDate,
                 latestRegular, engineCoverage.FirstOrDefault(value =>
-                    value.EngineKey == $"EngineEvidence.{marketCode}.regular")?.LastAtUtc, lastCandleAtUtc);
+                    value.EngineKey == $"EngineEvidence.{marketCode}.regular")?.LastAtUtc, marketCandle);
             if (coverageWarning is not null) warnings.Add(coverageWarning);
+            engineHealth.Add(DailyEngineHealthReader.Build(marketCode, buckets, decisions,
+                marketCandle is null ? "No underlying candle recorded." : coverageWarning));
         }
 
         var outcomeCounts = decisions
@@ -632,6 +634,7 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             warnings)
         {
             EngineEvidenceCoverage = engineCoverage,
+            EngineHealth = engineHealth,
             Timeline = timeline,
             ExecutionReview = reviews,
             ProfitReview = profitReview,

@@ -9,7 +9,7 @@ param(
     [string]$Ref,
     [ValidatePattern('^\d+$')]
     [string]$RunId,
-    [ValidateSet('nifty', 'sensex', 'all')]
+    [ValidateSet('nifty', 'bank-nifty', 'sensex', 'all')]
     [string]$Market = 'all',
     [ValidatePattern('^\d{4}-\d{2}-\d{2}$')]
     [string]$Date,

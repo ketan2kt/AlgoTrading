@@ -112,7 +112,9 @@ internal sealed partial class AutomatedPaperTradingService(
                 (lastSlowLog is null || now - lastSlowLog >= TimeSpan.FromSeconds(20)))
             {
                 lastSlowLog = now;
-                LogEvaluationLatency(logger, cyclePhase, evaluationMs, timer.ElapsedMilliseconds - evaluationMs);
+                var elapsedMs = timer.ElapsedMilliseconds;
+                LogEvaluationLatency(logger, cyclePhase, evaluationMs, elapsedMs - evaluationMs);
+                evidenceRecorder.RecordSlowCycle("nifty", cyclePhase, elapsedMs, now);
             }
             if (!await cadence.WaitForNextTickAsync(stoppingToken)) return;
         }

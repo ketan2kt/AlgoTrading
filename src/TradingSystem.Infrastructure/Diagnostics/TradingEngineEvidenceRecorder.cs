@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -21,6 +22,8 @@ internal sealed partial class TradingEngineEvidenceRecorder(
         Environment.GetEnvironmentVariable("HOME") ?? AppContext.BaseDirectory,
         "data", "analysis-evidence"));
     private readonly ConcurrentQueue<AnalysisEvidenceRecord> emergencyQueue = new();
+    private readonly Channel<(string Market, string Phase, long Ms, DateTimeOffset At)> slowCycles =
+        Channel.CreateBounded<(string, string, long, DateTimeOffset)>(256);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -38,6 +41,9 @@ internal sealed partial class TradingEngineEvidenceRecorder(
         {
             try
             {
+                while (slowCycles.Reader.TryRead(out var cycle))
+                    await RecordAsync(cycle.Market, "latency", cycle.Phase, "SlowCycle",
+                        $"Trading cycle took {cycle.Ms} ms.", cycle.At, new { elapsedMs = cycle.Ms }, stoppingToken);
                 await spool.FlushBatchAsync(PersistBatchAsync, stoppingToken);
                 while (emergencyQueue.TryPeek(out var pending))
                 {
@@ -49,6 +55,16 @@ internal sealed partial class TradingEngineEvidenceRecorder(
             { LogPersistenceFailure(logger, exception); }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
+
+    // Same threshold and rate limit as the existing latency warnings. A separate
+    // stream keeps a slow poll from overwriting the normal engine heartbeat.
+    public void RecordSlowCycle(string market, string phase, long elapsedMs, DateTimeOffset atUtc)
+    {
+        if (!slowCycles.Writer.TryWrite((market, phase, elapsedMs, atUtc))) LogLatencyQueueFull(logger);
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Daily analysis latency queue full; slow cycle remains in server logs only.")]
+    private static partial void LogLatencyQueueFull(ILogger logger);
 
     public async Task RecordAsync(string market, string engine, string phase,
         string status, string reason, DateTimeOffset atUtc, object evidence,

@@ -36,6 +36,7 @@ public sealed record DailyTradingDiagnosticsReport(
 {
     public IReadOnlyList<ExpansionPairObservation> ExpansionPairObservations { get; init; } = [];
     public IReadOnlyList<EngineEvidenceCoverage> EngineEvidenceCoverage { get; init; } = [];
+    public IReadOnlyList<DailyEngineHealth> EngineHealth { get; init; } = [];
     public IReadOnlyList<DailyExecutionReview> ExecutionReview { get; init; } = [];
     public DailyLivePnlSummary? LivePnl { get; init; }
     public PaperSessionTimeline? Timeline { get; init; }
@@ -107,6 +108,18 @@ public sealed record StopComparisonRow(DateTimeOffset? PaperAt, decimal? PaperSt
 
 public sealed record EngineEvidenceCoverage(string EngineKey, int Records,
     DateTimeOffset FirstAtUtc, DateTimeOffset LastAtUtc);
+
+// Counts are observations (including retries), never inferred trades or lost P&L.
+public sealed record DailyEngineHealth(string Market, string? CoverageWarning,
+    IReadOnlyList<DailyEngineIssue> Issues)
+{
+    public int Observations => Issues.Sum(issue => issue.Count);
+    public string Status => Issues.Count > 0 ? "Attention" :
+        CoverageWarning is not null ? "Unverified" : "No issues recorded";
+}
+
+public sealed record DailyEngineIssue(string Engine, string Phase, string Code, string Description,
+    int Count, DateTimeOffset FirstAtUtc, DateTimeOffset LastAtUtc, string Source, long? MaxElapsedMs);
 
 public sealed record EngineEvidencePage(DateOnly TradingDate, string Market,
     int Offset, int? NextOffset, IReadOnlyList<DailyTradingSystemEvent> Records);
