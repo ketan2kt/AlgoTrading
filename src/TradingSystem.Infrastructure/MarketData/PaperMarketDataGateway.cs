@@ -12,6 +12,11 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
     public string Source => state.Source;
     public string GetSource(string market) => state.GetSource(market);
     public string GetSource(Guid instrumentId) => state.GetSource(instrumentId);
+    // A single missing option minute is not evidence that an index feed failed.
+    internal Task<GrowwHistoricalCandles> ReadPremiumHistoryAsync(string source,
+        GrowwHistoricalCandleRequest request, CancellationToken token) =>
+        source == "Upstox" ? backup.GetHistoryAsync(request, token) : primary.GetHistoricalCandlesAsync(request, token);
+
     internal static IGrowwReadOnlyGateway Resolve(IServiceProvider services) =>
         (IGrowwReadOnlyGateway?)services.GetService<PaperMarketDataGateway>() ?? services.GetRequiredService<IGrowwReadOnlyGateway>();
     private async Task<T> ReadAsync<T>(string? market, Func<CancellationToken, Task<T>> groww, Func<Task<T>> upstox, CancellationToken token)

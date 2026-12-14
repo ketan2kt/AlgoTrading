@@ -1,6 +1,16 @@
 # Current handover — 14 December 2026
 
-## 14 Dec — combined release authorized after successful main CI
+## 14 Dec — premium response, combined release authorized after main CI
+
+- Regular entries: measure the selected option on the index provider over 5 minutes for Nifty PE & Bank Nifty CE/PE (NSE), 10 minutes for Sensex CE/PE (BSE). When favorable movement reaches the mean range of 14 completed one-minute bars, reject an observed premium gain below 25% of the move. History runs alongside the quote, bounded to 850 ms or the remaining setup deadline. Missing/late evidence does not veto. Existing safety checks, Nifty CE, stops, exits, lot sizes, switches and recorder unchanged.
+- Backend checks passed, 32 PostgreSQL tests skipped locally (CI covers PostgreSQL). Required Dec 10–14 strategy-path reviews: 4/4 Nifty, 18/18 Bank Nifty, 19/19 Sensex retained; not trade parity. The Dec 14 compiled check with both index series would skip the 13:06 Sensex 84300PE only, not an estimate of daily savings. No broker execution or deployed behavior verified by this study.
+- Jan 2024–11 Dec 2026 local chart/option study: 715 dates screened per index. Fixed ten research lots (650/300/200 units), modeled fills, charges, same exit rules, individual index paths and replacements. Incomplete comparisons excluded. These are loss reductions, not realized earnings or a live portfolio reconstruction.
+- Compiled policy matched research outcomes on all 715 dates per index (including incomplete statuses). Nifty PE: +₹173,113.42 on 624 comparisons, 35 losses avoided, 15 winners missed, 9 replacements net −₹4,984.21. Bank Nifty both: +₹542,270.31 on 441 comparisons, 203 losses avoided, 108 winners missed, 213 replacements net −₹262,230.28. Both remain net negative in the model.
+- Sensex ten-minute study, both sides: reduced modeled losses ₹370,185.05 on 549 comparable dates (308 losses avoided, 188 winners missed, 346 replacements). On 544 common dates +₹358,940.44 normal vs +₹374,269.75 under delay and higher costs. Remains negative overall. Release requires [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) on the matching main revision before [dispatch](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml); the workflow owns deployment verification.
+
+## 14 Dec — earlier combined release
+
+Previous [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/49288128912) and [deployment dispatch](https://github.com/ketan2kt/AlgoTrading/actions/runs/49288820280) predate the premium change. The workflow owns verification.
 
 [Initial CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/49287294097) counted 501 keys across overlapping test polls. The contract test now synchronizes the first three requests, ends the simulated session and verifies exactly the planned 500 keys. All 20 Upstox resilience tests passed locally. No production polling, limits or recorder behavior changed in this correction. Require a new successful CI package for dispatch.
 

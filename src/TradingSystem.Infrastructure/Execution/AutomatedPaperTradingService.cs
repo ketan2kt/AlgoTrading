@@ -769,11 +769,15 @@ internal sealed partial class AutomatedPaperTradingService(
                 (value.Type == InstrumentType.CallOption || value.Type == InstrumentType.PutOption) &&
                 value.TradingSymbol.StartsWith("NIFTY") &&
                 value.IsActive && value.ExpiryDate != null && value.StrikePrice != null)
-            .Select(value => new NiftyOptionContractCandidate(value.Id, value.TradingSymbol, value.Type,
-                value.ExpiryDate!.Value, value.StrikePrice!.Value, value.LotSize, value.TickSize))
+            .Select(value => new
+            {
+                Contract = new NiftyOptionContractCandidate(value.Id, value.TradingSymbol, value.Type,
+                    value.ExpiryDate!.Value, value.StrikePrice!.Value, value.LotSize, value.TickSize),
+                value.GrowwSymbol
+            })
             .ToListAsync(cancellationToken);
         var selectedOption = NiftyOptionContractSelector.Select(
-            candidates, signal.Direction, currentPrice, DateOnly.FromDateTime(indiaNow.Date),
+            candidates.Select(c => c.Contract).ToArray(), signal.Direction, currentPrice, DateOnly.FromDateTime(indiaNow.Date),
             new NiftyOptionSelectionOptions(options.Value.MaximumOptionDaysToExpiry,
                 options.Value.ExpiryDayInTheMoneySteps, options.Value.NormalInTheMoneySteps,
                 options.Value.OptionStrikeStep) with
@@ -820,12 +824,24 @@ internal sealed partial class AutomatedPaperTradingService(
 
         var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
         EntryQuoteAcquisition.Receipt receipt;
+        PremiumResponseResult? premiumResponse;
         var quoteAgeLimit = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
         try
         {
-            receipt = await EntryQuoteAcquisition.ReadAsync(growwGateway.GetQuoteAsync, protectionQuotes,
+            var quoteTask = EntryQuoteAcquisition.ReadAsync(growwGateway.GetQuoteAsync, protectionQuotes,
                 new("NSE", "FNO", selectedOption.TradingSymbol), timeProvider, quoteAgeLimit,
                 signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc, cancellationToken, latestCandle.Source);
+            var window = signal.StrategyId.StartsWith("selective-hedge-", StringComparison.Ordinal) ? null :
+                OptionPremiumResponsePolicy.Prepare("nifty", selectedOption.Type, sessionBars,
+                    latestCandle.IntervalSeconds, candleDecisionTime);
+            var premiumTask = EntryPremiumResponse.ReadAsync(window,
+                candidates.Single(c => c.Contract.InstrumentId == selectedOption.InstrumentId).GrowwSymbol,
+                latestCandle.Source, growwGateway, timeProvider,
+                signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc, cancellationToken);
+            await Task.WhenAll(quoteTask, premiumTask);
+            receipt = await quoteTask;
+            premiumResponse = await premiumTask;
+            if (premiumResponse is not null) cycleInputs["premiumResponse"] = premiumResponse;
         }
         catch (TimeoutException)
         {
@@ -920,6 +936,18 @@ internal sealed partial class AutomatedPaperTradingService(
                 string.Join(" ", professionalPlan.Reasons), tradeState.TradesToday,
                 tradeState.RealisedPnl, signalId: signal.SignalId,
                 direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol);
+            return;
+        }
+        if (premiumResponse is { Reject: true })
+        {
+            var reason = premiumResponse.Reason(selectedOption.TradingSymbol);
+            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                relativeVolume, regime, OptionPremiumResponsePolicy.Rejection, [reason],
+                signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
+            state.Record(OptionPremiumResponsePolicy.Rejection, true, reason, tradeState.TradesToday,
+                tradeState.RealisedPnl, signalId: signal.SignalId, direction: signal.Direction.ToString(),
+                optionSymbol: selectedOption.TradingSymbol);
             return;
         }
         var executionSignal = signal with
@@ -1053,7 +1081,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 invalidatingReasons = signal.InvalidatingReasons,
                 context = new { regime, shadowStructure, vwap, fast, slow, atrPercent = atr,
                     relativeFuturesVolume = relativeVolume, openingRangeHigh, openingRangeLow },
-                location = preQuoteGate.Location, entryQuality,
+                location = preQuoteGate.Location, entryQuality, premiumResponse,
                 timing = new { signal.MarketDataTimestampUtc, signal.ExpiresAtUtc,
                     candleDecisionTime, recordedAtUtc = timeProvider.GetUtcNow(),
                     completedBarsSincePriorSameDirectionExit = reentryDecision.CompletedBarsSinceExit,

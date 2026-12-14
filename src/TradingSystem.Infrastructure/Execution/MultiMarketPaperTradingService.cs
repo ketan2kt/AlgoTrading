@@ -753,7 +753,14 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
 
         entryPhases[market.Code] = "OptionQuote";
-        var entryQuote = await ReadEntryQuoteAsync(market, execution.TradingSymbol, entryOpportunity, latest.Source, cancellationToken);
+        var quoteTask = ReadEntryQuoteAsync(market, execution.TradingSymbol, entryOpportunity, latest.Source, cancellationToken);
+        var window = OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, priceBars,
+            interval, latest.OpenTimeUtc.AddSeconds(interval));
+        var premiumTask = EntryPremiumResponse.ReadAsync(window, execution.GrowwSymbol, latest.Source,
+            gateway, timeProvider, entryOpportunity?.ExpiresAtUtc, cancellationToken);
+        await Task.WhenAll(quoteTask, premiumTask);
+        var entryQuote = await quoteTask;
+        var premiumResponse = await premiumTask;
         var quote = entryQuote.Quote;
         var quoteReceivedAt = entryQuote.ReceivedAtUtc;
         if (PaperDataSource.Of(gateway, market.Code) != latest.Source)
@@ -840,6 +847,13 @@ internal sealed partial class MultiMarketPaperTradingService(
             }
             // The saved lot count is a ceiling; the common cost-inclusive budget
             // determines whole lots after admission.
+        }
+        if (premiumResponse is { Reject: true })
+        {
+            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                OptionPremiumResponsePolicy.Rejection, decision.Confidence,
+                [premiumResponse.Reason(execution.TradingSymbol)], cancellationToken);
+            return;
         }
         OptionRiskBudgetDecision? riskBudget = null;
         if (market.ExecuteOptions)
@@ -934,7 +948,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             {
                 positionId = position.Id,
                 strategy = decision.Strategy,
-                reasoning, professionalPlan, riskBudget,
+                reasoning, professionalPlan, riskBudget, premiumResponse,
                 appliedExitPlan = ProfessionalExitPolicy.For(MarketOptionPositionPolicy.Regime(recordedStrategy)),
                 professionalPlanIsAdmissionAdvisory = true,
                 adaptiveSetup,
@@ -1222,7 +1236,14 @@ internal sealed partial class MultiMarketPaperTradingService(
             return;
         }
         entryPhases[market.Code] = "BankOptionQuoteAndAdmission";
-        var entryQuote = await ReadEntryQuoteAsync(market, execution.TradingSymbol, selectedEntry.Opportunity, latest.Source, cancellationToken);
+        var quoteTask = ReadEntryQuoteAsync(market, execution.TradingSymbol, selectedEntry.Opportunity, latest.Source, cancellationToken);
+        var window = OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, completed,
+            interval, latest.OpenTimeUtc.AddSeconds(interval));
+        var premiumTask = EntryPremiumResponse.ReadAsync(window, execution.GrowwSymbol, latest.Source,
+            gateway, timeProvider, selectedEntry.Opportunity?.ExpiresAtUtc, cancellationToken);
+        await Task.WhenAll(quoteTask, premiumTask);
+        var entryQuote = await quoteTask;
+        var premiumResponse = await premiumTask;
         var quote = entryQuote.Quote;
         var quoteReceivedAt=entryQuote.ReceivedAtUtc;
         if (PaperDataSource.Of(gateway, market.Code) != latest.Source)
@@ -1258,6 +1279,13 @@ internal sealed partial class MultiMarketPaperTradingService(
                 "BankRangeRecoveryPending", decision.Confidence,
                 ["The option risk is at least three times the reference one-minute ATR; the range break is still unconfirmed."],
                 cancellationToken);
+            return;
+        }
+        if (premiumResponse is { Reject: true })
+        {
+            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                OptionPremiumResponsePolicy.Rejection, decision.Confidence,
+                [premiumResponse.Reason(execution.TradingSymbol)], cancellationToken);
             return;
         }
         var entry = admission.Entry;
@@ -1313,7 +1341,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 direction = Direction.Buy.ToString(), entry, initialStop = stop, target,
                 quantity, riskBudget, execution = execution.TradingSymbol, quoteSnapshot = quote,
                 appliedExitPlan = MarketOptionPositionPolicy.ExitPlan(market.Code, position.Strategy),
-                entryRoute = selectedEntry.EntryRoute,
+                entryRoute = selectedEntry.EntryRoute, premiumResponse,
                 opportunity = selectedEntry.Opportunity,
                 evaluationStartedAtUtc = now, paperEntryRecordedAtUtc = filledAt,
                 reasons = decision.Reasons, location = preQuote.Location.Context,
