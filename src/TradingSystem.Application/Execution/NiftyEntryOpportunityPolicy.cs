@@ -34,6 +34,24 @@ public static class NiftyEntryOpportunityPolicy
             new(null,[..existing.FailedConditions,..selected.Reasons]);
     }
 
+    public static StrategyEvaluationResult OfferFailedRebound(StrategyEvaluationResult existing, StrategyEvaluationContext context,
+        IReadOnlyList<StrategyPriceBar> session, IReadOnlyList<StrategyPriceBar> previous, DateTimeOffset now)
+    {
+        if (existing.Signal is not null || NiftyFailedReboundPolicy.Find(context, session) is not { } signal ||
+            now < session[^1].OpenTimeUtc.AddMinutes(1) || now >= signal.ExpiresAtUtc)
+            return existing;
+
+        var plan = NiftySignalRecoveryPolicy.ExitPlan(signal.Regime);
+        var choice = EntryOpportunityPolicy.Select("nifty", session, 60,
+            [new EntryOpportunityRoute<StrategySignal>(signal, Direction.Sell, signal.StrategyId,
+                EntryOpportunityPlaybook.Reversal, signal.ProposedStopLoss, plan, plan.ExtendTarget)],
+            s => Assess(context, s, session, previous, now, newlyDiscovered: false, useSignalRisk: true));
+        return choice.Opportunity is { } intent
+            ? new(signal with { Opportunity = intent with { ExpiresAtUtc = signal.ExpiresAtUtc },
+                SupportingReasons = [..signal.SupportingReasons, ..choice.Reasons] }, [])
+            : new(null, [..existing.FailedConditions, ..choice.Reasons]);
+    }
+
     public static StrategyEvaluationResult OfferPressure(StrategyEvaluationResult existing, StrategyEvaluationContext context,
         IReadOnlyList<StrategyPriceBar> session, IReadOnlyList<StrategyPriceBar> previous, DateTimeOffset now,
         PressureWindow? frame)

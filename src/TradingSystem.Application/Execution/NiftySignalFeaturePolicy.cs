@@ -1,4 +1,5 @@
 using TradingSystem.Application.Strategies;
+using TradingSystem.Domain.Trading;
 
 namespace TradingSystem.Application.Execution;
 
@@ -11,7 +12,7 @@ public sealed record NiftySignalFeatures(decimal RelativeFuturesVolume,
 // candles aligned through the most recent spot candle.
 public static class NiftySignalFeaturePolicy
 {
-    public const string SelectedAdmissionVersion = "nifty-selected-plan-structure-v1";
+    public const string SelectedAdmissionVersion = "nifty-selected-plan-structure-v1/rebound-" + NiftyFailedReboundPolicy.Version;
     private static readonly TimeSpan IndiaOffset = TimeSpan.FromHours(5.5);
 
     public static MarketStructureQualitySnapshot EntryStructure(StrategyEvaluationContext context) =>
@@ -25,9 +26,13 @@ public static class NiftySignalFeaturePolicy
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(signal);
-        return MarketStructureQualityAnalyzer.Analyze(context.RecentCandles, signal.Direction,
+        var risk = Math.Abs(signal.ProposedEntry - signal.ProposedStopLoss);
+        var structure = MarketStructureQualityAnalyzer.Analyze(context.RecentCandles, signal.Direction,
             context.CurrentPrice, context.Vwap, context.AtrPercent, context.OpeningRangeHigh,
-            context.OpeningRangeLow, Math.Abs(signal.ProposedEntry - signal.ProposedStopLoss));
+            context.OpeningRangeLow, risk);
+        return signal.StrategyId == NiftyFailedReboundPolicy.Id && signal.Direction == Direction.Sell
+            ? structure with { RoomToRiskRatio = NiftyFailedReboundPolicy.Room(context, risk) }
+            : structure;
     }
 
     public static NiftySignalFeatures? Calculate(

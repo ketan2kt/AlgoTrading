@@ -2,6 +2,7 @@ using System.Text;
 using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
+using TradingSystem.Infrastructure.Execution;
 using TradingSystem.Infrastructure.MarketData;
 
 namespace TradingSystem.ContractTests;
@@ -135,11 +136,46 @@ public sealed partial class UpstoxIndexStreamingTests
             null, leaders: leaders);
     }
 
+    [Fact]
+    public void EarlyPeerLimitIsDailyAndMarketSpecificNotPerAttempt()
+    {
+        var key = MultiMarketPaperTradingService.PeerSessionKey("sensex",At);
+        Assert.Equal(key,MultiMarketPaperTradingService.PeerSessionKey("sensex",At.AddHours(2)));
+        Assert.NotEqual(key,MultiMarketPaperTradingService.PeerSessionKey("sensex",At.AddDays(1)));
+        Assert.NotEqual(key,MultiMarketPaperTradingService.PeerSessionKey("bank-nifty",At));
+    }
+
+    [Fact]
+    public void BankBreadthUsesCompletedOneMinuteClosesAndRejectsGapsOrRevisions()
+    {
+        var clock = new Clock();
+        var leaders = new PeerTurnVolumeCache(clock);
+        void Report(int bank, int minute, double close)
+        {
+            var open = At.AddMinutes(-minute);
+            clock.Now = open.AddMinutes(1);
+            var data = LeaderFrame(PeerTurnVolumeCache.Keys[bank],open,100,clock.Now,"I1",close);
+            UpstoxIndexStreamCodec.ObserveFutures(data,clock.Now,
+                new Dictionary<string,FuturesDisplayContract>(),null,leaders:leaders);
+        }
+        for (var minute = 12; minute >= 1; minute--)
+            for (var i = 0; i < 5; i++)
+                if (minute != 1 || i != 4) Report(i,minute,minute==1 && i<3 ? 99 : 100);
+        Assert.Null(leaders.FallingBanks(At));
+        Report(4,1,101);
+        Assert.Equal(3,leaders.FallingBanks(At));
+        Assert.Null(leaders.FallingBanks(At.AddMinutes(1)));
+        Report(0,1,101);
+        Report(0,1,99);
+        Assert.Null(leaders.FallingBanks(At));
+    }
+
     private static byte[] LeaderFrame(string key, DateTimeOffset open, int volume,
-        DateTimeOffset published, string interval = "I1")
+        DateTimeOffset published, string interval = "I1", double? close = null)
     {
         using var bar = new MemoryStream();
         B(bar, 1, Encoding.UTF8.GetBytes(interval));
+        if (close.HasValue) { V(bar,41); bar.Write(BitConverter.GetBytes(close.Value)); }
         V(bar, 48); V(bar, (ulong)volume);
         V(bar, 56); V(bar, (ulong)open.ToUnixTimeMilliseconds());
         using var rows = new MemoryStream();

@@ -3,6 +3,10 @@ targetScope = 'resourceGroup'
 @description('Azure region for application and database resources.')
 param location string = 'centralindia'
 
+@description('Keep the existing website capacity during releases. B1 is the default for new installations only.')
+@allowed(['B1', 'B2', 'B3'])
+param websitePlanSku string = 'B1'
+
 @minLength(3)
 @maxLength(18)
 @description('Lowercase deployment prefix used in globally unique resource names.')
@@ -149,7 +153,7 @@ resource appServicePlan 'Microsoft.Web/serverfarms@2024-11-01' = {
   location: location
   kind: 'linux'
   sku: {
-    name: 'B1'
+    name: websitePlanSku
     tier: 'Basic'
     capacity: 1
   }

@@ -3,9 +3,18 @@ using TradingSystem.Domain.Trading;
 
 namespace TradingSystem.Application.Execution;
 
-// Observational only. These thresholds are hypotheses, never entry gates.
+// The diagnostic remains observational. Admission can use the same price
+// measurement without treating every nearby wick as an entry veto.
 public static class SensexTimingResearch
 {
+    internal static decimal? OpposingLevel(IReadOnlyList<StrategyPriceBar> bars, Direction direction)
+    {
+        var close = bars[^1].Close;
+        return direction == Direction.Buy
+            ? bars.SkipLast(1).Where(x => x.High > close).Select(x => (decimal?)x.High).Min()
+            : bars.SkipLast(1).Where(x => x.Low < close).Select(x => (decimal?)x.Low).Max();
+    }
+
     public static object Observe(IReadOnlyList<StrategyPriceBar> bars, Direction direction,
         decimal atr, DateTimeOffset observedAtUtc, int intervalSeconds)
     {
@@ -15,9 +24,7 @@ public static class SensexTimingResearch
             ? prior.Max(x => x.High) : prior.Min(x => x.Low);
         decimal? extension = atr <= 0 || reference is null ? null :
             (direction == Direction.Buy ? latest.Close - reference : reference - latest.Close) / atr;
-        var opposing = direction == Direction.Buy
-            ? bars.SkipLast(1).Where(x => x.High > latest.Close).Select(x => (decimal?)x.High).Min()
-            : bars.SkipLast(1).Where(x => x.Low < latest.Close).Select(x => (decimal?)x.Low).Max();
+        var opposing = OpposingLevel(bars, direction);
         decimal? room = atr <= 0 || opposing is null ? null : Math.Abs(opposing.Value - latest.Close) / atr;
         var candleAge = (observedAtUtc - latest.OpenTimeUtc.AddSeconds(intervalSeconds)).TotalSeconds;
         return new

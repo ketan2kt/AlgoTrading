@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 
@@ -23,6 +24,49 @@ def resource(rid, version):
 
 def select(value, *keys):
     return {k: value.get(k) for k in keys}
+
+
+def current_plan_sku(group):
+    plans = json.loads(run("az", "appservice", "plan", "list", "-g", group,
+                           "--query", "[?name=='sarthitrading-linux-b1'].sku", "-o", "json"))
+    if plans == []:
+        return "B1"  # first install, not a failed lookup
+    if (len(plans) != 1 or plans[0].get("capacity") != 1 or
+            plans[0].get("name") not in ("B1", "B2", "B3")):
+        raise ValueError("unexpected website capacity")
+    return plans[0]["name"]
+
+
+def connection_string(host, database, login):
+    password = os.environ["PG_ADMIN_PASSWORD"]
+    if not all((host, database, login, password)):
+        raise ValueError("missing database setting")
+    return f"Host={host};Port=5432;Database={database};Username={login};Password={password};SSL Mode=Require;Trust Server Certificate=false;Maximum Pool Size=15;Connection Idle Lifetime=30"
+
+
+def configure(group, app):
+    # Setting even an identical value can recycle the site. Only submit actual changes.
+    current = json.loads(run("az", "webapp", "config", "appsettings", "list",
+                             "-g", group, "-n", app, "-o", "json"))
+    values = {item["name"]: item["value"] for item in current}
+    required = {
+        "ASPNETCORE_ENVIRONMENT": "Production", "Trading__Mode": "Paper", "AllowedHosts": "*",
+        "DataProtection__KeysPath": "/home/data-protection-keys",
+        "DatabaseInitialization__ApplyMigrations": "false", "PaperTradeReset__Enabled": "false",
+        "MarketData__LiveNifty__Enabled": "true", "PaperTrading__Automation__Enabled": "true",
+        "LiveExecution__BuildEnabled": "true", "LiveExecution__PaperParityMode": "PaperFillAndLifecycle",
+        "ConnectionStrings__TradingDatabase": connection_string(
+            os.environ["PG_HOST"], os.environ["PG_DATABASE"], os.environ["PG_LOGIN"]),
+    }
+    if not values.get("Diagnostics__ReadOnlyApiKey"):
+        required["Diagnostics__ReadOnlyApiKey"] = secrets.token_hex(32)
+    changes = [f"{k}={v}" for k, v in required.items() if values.get(k) != v]
+    if changes:
+        run("az", "webapp", "config", "appsettings", "set", "-g", group, "-n", app,
+            "--settings", *changes, "--output", "none")
+        print("Updated changed application settings only.")
+    else:
+        print("Application settings already match; no settings restart.")
 
 
 def observe(outputs):
@@ -53,8 +97,7 @@ def observe(outputs):
     # Do not publish or hash credentials. A rotated password/settings mismatch requires Bicep.
     connection = run("az","webapp","config","appsettings","list","-g",group,"-n",app,
                      "--query","[?name=='ConnectionStrings__TradingDatabase'].value | [0]","-o","tsv")
-    password = os.environ["PG_ADMIN_PASSWORD"]
-    if not password or connection != f"Host={host};Port=5432;Database={database};Username={login};Password={password};SSL Mode=Require;Trust Server Certificate=false":
+    if connection != connection_string(host, database, login):
         raise ValueError("connection settings changed")
     projection = [rg, [select(i,"id","kind","location") for i in items],
         select(web,"serverFarmId","httpsOnly","virtualNetworkSubnetId"),
@@ -73,7 +116,14 @@ def observe(outputs):
 
 
 def main():
-    mode, path = sys.argv[1:3]
+    mode = sys.argv[1]
+    if mode == "plan-sku":
+        print(current_plan_sku(os.environ["RESOURCE_GROUP"]))
+        return
+    if mode == "configure":
+        configure(os.environ["RESOURCE_GROUP"], os.environ["APP"])
+        return
+    path = sys.argv[2]
     if mode == "capture":
         outputs = {k:v["value"] for k,v in json.loads(Path(sys.argv[3]).read_text()).items()
                    if k in {"webAppName","postgresServerName","postgresHostName","postgresDatabaseName","postgresAdministratorLogin"}}
@@ -94,5 +144,5 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         # Never print a subprocess invocation or exception details containing credentials.
-        print(f"Infrastructure proof unavailable ({type(error).__name__}). Full deployment required.",file=sys.stderr)
+        print(f"Deployment check failed ({type(error).__name__}).", file=sys.stderr)
         sys.exit(1)

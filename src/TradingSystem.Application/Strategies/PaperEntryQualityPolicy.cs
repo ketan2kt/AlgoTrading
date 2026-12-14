@@ -37,7 +37,13 @@ public static class PaperEntryQualityPolicy
                 reasons.Add("Trial move maturity exceeds 6 ATR.");
             if (structure.RoomToRiskRatio is < .60m)
                 reasons.Add("Trial requires at least 0.60R of known structural room.");
-            if (structure.ObservedBias is { } trialBias && trialBias != candidateDirection)
+            if (strategyId == Execution.NiftyFailedReboundPolicy.Id && candidateDirection == Direction.Sell)
+            {
+                // The rally being rejected should still be visible on the short chart.
+                if (structure.ObservedBias != Direction.Buy || structure.RoomToRiskRatio is null)
+                    reasons.Add("Failed rebound needs a prior rally and confirmed support below entry.");
+            }
+            else if (structure.ObservedBias is { } trialBias && trialBias != candidateDirection)
                 reasons.Add($"Entry direction {candidateDirection} conflicts with short-term structure {trialBias}.");
             return new(reasons.Count == 0, reasons.Count == 0
                 ? ["Broader Nifty entry trial structure thresholds passed."] : reasons.ToArray());

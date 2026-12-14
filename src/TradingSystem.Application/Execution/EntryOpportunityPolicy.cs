@@ -35,7 +35,7 @@ public sealed record EntryOpportunityChoice<T>(T? Candidate, EntryOpportunity? O
 // have changed, and never backdate qualification from a later finished chart.
 public static class EntryOpportunityPolicy
 {
-    public const string Version = "entry-opportunity-v2-recovery-progress";
+    public const string Version = "entry-opportunity-v3-local-acceptance";
 
     public static EntryOpportunityChoice<T> Select<T>(string market, IReadOnlyList<StrategyPriceBar> bars,
         int intervalSeconds, IEnumerable<EntryOpportunityRoute<T>> routes,
@@ -67,6 +67,15 @@ public static class EntryOpportunityPolicy
             { reasons.Add($"{route.Strategy}: original pattern boundary is invalid.");continue; }
             var checkProgress = intervalSeconds == 60 && route.RetestPattern is null &&
                 route.Playbook is EntryOpportunityPlaybook.Continuation or EntryOpportunityPlaybook.Reversal;
+            // The exploration prefix changes neither the underlying setup nor its price history.
+            if (intervalSeconds == 60 && route.RetestPattern is null &&
+                (route.Playbook == EntryOpportunityPlaybook.Continuation ||
+                    route.Strategy is "opening-range-breakout" or "exploration-opening-range-breakout") &&
+                LocalProgressRejection(market, bars, route.Direction, route.Strategy) is { } rejection)
+            {
+                reasons.Add($"{route.Strategy}: {rejection}");
+                continue;
+            }
             if (checkProgress && market == "nifty" && UnconfirmedBreak(bars, sign, atr) is { } reason)
             {
                 reasons.Add($"{route.Strategy}: {reason}");
@@ -96,6 +105,41 @@ public static class EntryOpportunityPolicy
 
     private static decimal Extreme(IReadOnlyList<StrategyPriceBar> bars, decimal sign, int minutes) =>
         bars.Skip(bars.Count - minutes - 1).Take(minutes).Max(b => sign > 0 ? b.High : -b.Low);
+
+    // A volume/EMA override or another index moving in the same direction
+    // cannot establish progress on this index. Only use completed local bars.
+    private static string? LocalProgressRejection(string market, IReadOnlyList<StrategyPriceBar> bars,
+        Direction side, string strategy)
+    {
+        if ((market != "nifty" && (market != "sensex" || strategy != "Sensex controlled early pullback")) ||
+            !Contiguous(bars, 16)) return null;
+        var atr = Atr(bars.SkipLast(1).TakeLast(15).ToArray());
+        if (atr <= 0m) return null;
+        var sign = side == Direction.Buy ? 1m : -1m;
+        var latest = bars[^1];
+        decimal Progress(int minutes) => sign * (latest.Close - bars[^(minutes + 1)].Close);
+
+        // A small trigger after a burst can satisfy the per-candle chase
+        // limit. Distinguish deceleration from a fresh accelerating break.
+        if (market == "nifty" && Progress(10) >= 3m * atr && Progress(5) >= 3m * atr &&
+            sign * (bars[^2].Close - bars[^4].Close) >= 2m * atr &&
+            Progress(1) < .5m * atr && sign * latest.Close > Extreme(bars, sign, 15))
+            return "The break is stalling after a fast impulse; wait for fresh progress or a held retest.";
+
+        if (market != "sensex" || Progress(5) > .5m * atr || sign * latest.Close > Extreme(bars, sign, 5))
+            return null;
+
+        // A single candle erasing a counter-move, or a bounce still inside
+        // it, is not a resumption when the next local level is right ahead.
+        var counterMove = sign * (bars[^3].Close - bars[^2].Close);
+        var unrecovered = counterMove >= atr && Progress(1) < counterMove / 2m;
+        var snapback = sign * (latest.Close - latest.Open) >= 1.5m * atr;
+        return (unrecovered || snapback) &&
+            SensexTimingResearch.OpposingLevel(bars, side) is { } level &&
+            Math.Abs(level - latest.Close) < .5m * atr
+            ? "The pullback has not cleared nearby opposing structure; wait for a break or a fresh resumption."
+            : null;
+    }
 
     private static string? UnconfirmedBreak(IReadOnlyList<StrategyPriceBar> bars, decimal sign, decimal atr)
     {

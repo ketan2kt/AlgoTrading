@@ -86,7 +86,7 @@ internal static partial class UpstoxIndexStreamCodec
             var bar = rows.Bytes();
             if (!Message(bar, 1).SequenceEqual("I1"u8)) continue;
             var open = DateTimeOffset.FromUnixTimeMilliseconds(Number(bar, 7));
-            updated |= cache.Observe(key, open, Number(bar, 6), published);
+            updated |= cache.Observe(key, open, Number(bar, 6), published, Price(bar, 5));
         }
         return updated;
     }

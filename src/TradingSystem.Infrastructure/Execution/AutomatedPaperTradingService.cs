@@ -505,6 +505,9 @@ internal sealed partial class AutomatedPaperTradingService(
         if (strategyEvaluation.Signal == null && discovered.Signal == null && tradeState.OpenPositions.Count == 0)
             strategyEvaluation = NiftyEntryOpportunityPolicy.OfferPressure(strategyEvaluation,strategyContext,
                 sessionBars,previousBars,timeProvider.GetUtcNow(),frame);
+        if (strategyEvaluation.Signal is null && discovered.Signal is null && tradeState.OpenPositions.Count == 0)
+            strategyEvaluation = NiftyEntryOpportunityPolicy.OfferFailedRebound(strategyEvaluation,
+                strategyContext, sessionBars, previousBars, timeProvider.GetUtcNow());
         // Evaluate the selected route, not every candidate. A rejected turn must
         // not be re-labelled as a pressure entry on this same candle.
         if (strategyEvaluation.Signal is { StrategyId: NiftyPeerTurnEntryPolicy.Id } peerEntry)
@@ -594,9 +597,9 @@ internal sealed partial class AutomatedPaperTradingService(
             select (DateTimeOffset?)result.ClosedAtUtc).FirstOrDefaultAsync(cancellationToken);
         var persistentDirectionalContext = ProfessionalTradeFramework.Map(marketStateV2) ==
                                            ProfessionalTradeRegime.Directional;
-        var reentryDecision = StructuralReentryPolicy.Evaluate(strategyContext.RecentCandles
+        var reentryDecision = NiftyFailedReboundPolicy.CheckReentry(signal, strategyContext.RecentCandles
                 .Where(bar => bar.OpenTimeUtc.AddSeconds(marketOptions.Value.CandleIntervalSeconds) <= now).ToArray(),
-            signal.Direction, priorSameDirectionExit, persistentDirectionalContext, relaxedNiftyEntries: true);
+            priorSameDirectionExit, persistentDirectionalContext);
         // A persistent thesis is not fresh post-exit evidence. Continuation bases remain eligible.
         if (!reentryDecision.Permitted)
         {

@@ -161,6 +161,8 @@ public sealed class HistoricalNiftySignalPolicy(
         var discovered=strategy.EvaluateDetailed(context);
         var signal = NiftyEntryOpportunityPolicy.Evaluate(context,discovered,sessionBars,previousBars,asOf,
             discovered.Signal is {} selected?strategy.ConfirmedAlternatives(context,selected):[]).Signal;
+        if (signal is null && discovered.Signal is null && frame.OpenPositions.Count == 0)
+            signal = NiftyEntryOpportunityPolicy.OfferFailedRebound(discovered, context, sessionBars, previousBars, asOf).Signal;
         if (signal is null || !FirstEntryTimingPolicy.Evaluate(recent,
                 signal.Direction).Permitted) return [];
         frame.Market.LatestQuotes.TryGetValue(spotSymbol, out var spotQuote);
@@ -175,8 +177,8 @@ public sealed class HistoricalNiftySignalPolicy(
                 : value.Symbol.EndsWith("PE", StringComparison.Ordinal))
             .OrderByDescending(value => value.ExitAtUtc)
             .Select(value => (DateTimeOffset?)value.ExitAtUtc).FirstOrDefault();
-        if (!StructuralReentryPolicy.Evaluate(recent, signal.Direction,
-                priorSameDirectionExit, persistentDirection, relaxedNiftyEntries: true).Permitted) return [];
+        var reentry = NiftyFailedReboundPolicy.CheckReentry(signal, recent, priorSameDirectionExit, persistentDirection);
+        if (!reentry.Permitted) return [];
         // Match the production post-selection gate, not the undirected display
         // snapshot used before a strategy signal has been selected.
         var structure = NiftySignalFeaturePolicy.EntryStructure(context, signal);
@@ -283,8 +285,7 @@ public sealed class HistoricalNiftySignalPolicy(
                         value.Symbol.EndsWith(signal.Direction == Direction.Buy
                             ? "CE" : "PE", StringComparison.Ordinal)),
                     sameDirectionLosses,
-                    StructuralReentryPolicy.Evaluate(recent, signal.Direction,
-                        priorSameDirectionExit, persistentDirection, relaxedNiftyEntries: true).NewStructureObserved),
+                    reentry.NewStructureObserved),
                 new PaperPortfolioRiskInput(0m, 0m, contract.LotSize, lots,
                     admissionSettings.MaximumRiskPerTrade,
                     admissionSettings.MaximumCapitalExposure, existingCapital,

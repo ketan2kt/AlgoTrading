@@ -140,9 +140,11 @@ app.MapHealthChecks("/health/live", new()
 {
     Predicate = _ => false
 }).AllowAnonymous();
+var readiness = new DeploymentReadiness(app.Services);
 app.MapHealthChecks("/health/ready", new()
 {
-    Predicate = registration => registration.Tags.Contains("ready")
+    Predicate = registration => registration.Tags.Contains("ready"),
+    ResponseWriter = readiness.WriteAsync
 }).AllowAnonymous();
 app.MapHub<SystemHealthHub>("/hubs/system-health");
 app.MapFallbackToFile("index.html");

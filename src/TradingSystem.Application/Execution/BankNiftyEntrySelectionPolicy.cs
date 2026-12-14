@@ -8,7 +8,7 @@ namespace TradingSystem.Application.Execution;
 public static class BankNiftyEntrySelectionPolicy
 {
     public const string RepeatedPeerTurn = "bank-repeated-peer-turn";
-    public const string Version = "bank-entry-selection-v5-repeated-peer-turn/" + EntryOpportunityPolicy.Version + "/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion + "/" + EarlyContinuationEntryPolicy.HeldBaseVersion;
+    public const string Version = "bank-entry-selection-v6-balanced-pullback/" + EntryOpportunityPolicy.Version + "/" + EarlyContinuationEntryPolicy.Version + "/" + EarlyContinuationEntryPolicy.BodyReclaimVersion + "/" + EarlyContinuationEntryPolicy.HeldBaseVersion;
     public static IndexMomentumDecision Evaluate(IReadOnlyList<Candle> candles,
         Func<IndexMomentumDecision,EntryOpportunityReadiness>? readiness=null)
         => Evaluate(candles,out _,readiness);
@@ -78,7 +78,15 @@ public static class BankNiftyEntrySelectionPolicy
                 AcceptanceLevel=pattern.Pivot,RetestPattern=pattern,MinimumEntry=c.Direction==Direction.Buy?pattern.Pivot:pattern.ChaseBoundary,
                 MaximumEntry=c.Direction==Direction.Buy?pattern.ChaseBoundary:pattern.Pivot}:route;
         }),
-            readiness??(_=>new(true,"PatternConfirmed",[])));
+            candidate =>
+            {
+                if (candidate.RetestPattern is null && interval == 60 &&
+                    candidate.EntryRoute is EarlyContinuationEntryPolicy.Strategy or "momentum-breakout" &&
+                    BankNiftyEntryFreshnessPolicy.InUnresolvedBalance(bars, context, candidate))
+                    return new(false, "BalancedPullbackUnconfirmed",
+                        ["Local EMA resumption is still inside a low-progress range. Wait for a close outside or a completed retest."]);
+                return readiness?.Invoke(candidate) ?? new(true,"PatternConfirmed",[]);
+            });
         unclaimed=!momentumClaimed && candidates.Count==0 && early.Direction is null;
         return chosen.Candidate is {} accepted?accepted with {Opportunity=chosen.Opportunity,Reasons=[..accepted.Reasons,..chosen.Reasons]}:
             primary with {Direction=null,Reasons=[..primary.Reasons,..chosen.Reasons]};

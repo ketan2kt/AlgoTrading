@@ -15,10 +15,12 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
          "NSE_EQ|INE009A01021", "NSE_EQ|INE467B01029", "NSE_EQ|INE018A01030", "NSE_EQ|INE397D01024"]);
 
     private readonly Lock sync = new();
-    private readonly Dictionary<string, Dictionary<DateTimeOffset,long>> volumes =
-        Keys.ToDictionary(k => k, _ => new Dictionary<DateTimeOffset,long>(), StringComparer.Ordinal);
+    private readonly record struct Sample(long Volume, decimal? Close);
+    private readonly Dictionary<string, Dictionary<DateTimeOffset,Sample>> volumes =
+        Keys.ToDictionary(k => k, _ => new Dictionary<DateTimeOffset,Sample>(), StringComparer.Ordinal);
 
-    internal bool Observe(string key, DateTimeOffset open, long volume, DateTimeOffset published)
+    internal bool Observe(string key, DateTimeOffset open, long volume, DateTimeOffset published,
+        decimal? close = null)
     {
         var now = clock.GetUtcNow();
         if (volume <= 0 || open.Ticks % TimeSpan.TicksPerMinute != 0 || !IndexEntrySession.Regular(open) ||
@@ -31,13 +33,38 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
             if (series.TryGetValue(open, out var prior))
             {
                 // Do not mix conflicting final reports for the same bar.
-                if (volume != prior) series[open] = 0;
-                return prior == volume;
+                if (volume != prior.Volume) series[open] = default;
+                else if (close > 0 && prior.Close != close)
+                    series[open] = new(volume, prior.Close is null ? close : 0m);
+                return prior.Volume == volume;
             }
-            series[open] = volume;
-            if (series.Count > PeerTurnAbsorptionPolicy.Minutes) series.Remove(series.Keys.Min());
+            series[open] = new(volume, close > 0 ? close : null);
+            if (series.Count > Math.Max(12,PeerTurnAbsorptionPolicy.Minutes)) series.Remove(series.Keys.Min());
             return true;
         }
+    }
+
+    // All five series must cover the same 12 consecutive completed, traded
+    // minutes. Missing or conflicting prices are not votes for either side.
+    internal int? FallingBanks(DateTimeOffset end)
+    {
+        var now = clock.GetUtcNow();
+        if (end > now || now >= end.AddMinutes(1)) return null;
+        var count = 0;
+        lock (sync)
+        {
+            for (var i = 0; i < PeerTurnAbsorptionPolicy.Banks; i++)
+            {
+                var series = volumes[Keys[i]];
+                for (var j = 1; j <= 12; j++)
+                    if (!series.TryGetValue(end.AddMinutes(-j), out var row) || row.Volume <= 0) return null;
+                var latest = series[end.AddMinutes(-1)].Close;
+                var previous = series[end.AddMinutes(-2)].Close;
+                if (latest is not > 0 || previous is not > 0) return null;
+                if (latest < previous) count++;
+            }
+        }
+        return count;
     }
 
     internal readonly record struct Reading(bool Rejected, int Count, int First, int Last)
@@ -67,7 +94,8 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
                 decimal sum = 0;
                 for (var j = PeerTurnAbsorptionPolicy.Minutes; j > 0; j--)
                 {
-                    if (!series.TryGetValue(end.AddMinutes(-j), out var v) || v <= 0) return null;
+                    if (!series.TryGetValue(end.AddMinutes(-j), out var sample) || sample.Volume <= 0) return null;
+                    var v = sample.Volume;
                     if (j > 2) sum += v;
                     else if (v * 8m >= sum * 1.5m)
                     {
