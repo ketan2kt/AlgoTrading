@@ -9,6 +9,9 @@ namespace TradingSystem.Infrastructure.MarketData;
 internal sealed class ProtectionQuoteCache : IBrokerBookReceiptSink
 {
     private readonly ConcurrentDictionary<(GrowwQuoteRequest, string), HistoricalQuoteObservation> observations = new();
+    // Only active while an entry is awaiting a REST read. Never wait on the
+    // feed thread, and never hand an unchecked receipt straight to an order.
+    internal event Action<GrowwQuoteRequest, string>? BookUpdated;
     private HistoricalReplayQuote? sensexSpot;
     internal HistoricalReplayQuote? SensexSpot => Volatile.Read(ref sensexSpot);
 
@@ -65,6 +68,7 @@ internal sealed class ProtectionQuoteCache : IBrokerBookReceiptSink
             if (source is not null && prior is not null && source < prior) return old;
             return observation.ReceivedAtUtc > old.ReceivedAtUtc ? observation : old;
         });
+        BookUpdated?.Invoke(observation.Request, observation.Quote.Source);
     }
 
     public bool TryGet(GrowwQuoteRequest request, DateTimeOffset now, out GrowwQuote quote, DateTimeOffset? notBefore = null)

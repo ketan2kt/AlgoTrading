@@ -1,5 +1,11 @@
 # Current handover — 14 December 2026
 
+## 14 Dec — entry reliability (release authorized only after matching main CI)
+
+- Fixed Nifty's 44-character early-pullback version failing both 40-character columns. Use the strategy-scoped v2-causal-pullback tag, not a truncated fingerprint; no migration, ledger edit or decision-rule change. Bank Nifty and Sensex use separate market positions, not this version write. On 14 Dec all three logged connection refusals, not evidence that every blocked check would have been a fill.
+- Shared improvements: skip repeat entry reads only before the next possible completed bar; race a slow quote against an independently received matching contract/provider book inside the original budget; protect the shared Upstox catalog load from waiter cancellation. Nifty dashboard counts and post-exit research now have independent loops. No change to signal thresholds, limits, stops, exits, lots, broker routing, order submission, switches, or infrastructure.
+- Dec 10–14 read-only entry-path checks: Nifty 4/4, Bank Nifty 18/18, Sensex 19/19 historically retained, not trade parity. Added PostgreSQL persistence/recovery, provider timing, cancellation, catalog and query checks. [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) must pass before [website dispatch](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml); rollout verification belongs to the workflow. Confirm actual load and timing on a subsequent trading session; this does not eliminate upstream outages.
+
 ## 14 Dec — Nifty momentum + pullback (release authorized after main CI)
 
 - Shared paper/live Nifty candidate path: 5-minute checks on completed 1-minute candles, earlier peer-confirmed edge with a matched ATM premium-value test (up to three), plus one peer-led pullback. Broker history requested only on possible setups. Per-route limits use reconstructed fills, not rejected signals; prevent overlap and addons, 120/60 minute ceilings and 15:15 cap. Existing Nifty fallback entries, controls, live switches, protective exits and configured limits remain; app fills and overall P&L will differ. Bank Nifty and Sensex strategy code unchanged.

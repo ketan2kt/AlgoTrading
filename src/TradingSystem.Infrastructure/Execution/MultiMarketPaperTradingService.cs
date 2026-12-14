@@ -205,6 +205,13 @@ internal sealed partial class MultiMarketPaperTradingService(
     private async Task RunMarketAsync(TradingMarketDefinition market, CancellationToken cancellationToken)
     {
         entryPhases[market.Code] = "ConfigurationAndInstrument";
+        // This is the entry-only loop. Position protection and retries on a
+        // missing quote/future still run on their original cadence.
+        if (market.InstrumentType == InstrumentType.Index &&
+            lastEvaluated.TryGetValue(market.Code, out var evaluated) &&
+            MarketEvaluationCadence.AwaitNextClose(evaluated,
+                marketOptions.Value.CandleIntervalSeconds, timeProvider.GetUtcNow()))
+            return;
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var lotConfiguration = await scope.ServiceProvider

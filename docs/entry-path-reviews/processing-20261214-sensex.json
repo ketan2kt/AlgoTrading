@@ -1,0 +1,50 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-14T17:34:38.1126088+00:00",
+  "market": "sensex",
+  "from": "2026-12-10",
+  "to": "2026-12-14",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 19,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 19,
+  "sessions": [
+    {
+      "Date": "2026-12-10",
+      "RegularEntries": 7
+    },
+    {
+      "Date": "2026-12-11",
+      "RegularEntries": 7
+    },
+    {
+      "Date": "2026-12-14",
+      "RegularEntries": 5
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 8,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex controlled early pullback",
+      "count": 4,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex directional pullback participation",
+      "count": 4,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex persistent directional thesis",
+      "count": 3,
+      "removed": false
+    }
+  ],
+  "limitation": "Historical path use is not proof of future signals, executable fills, or profitability."
+}

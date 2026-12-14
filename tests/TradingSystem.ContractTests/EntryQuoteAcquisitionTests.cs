@@ -6,6 +6,56 @@ namespace TradingSystem.ContractTests;
 public sealed class EntryQuoteAcquisitionTests
 {
     [Theory]
+    [InlineData("NSE","NIFTY26DEC26000PE","Groww")]
+    [InlineData("NSE","BANKNIFTY26DEC63200CE","Upstox")]
+    [InlineData("BSE","SENSEX26DEC84000PE","Groww")]
+    public async Task FreshMatchingReceiptUnblocksStalledReadWithoutAnotherRequest(string exchange,string symbol,string source)
+    {
+        var clock = new Clock();
+        var cache = new ProtectionQuoteCache();
+        var request = new GrowwQuoteRequest(exchange, "FNO", symbol);
+        var stalled = new TaskCompletionSource<GrowwQuote>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        CancellationToken fetchToken = default;
+        var read = EntryQuoteAcquisition.ReadAsync((_, token) =>
+        {
+            calls++;
+            fetchToken = token;
+            return stalled.Task;
+        },cache,request,clock,TimeSpan.FromSeconds(5),clock.Now.AddSeconds(4),default,source);
+        var fresh = Quote(clock.Now) with { Source = source };
+        cache.ObserveBrokerBook(request, fresh with { Source = source == "Groww" ? "Upstox" : "Groww" }, clock.Now);
+        cache.ObserveBrokerBook(new(exchange, "FNO", "OTHER"), fresh, clock.Now);
+        cache.ObserveBrokerBook(request, Quote(clock.Now.AddSeconds(-33)) with {Source=source}, clock.Now.AddSeconds(-5));
+        Assert.False(read.IsCompleted);
+        cache.ObserveBrokerBook(request, fresh, clock.Now);
+        var result = await read.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(result.CacheHit);
+        Assert.Equal(source,result.Quote.Source);
+        Assert.Equal(clock.Now,result.ReceivedAtUtc);
+        Assert.Equal(1,calls);
+        Assert.True(fetchToken.IsCancellationRequested);
+        stalled.SetResult(fresh);
+    }
+
+    [Fact]
+    public async Task LateStreamCannotReopenAnExpiredOpportunity()
+    {
+        var clock = new Clock();
+        var cache = new ProtectionQuoteCache();
+        var request = new GrowwQuoteRequest("NSE","FNO","NIFTY26DEC26000PE");
+        var read = EntryQuoteAcquisition.ReadAsync(async (_,token) =>
+        {
+            await Task.Delay(Timeout.Infinite,token);
+            return Quote(clock.Now);
+        },cache,request,clock,TimeSpan.FromSeconds(5),clock.Now.AddSeconds(1),default,"Groww");
+        clock.Now = clock.Now.AddSeconds(2);
+        cache.ObserveBrokerBook(request, Quote(clock.Now),clock.Now);
+        await Assert.ThrowsAsync<TimeoutException>(() => read.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.True(read.IsFaulted);
+    }
+
+    [Theory]
     [InlineData("Groww", "Upstox")]
     [InlineData("Upstox", "Groww")]
     public async Task CachedOtherProviderCannotChangeTheAdmittedEntrySource(string expected, string other)

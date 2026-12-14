@@ -16,6 +16,9 @@ public static class EarlyContinuationEntryPolicy
 {
     public const string Strategy = "early-pullback-resumption";
     public const string Version = "early-pullback-resumption-v2-causal-pullback";
+    // This tag is scoped to Strategy. The descriptive policy version above is
+    // also used in composite research identifiers, not in the two varchar(40) columns.
+    internal const string SignalVersion = "v2-causal-pullback";
     public const string NiftyVersion = Version + "/nifty-pre-trigger-extension";
     public const string BodyReclaimVersion = "completed-pullback-body-reclaim-v1";
     public const string HeldBaseVersion = "completed-held-base-reclaim-v1";
@@ -237,7 +240,7 @@ public static class EarlyContinuationEntryPolicy
         ArgumentNullException.ThrowIfNull(decision);
         if (decision.Direction is not { } direction)
             throw new ArgumentException("An eligible continuation decision is required.", nameof(decision));
-        return new(Guid.NewGuid(), Strategy, Version, context.InstrumentId,
+        return new(Guid.NewGuid(), Strategy, SignalVersion, context.InstrumentId,
             direction, SignalEntryType.Market, context.CurrentPrice, decision.Stop,
             decision.Target, 1.8m, decision.Confidence, context.Regime,
             decision.Reasons, ["The completed pullback low/high is invalidated."],

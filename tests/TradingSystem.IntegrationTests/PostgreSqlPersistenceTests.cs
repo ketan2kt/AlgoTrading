@@ -3,6 +3,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.PostgreSql;
 using TradingSystem.Application.Broker;
+using TradingSystem.Application.Execution;
+using TradingSystem.Application.Strategies;
 using TradingSystem.Domain;
 using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure;
@@ -13,6 +15,42 @@ namespace TradingSystem.IntegrationTests;
 
 public sealed class PostgreSqlPersistenceTests
 {
+    [DockerFact]
+    public async Task PullbackSurvivesBothVersionColumnsAndSignalRecovery()
+    {
+        await using var container = new PostgreSqlBuilder("postgres:18.4-alpine").Build();
+        await container.StartAsync(CancellationToken.None);
+        await using var provider = CreatePaperProvider(container.GetConnectionString());
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        await db.Database.MigrateAsync();
+        var at = new DateTimeOffset(2026, 12, 14, 7, 39, 0, TimeSpan.Zero);
+        var instrument = new Instrument(Guid.NewGuid(), "NSE", "NIFTY", InstrumentSegment.Cash, InstrumentType.Index, at);
+        db.Instruments.Add(instrument);
+        await db.SaveChangesAsync();
+        var context = new StrategyEvaluationContext(instrument.Id, at, 25850m, 25960m, 25890m,
+            1.2m, MarketRegime.StrongBearishTrend, Direction.Sell, .8m, true, true, null, 0);
+        var signal = EarlyContinuationEntryPolicy.ToSignal(context, new(Direction.Sell, .8m, 25880m, 25796m, []));
+        var counts = await TradingSystem.Infrastructure.Execution.AutomatedPaperTradingService.ReadinessQuery(
+            db, instrument.Id, "Groww", at.AddHours(-3), at.AddHours(2), new DateOnly(2026,12,14),60).SingleAsync();
+        Assert.Null(counts.Future);
+        Assert.Equal(0, counts.Futures);
+        db.StrategyEvaluations.Add(new StrategyEvaluation(Guid.NewGuid(), signal.StrategyId, signal.StrategyVersion,
+            instrument.Id, at, 25850, 25960, 25890, 25900, 25860, 25870, .2m, 1.2m,
+            signal.Regime, signal.Direction, .8m, "OptionOpenInterestAccepted", "[]", signal.SignalId,
+            null, null, null, null, null, at));
+        await db.SaveChangesAsync();
+        var audit = new TradingSystem.Infrastructure.Execution.EfPaperLifecycleAuditStore(db,
+            new TradingSystem.Infrastructure.Auditing.EfAuditWriter(db), TimeProvider.System);
+        await audit.PersistSignalAsync(signal, CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var saved = NiftySignalRecoveryPolicy.Recover(await db.Signals.SingleAsync());
+        Assert.Equal(signal.StrategyId, saved.StrategyId);
+        Assert.Equal(signal.StrategyVersion, saved.StrategyVersion);
+        Assert.Equal(saved.StrategyVersion, (await db.StrategyEvaluations.SingleAsync()).StrategyVersion);
+        Assert.Equal(saved.StrategyVersion, (await db.StrategyVersions.SingleAsync()).Version);
+    }
+
     [DockerFact]
     public async Task ExternalLiveExitJournalSurvivesRestartWithoutChangingPaperOrReplay()
     {

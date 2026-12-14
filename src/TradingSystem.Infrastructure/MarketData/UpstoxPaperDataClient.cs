@@ -18,7 +18,8 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     IServiceScopeFactory scopes, UpstoxPaperQuoteCache quotes, TimeProvider clock,
     IWorkspaceIndexQuoteSink? displayQuotes = null, IBrokerBookReceiptSink? protection = null) : IDisposable
 {
-    private readonly SemaphoreSlim catalogGate = new(1, 1);
+    private readonly CancellationTokenSource catalogLifetime = new();
+    private Task? catalogLoad;
     private readonly object catalogSnapshotLock = new();
     private readonly SemaphoreSlim quoteGate = new(1, 1);
     private readonly ConcurrentDictionary<string, DateTimeOffset> requested = new(StringComparer.Ordinal);
@@ -237,31 +238,49 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         };
     }
 
-    private async Task EnsureCatalogAsync(CancellationToken token)
+    // A quote deadline cancels ONLY that waiter, not the shared daily download.
+    // Retain the exchange date on which the download began, including at rollover.
+    private Task EnsureCatalogAsync(CancellationToken token)
     {
-        await catalogGate.WaitAsync(token);
-        try
+        token.ThrowIfCancellationRequested();
+        lock (catalogSnapshotLock)
         {
-            if (catalogDate == Today && catalog.Count > 0) return;
-            using var client = clients.CreateClient(UpstoxReplayBackupCapture.CatalogClientName);
-            // Buffer compressed bytes before parsing: bounded HTTP lifetime, no slow response stream held during JSON parsing.
-            var bytes = await client.GetByteArrayAsync("https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz", token);
-            using var compressed = new MemoryStream(bytes);
-            using var gzip = new GZipStream(compressed, CompressionMode.Decompress);
-            using var document = await JsonDocument.ParseAsync(gzip, cancellationToken: token);
-            var mapped = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-            foreach (var row in document.RootElement.EnumerateArray())
+            var date = Today;
+            if (catalogDate == date && catalog.Count > 0) return Task.CompletedTask;
+            if (catalogLoad is null || catalogLoad.IsCompleted)
             {
-                if (Text(row, "underlying_symbol") is not ("NIFTY" or "SENSEX" or "BANKNIFTY") && Text(row, "instrument_type") != "INDEX") continue;
-                if (Text(row, "instrument_key") is { } key && !mapped.TryAdd(key, row.Clone()))
-                    throw new InvalidDataException("Duplicate Upstox catalog identity.");
+                var lifetime = catalogLifetime.Token;
+                catalogLoad = Task.Run(() => LoadCatalogAsync(date, lifetime), lifetime);
+                _ = catalogLoad.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
-            lock (catalogSnapshotLock) { catalog = mapped; catalogDate = Today; }
-            histories.Clear(); chains.Clear();
-            foreach (var key in requested.Where(x => clock.GetUtcNow() - x.Value > TimeSpan.FromMinutes(1)).Select(x => x.Key))
-            { requested.TryRemove(key, out _); identities.TryRemove(key, out _); }
+            return catalogLoad.WaitAsync(token);
         }
-        finally { catalogGate.Release(); }
+    }
+
+    private async Task LoadCatalogAsync(DateOnly date, CancellationToken lifetime)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        timeout.CancelAfter(TimeSpan.FromSeconds(75));
+        var token = timeout.Token;
+        using var client = clients.CreateClient(UpstoxReplayBackupCapture.CatalogClientName);
+        // Buffer compressed bytes before parsing: bounded HTTP lifetime, no slow response stream held during JSON parsing.
+        var bytes = await client.GetByteArrayAsync("https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz", token);
+        using var compressed = new MemoryStream(bytes);
+        using var gzip = new GZipStream(compressed, CompressionMode.Decompress);
+        var mapped = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        await foreach (var row in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(gzip, cancellationToken: token))
+        {
+            if (Text(row, "underlying_symbol") is not ("NIFTY" or "SENSEX" or "BANKNIFTY") && Text(row, "instrument_type") != "INDEX") continue;
+            if (Text(row, "instrument_key") is { } key && !mapped.TryAdd(key, row))
+                throw new InvalidDataException("Duplicate Upstox catalog identity.");
+        }
+        token.ThrowIfCancellationRequested();
+        if (date != Today || mapped.Count == 0) throw new InvalidDataException("No current Upstox catalog.");
+        lock (catalogSnapshotLock) { catalog = mapped; catalogDate = date; }
+        histories.Clear(); chains.Clear();
+        foreach (var key in requested.Where(x => clock.GetUtcNow() - x.Value > TimeSpan.FromMinutes(1)).Select(x => x.Key))
+        { requested.TryRemove(key, out _); identities.TryRemove(key, out _); }
     }
 
     private async Task<JsonDocument> GetAsync(string uri, CancellationToken token)
@@ -310,7 +329,8 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
 
     public void Dispose()
     {
-        catalogGate.Dispose();
+        catalogLifetime.Cancel();
+        catalogLifetime.Dispose();
         quoteGate.Dispose();
         foreach (var gate in historyReaders.Values) gate.Dispose();
     }

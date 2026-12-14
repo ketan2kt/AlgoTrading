@@ -55,6 +55,32 @@ internal sealed partial class AutomatedPaperTradingService(
         if (broker.Mode != TradingMode.Paper)
             throw new InvalidOperationException("Automated paper trading can run only in Paper mode.");
 
+        await Task.WhenAll(RunTradingLoopAsync(stoppingToken), RunExitResearchLoopAsync(stoppingToken),
+            RunReadinessLoopAsync(stoppingToken));
+    }
+
+    private async Task RunExitResearchLoopAsync(CancellationToken token)
+    {
+        // Follow-up prices for CLOSED trades must never hold open a trading
+        // scope or delay position management, even when a broker is slow.
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15), timeProvider);
+        while (await timer.WaitForNextTickAsync(token))
+        {
+            try
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                await CaptureExitResearchAsync(scope.ServiceProvider,
+                    scope.ServiceProvider.GetRequiredService<TradingDbContext>(), token);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                LogExitResearchCaptureFailed(logger, ex);
+            }
+        }
+    }
+
+    private async Task RunTradingLoopAsync(CancellationToken stoppingToken)
+    {
         using var cadence = new PeriodicTimer(TimeSpan.FromSeconds(options.Value.EvaluationIntervalSeconds), timeProvider);
         DateTimeOffset? lastSlowLog = null;
         while (!stoppingToken.IsCancellationRequested)
@@ -141,15 +167,6 @@ internal sealed partial class AutomatedPaperTradingService(
         cycleInputs["underlyingInstrumentId"] = instrument.Id;
         cyclePhase = "SessionAndPortfolioRecovery";
 
-        try
-        {
-            await CaptureExitResearchAsync(scope.ServiceProvider, db, cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            LogExitResearchCaptureFailed(logger, exception);
-        }
-
         var now = timeProvider.GetUtcNow();
         var indiaNow = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
         if (indiaNow.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
@@ -169,19 +186,18 @@ internal sealed partial class AutomatedPaperTradingService(
         var recoveryStart = sessionStart.AddDays(-options.Value.PositionRecoveryLookbackDays);
         var recoverySignals = await LoadSessionSignalsAsync(db, instrument.Id, recoveryStart, sessionEnd,
             cancellationToken);
-        var killSwitch = await db.ApplicationSettings.AsNoTracking().Where(value =>
-                value.Mode == TradingMode.Paper && value.Key == "EmergencyKillSwitch")
-            .Select(value => value.ValueJson).SingleOrDefaultAsync(cancellationToken);
+        var controls = await db.ApplicationSettings.AsNoTracking().Where(value =>
+                value.Mode == TradingMode.Paper && (value.Key == "EmergencyKillSwitch" ||
+                    value.Key == EfPaperDailyLossOverrideService.Key))
+            .Select(value => new { value.Key, value.ValueJson }).ToDictionaryAsync(
+                value => value.Key, value => value.ValueJson, cancellationToken);
+        var killSwitch = controls.GetValueOrDefault("EmergencyKillSwitch");
         var killSwitchActive = bool.TryParse(killSwitch, out var active) && active;
         cycleInputs["killSwitchActive"] = killSwitchActive;
-        var dailyLossOverrideJson = await db.ApplicationSettings.AsNoTracking().Where(value =>
-                value.Mode == TradingMode.Paper && value.Key == EfPaperDailyLossOverrideService.Key)
-            .Select(value => value.ValueJson).SingleOrDefaultAsync(cancellationToken);
+        var dailyLossOverrideJson = controls.GetValueOrDefault(EfPaperDailyLossOverrideService.Key);
         var dailyLossLimitOverridden = !options.Value.EnforceDailyLossLimit ||
             EfPaperDailyLossOverrideService.IsActiveForDate(
                 dailyLossOverrideJson, DateOnly.FromDateTime(indiaNow.Date));
-        await UpdateReadinessAsync(db, instrument.Id, sessionStart, sessionEnd, now, indiaNow,
-            killSwitchActive, cancellationToken);
         var tradeState = await RebuildTradeStateAsync(db, recoverySignals, sessionStart, sessionEnd,
             cancellationToken);
         cyclePhase = "PaperReconciliation";
@@ -200,6 +216,8 @@ internal sealed partial class AutomatedPaperTradingService(
         var latest = await db.MarketObservations.AsNoTracking()
             .Where(value => value.InstrumentId == instrument.Id && value.Source == DataSource)
             .OrderByDescending(value => value.SourceTimestampUtc).FirstOrDefaultAsync(cancellationToken);
+        now = timeProvider.GetUtcNow();
+        indiaNow = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
         var fresh = latest is not null && now - latest.ReceivedAtUtc <=
             TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
         cycleInputs["spotSourceAtUtc"] = latest?.SourceTimestampUtc;
@@ -286,6 +304,9 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        // Dashboard counts are not an entry dependency. Reuse the actual spot
+        // freshness and kill switch; never delay position management to count bars.
+        UpdateReadiness(instrument.Id, sessionStart, sessionEnd, now, indiaNow, killSwitchActive, fresh);
         RecordPortfolioRisk(state, tradeState, options.Value.MaximumDailyLoss, true);
         cyclePhase = "EntryPrerequisites";
         if (tradeState.OpenPositions.Any(p => NiftyMomentumPolicy.Owns(p.Signal.StrategyId)))
@@ -320,6 +341,16 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        // Skip only redundant history loads, never reconciliation, price
+        // monitoring, entry controls, or a first read of a newly closed minute.
+        if (MarketEvaluationCadence.AwaitNextClose(lastEvaluatedCandleUtc,
+            marketOptions.Value.CandleIntervalSeconds, timeProvider.GetUtcNow()))
+        {
+            cycleInputs["lastSpotCandleAtUtc"] = lastEvaluatedCandleUtc;
+            state.Record("Scanning", true, "Latest completed candle evaluated; waiting for the next candle.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return;
+        }
         var sessionDate = DateOnly.FromDateTime(indiaNow.Date);
         cyclePhase = "FuturesConfirmation";
         var confirmationFuture = await db.Instruments.AsNoTracking().Where(value =>
@@ -1817,43 +1848,82 @@ internal sealed partial class AutomatedPaperTradingService(
             .ToListAsync(token);
     }
 
-    private async Task UpdateReadinessAsync(TradingDbContext db, Guid indexInstrumentId,
-        DateTimeOffset sessionStart, DateTimeOffset sessionEnd, DateTimeOffset now,
-        DateTimeOffset indiaNow, bool killSwitchActive, CancellationToken cancellationToken)
+    internal sealed record ReadinessCounts(int Spot, bool PriorClose, string? Future, int Futures);
+    private sealed record ReadinessRequest(Guid Instrument, string Source, DateTimeOffset Session,
+        DateTimeOffset End, DateOnly Date, int Interval);
+    private sealed record DisplayReadiness(ReadinessRequest Request, ReadinessCounts Counts, DateTimeOffset At);
+    private volatile ReadinessRequest? requestedCounts;
+    private volatile DisplayReadiness? displayCounts;
+
+    internal static IQueryable<ReadinessCounts> ReadinessQuery(TradingDbContext db,
+        Guid indexInstrumentId, string source, DateTimeOffset sessionStart, DateTimeOffset sessionEnd,
+        DateOnly date, int interval)
     {
-        var interval = marketOptions.Value.CandleIntervalSeconds;
-        var indexCount = await db.Candles.AsNoTracking().CountAsync(value =>
-            value.InstrumentId == indexInstrumentId && value.Source == DataSource &&
-            value.IntervalSeconds == interval && value.OpenTimeUtc >= sessionStart &&
-            value.OpenTimeUtc < sessionEnd, cancellationToken);
-        var priorClose = await db.Candles.AsNoTracking().AnyAsync(value =>
-            value.InstrumentId == indexInstrumentId && value.OpenTimeUtc < sessionStart,
-            cancellationToken);
-        var date = DateOnly.FromDateTime(indiaNow.Date);
-        var future = await db.Instruments.AsNoTracking().Where(value =>
-                value.Exchange == "NSE" && value.Type == InstrumentType.Future &&
-                value.TradingSymbol.StartsWith("NIFTY") && value.IsActive &&
-                value.ExpiryDate >= date)
-            .OrderBy(value => value.ExpiryDate).FirstOrDefaultAsync(cancellationToken);
-        var futureCount = future is null ? 0 : await db.Candles.AsNoTracking().CountAsync(value =>
-            value.InstrumentId == future.Id && value.Source == DataSource &&
-            value.IntervalSeconds == interval && value.OpenTimeUtc >= sessionStart &&
-            value.OpenTimeUtc < sessionEnd, cancellationToken);
-        var latestReceived = await db.MarketObservations.AsNoTracking().Where(value =>
-                value.InstrumentId == indexInstrumentId && value.Source == DataSource)
-            .OrderByDescending(value => value.ReceivedAtUtc)
-            .Select(value => (DateTimeOffset?)value.ReceivedAtUtc)
-            .FirstOrDefaultAsync(cancellationToken);
-        var fresh = latestReceived is not null && now - latestReceived <=
-            TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
+        var bars = db.Candles.AsNoTracking().Where(c => c.Source == source &&
+            c.IntervalSeconds == interval && c.OpenTimeUtc >= sessionStart && c.OpenTimeUtc < sessionEnd);
+        var futureQuery = db.Instruments.AsNoTracking().Where(i => i.Exchange == "NSE" &&
+            i.Type == InstrumentType.Future && i.TradingSymbol.StartsWith("NIFTY") &&
+            i.IsActive && i.ExpiryDate >= date).OrderBy(i => i.ExpiryDate).ThenBy(i => i.TradingSymbol);
+        return db.Instruments.AsNoTracking().Where(i => i.Id == indexInstrumentId)
+            .Select(i => new ReadinessCounts(
+                bars.Count(c => c.InstrumentId == i.Id),
+                db.Candles.Any(c => c.InstrumentId == i.Id && c.OpenTimeUtc < sessionStart),
+                futureQuery.Select(f => f.TradingSymbol).FirstOrDefault(),
+                futureQuery.Select(f => bars.Count(c => c.InstrumentId == f.Id)).FirstOrDefault()));
+    }
+
+    private async Task RunReadinessLoopAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2), timeProvider);
+        while (await timer.WaitForNextTickAsync(token))
+        {
+            var request = requestedCounts;
+            var previous = displayCounts;
+            if (request is null || previous?.Request == request &&
+                timeProvider.GetUtcNow() - previous.At < TimeSpan.FromSeconds(15)) continue;
+            try
+            {
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+                budget.CancelAfter(TimeSpan.FromSeconds(3));
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+                var row = await ReadinessQuery(db, request.Instrument, request.Source, request.Session,
+                    request.End, request.Date, request.Interval).SingleAsync(budget.Token);
+                displayCounts = new(request, row, timeProvider.GetUtcNow());
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                displayCounts = null;
+                LogReadinessFailure(logger, ex);
+                await Task.Delay(TimeSpan.FromSeconds(15), timeProvider, token);
+            }
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Nifty display counts unavailable; trading checks remain independent.")]
+    private static partial void LogReadinessFailure(ILogger logger, Exception exception);
+
+    private void UpdateReadiness(Guid indexInstrumentId, DateTimeOffset sessionStart, DateTimeOffset sessionEnd,
+        DateTimeOffset now, DateTimeOffset indiaNow, bool killSwitchActive, bool fresh)
+    {
+        var request = new ReadinessRequest(indexInstrumentId, DataSource, sessionStart, sessionEnd,
+            DateOnly.FromDateTime(indiaNow.Date), marketOptions.Value.CandleIntervalSeconds);
+        requestedCounts = request;
+        var snapshot = displayCounts;
+        var counts = snapshot?.Request == request && now - snapshot.At <= TimeSpan.FromSeconds(30)
+            ? snapshot.Counts : new ReadinessCounts(0, false, null, 0);
+        var indexCount = counts.Spot;
+        var priorClose = counts.PriorClose;
+        var future = counts.Future;
+        var futureCount = counts.Futures;
         var localTime = TimeOnly.FromTimeSpan(indiaNow.TimeOfDay);
         var start = ParseTime(options.Value.EntryWindowStart);
         var cutoff = ParseTime(options.Value.EntryCutoff);
         var futuresDetail = future is null
             ? "Nifty futures instrument not synchronised"
             : localTime < new TimeOnly(9, 15)
-                ? $"Market opens at 09:15 IST; {future.TradingSymbol} confirmation will then build"
-                : $"{future.TradingSymbol}: {futureCount}/{options.Value.MinimumFuturesConfirmationCandles} candles";
+                ? $"Market opens at 09:15 IST; {future} confirmation will then build"
+                : $"{future}: {futureCount}/{options.Value.MinimumFuturesConfirmationCandles} candles";
         state.RecordReadiness([
             new("index", "Nifty spot feed", indexCount > 0,
                 indexCount > 0 ? $"{indexCount} completed candles" : "Waiting for spot candles"),
