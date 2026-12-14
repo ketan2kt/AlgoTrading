@@ -293,19 +293,30 @@ public sealed class UpstoxReplayResilienceTests
         var plan = Enumerable.Range(1, 500).Select(i => Instrument(Markets[i % 3], i)).ToArray();
         var archive = new Archive();
         var clock = new FastClock();
-        var requested = new ConcurrentBag<int>();
+        var requested = new ConcurrentBag<string[]>();
+        var firstCycle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var api = new Api(plan, (request, _) =>
+        using var api = new Api(plan, async (request, token) =>
         {
             var keys = Uri.UnescapeDataString(request.RequestUri!.Query.Split('=').Last()).Split(',');
-            requested.Add(keys.Length);
-            if (requested.Count >= 3) cancellation.Cancel();
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"data\":{}}") });
+            requested.Add(keys);
+            // Independent market loops must not start a second poll while another
+            // market is still starting its first one on a busy test runner.
+            if (requested.Count == Markets.Length)
+            {
+                clock.Advance(TimeSpan.FromMinutes(1));
+                firstCycle.TrySetResult();
+            }
+            await firstCycle.Task.WaitAsync(token);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"data\":{}}") };
         });
         await Capture(api, archive, clock).RunAsync(plan, new(archive), Start, Start.AddMinutes(1), cancellation.Token);
         Assert.Equal(500, archive.Coverage!.Values.Sum(value => value.Mapped));
-        Assert.Equal(500, requested.Sum());
-        Assert.All(requested, count => Assert.InRange(count, 1, 500));
+        Assert.Equal(Markets.Length, requested.Count);
+        Assert.Equal(500, requested.Sum(keys => keys.Length));
+        Assert.All(requested, keys => Assert.InRange(keys.Length, 1, 500));
+        Assert.Equal(plan.Select(Key).Order(StringComparer.Ordinal),
+            requested.SelectMany(keys => keys).Order(StringComparer.Ordinal));
     }
 
     [Fact]
