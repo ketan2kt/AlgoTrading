@@ -28,7 +28,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     private DateOnly catalogDate;
     private DateTimeOffset nextQuoteAt;
     private long retryNotBeforeTicks;
-    private readonly ConcurrentDictionary<string, (DateTimeOffset At, GrowwHistoricalCandles Data)> histories = new();
+    private readonly ConcurrentDictionary<string, (DateTimeOffset At, DateTimeOffset Requested, GrowwHistoricalCandles Data)> histories = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> historyReaders = new();
     private readonly ConcurrentDictionary<GrowwOptionChainRequest, (DateTimeOffset At, GrowwOptionChain Data)> chains = new();
     public bool Enabled => !string.IsNullOrWhiteSpace(configuration["ReplayBackup:UpstoxAnalyticsToken"]);
@@ -118,19 +118,19 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
             // Only share the native history of this specific contract, never its caller's time bounds.
             var gate = historyReaders.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
             await gate.WaitAsync(token);
-            (DateTimeOffset At, GrowwHistoricalCandles Data) saved;
+            (DateTimeOffset At, DateTimeOffset Requested, GrowwHistoricalCandles Data) saved;
             try
             {
                 var started = clock.GetUtcNow();
                 if (!histories.TryGetValue(cacheKey, out saved) || day == Today &&
-                    NeedsMinuteRefresh(saved.At, saved.Data, request.EndUtc, started))
+                    NeedsMinuteRefresh(saved.At, saved.Data, request.EndUtc, started, saved.Requested))
                 {
                     var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                     var path = day == Today ? $"intraday/{Uri.EscapeDataString(key)}/minutes/1" :
                         $"{Uri.EscapeDataString(key)}/minutes/1/{date}/{date}";
                     using var result = await GetAsync("https://api.upstox.com/v3/historical-candle/" + path, token);
                     var parsed = UpstoxHistoricalCandleBackup.Parse(result.RootElement, day);
-                    saved = (started, ClosedHistory(parsed, started));
+                    saved = (started, request.EndUtc, ClosedHistory(parsed, started));
                     histories[cacheKey] = saved;
                 }
             }
@@ -319,11 +319,16 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     }
 
     internal static bool NeedsMinuteRefresh(DateTimeOffset fetched, GrowwHistoricalCandles history,
-        DateTimeOffset requestedEnd, DateTimeOffset now)
+        DateTimeOffset requestedEnd, DateTimeOffset now, DateTimeOffset? previousRequest = null)
     {
         var close = NiftyClosedMinuteRefresh.CloseAt(requestedEnd);
         if (now - fetched >= TimeSpan.FromSeconds(15) || fetched < close) return true;
-        return now - fetched >= TimeSpan.FromSeconds(4) && now < close.AddSeconds(12) &&
+        // The minute worker timestamps its attempt before the instrument lookup.
+        // A lookup/queue delay must not consume its only early retry. Bound this
+        // exception to two requests for the same close, inside the validity window.
+        var retryDue = previousRequest is { } prior && prior >= close && prior <= fetched &&
+            requestedEnd <= now && requestedEnd - prior >= TimeSpan.FromSeconds(4);
+        return (retryDue || now - fetched >= TimeSpan.FromSeconds(4)) && now < close.AddSeconds(12) &&
             !history.Candles.Any(c => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp) == close.AddMinutes(-1));
     }
 

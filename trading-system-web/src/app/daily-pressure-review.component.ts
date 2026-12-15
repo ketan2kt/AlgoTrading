@@ -56,6 +56,15 @@ import type { PressureReview } from './paper-report.service';
             Upstox {{r.upstoxReady}} · Groww {{r.growwReady}} · Groww alone {{r.growwRescues}} ·
             Neither {{r.feedChecks - r.upstoxReady - r.growwRescues}}</p>
         }
+        @if (r.feedDetails?.length) {
+          <details>
+            <summary>Pressure data by feed · {{r.lateScans ?? '—'}} late decisions</summary>
+            <p>Each feed covers the same scans. A late decision can miss a ready reading.</p>
+            @for (d of r.feedDetails; track d.provider + d.state) {
+              <div>{{d.provider}} · {{reason(d.state)}}: {{d.count}}</div>
+            }
+          </details>
+        }
         @for (e of r.entries; track e.tradeId) {
           <p>{{e.atUtc|date:'HH:mm:ss':'+0530'}} · {{e.symbol}} · {{e.action === 'Wait' ? 'Would skip' : e.action}} · {{reason(e.reason)}} · ₹{{e.net|number:'1.2-2'}}</p>
         }

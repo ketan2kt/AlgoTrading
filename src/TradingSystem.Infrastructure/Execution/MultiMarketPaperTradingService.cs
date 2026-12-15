@@ -35,7 +35,7 @@ internal sealed partial class MultiMarketPaperTradingService(
     private readonly ConcurrentDictionary<Guid, decimal> favourablePriceByPosition = new();
     private readonly ConcurrentDictionary<Guid, BankNiftyTrailState> bankTrailSamples = new();
     private readonly ConcurrentDictionary<string, bool> degradedManagement = new();
-    private readonly ConcurrentDictionary<string, string> entryPhases = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, EngineCycleTiming> entryTimings = new(StringComparer.OrdinalIgnoreCase);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -97,6 +97,8 @@ internal sealed partial class MultiMarketPaperTradingService(
             TimeSpan.FromSeconds(options.Value.EvaluationIntervalSeconds), async token =>
         {
             var timer = Stopwatch.StartNew();
+            var timing = entryTimings.GetOrAdd(market.Code, static _ => new EngineCycleTiming(TimeProvider.System));
+            timing.Start("PositionManagement");
             try
             {
                 if (degradedManagement.ContainsKey(market.Code))
@@ -113,7 +115,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             {
                 LogCycleFailed(logger, market.Code, exception);
                 await evidenceRecorder.RecordAsync(market.Code, "regular",
-                    entryPhases.GetValueOrDefault(market.Code, "Startup"), "Faulted",
+                    timing.Current, "Faulted",
                     "Entry evaluation failed before completion.", timeProvider.GetUtcNow(),
                     TradingEngineEvidenceRecorder.FailureEvidence(exception), token);
             }
@@ -124,10 +126,11 @@ internal sealed partial class MultiMarketPaperTradingService(
                     (lastSlowLog is null || now - lastSlowLog >= TimeSpan.FromSeconds(20)))
                 {
                     lastSlowLog = now;
-                    var phase = entryPhases.GetValueOrDefault(market.Code, "Startup");
+                    var slowest = timing.Slowest;
                     var elapsedMs = timer.ElapsedMilliseconds;
-                    LogSlowEntryCycle(logger, market.Code, phase, elapsedMs);
-                    evidenceRecorder.RecordSlowCycle(market.Code, phase, elapsedMs, now);
+                    LogSlowEntryCycle(logger, market.Code, slowest.Name, elapsedMs);
+                    evidenceRecorder.RecordSlowCycle(market.Code, slowest.Name, elapsedMs, now,
+                        (long)slowest.Elapsed.TotalMilliseconds);
                 }
             }
         }, stoppingToken);
@@ -206,7 +209,7 @@ internal sealed partial class MultiMarketPaperTradingService(
 
     private async Task RunMarketAsync(TradingMarketDefinition market, CancellationToken cancellationToken)
     {
-        entryPhases[market.Code] = "ConfigurationAndInstrument";
+        entryTimings[market.Code].Enter("ConfigurationAndInstrument");
         // This is the entry-only loop. Position protection and retries on a
         // missing quote/future still run on their original cadence.
         if (market.InstrumentType == InstrumentType.Index &&
@@ -245,7 +248,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             return;
         }
 
-        entryPhases[market.Code] = "CompletedCandles";
+        entryTimings[market.Code].Enter("CompletedCandles");
         var interval = marketOptions.Value.CandleIntervalSeconds;
         var sessionStartUtc = new DateTimeOffset(india.Date, india.Offset).ToUniversalTime();
         // One evaluation must use a coherent provider, even if recovery switches
@@ -275,6 +278,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         SensexFutureConfirmation? preparedConfirmation = null;
         if (market == TradingMarketCatalog.Sensex)
         {
+            entryTimings[market.Code].Enter("FuturesConfirmation");
             var future = await db.Instruments.AsNoTracking().Where(value => value.Exchange == "BSE" &&
                     value.Type == InstrumentType.Future && value.TradingSymbol.StartsWith("SENSEX") &&
                     value.ExpiryDate >= today && value.IsActive)
@@ -308,12 +312,13 @@ internal sealed partial class MultiMarketPaperTradingService(
             }
             lastSensexConfirmationWait = null;
         }
+        entryTimings[market.Code].Enter("EvidencePersistence");
         await evidenceRecorder.RecordAsync(market.Code, "regular", "CompletedCandles", "Evaluating",
             "Evaluating a new completed candle.", now,
             new { latest.OpenTimeUtc, latest.Close, interval, count = candles.Count,
                 lots = lotConfiguration.ForMarket(market.Code) }, cancellationToken);
         lastEvaluated[market.Code] = latest.OpenTimeUtc;
-        entryPhases[market.Code] = "StrategyAndConfirmation";
+        entryTimings[market.Code].Enter("StrategyAndConfirmation");
 
         if (market is { Code: "bank-nifty" })
         {
@@ -761,7 +766,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             return;
         }
 
-        entryPhases[market.Code] = "OptionQuote";
+        entryTimings[market.Code].Enter("OptionQuote");
         var quoteTask = ReadEntryQuoteAsync(market, execution.TradingSymbol, entryOpportunity, latest.Source, cancellationToken);
         var window = OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, priceBars,
             interval, latest.OpenTimeUtc.AddSeconds(interval));
@@ -1249,7 +1254,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 cancellationToken);
             return;
         }
-        entryPhases[market.Code] = "BankOptionQuoteAndAdmission";
+        entryTimings[market.Code].Enter("BankOptionQuoteAndAdmission");
         var quoteTask = ReadEntryQuoteAsync(market, execution.TradingSymbol, selectedEntry.Opportunity, latest.Source, cancellationToken);
         var window = OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, completed,
             interval, latest.OpenTimeUtc.AddSeconds(interval));
@@ -2085,7 +2090,7 @@ internal sealed partial class MultiMarketPaperTradingService(
     [LoggerMessage(Level = LogLevel.Error, Message = "{Market} paper automation cycle failed.")]
     private static partial void LogCycleFailed(ILogger logger, string market, Exception exception);
     [LoggerMessage(Level = LogLevel.Warning,
-        Message = "{Market} entry evaluation took {ElapsedMs} ms; last stage {Stage}. Other market entry lanes remain independent.")]
+        Message = "{Market} entry evaluation took {ElapsedMs} ms; longest stage {Stage}. Other market entry lanes remain independent.")]
     private static partial void LogSlowEntryCycle(ILogger logger, string market, string stage, long elapsedMs);
     [LoggerMessage(Level = LogLevel.Error,
         Message = "Paper position {PositionId} for {Market} references missing execution instrument {InstrumentId}; management was skipped.")]

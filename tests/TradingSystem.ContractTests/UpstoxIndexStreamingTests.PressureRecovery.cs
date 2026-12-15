@@ -5,6 +5,140 @@ namespace TradingSystem.ContractTests;
 
 public sealed partial class UpstoxIndexStreamingTests
 {
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("bank-nifty")]
+    [InlineData("sensex")]
+    public void DelayedNativeCountersProveScaleWithoutBorrowingAVolumeBatch(string market)
+    {
+        var clock = new Clock();
+        var cache = new WorkspaceFuturesPressureCache(clock);
+        var f = Future(market);
+        for (var i = 0; i < 3; i++)
+        {
+            var at = At.AddSeconds(i);
+            var count = (100 + i * 2) * f.LotSize;
+            cache.Observe(market, f.TradingSymbol, "Upstox", at, at, 99, count, f.LotSize, at, 99, 101);
+            var later = at.AddMilliseconds(120);
+            cache.Observe(market, f.TradingSymbol, "Upstox", later, later, 101, count+f.LotSize, f.LotSize, later, 99, 101);
+            GrowwTick(cache, f, later.AddMilliseconds(40), count);
+        }
+        GrowwTick(cache, f, At.AddSeconds(3),105*f.LotSize);
+        GrowwTick(cache, f, At.AddSeconds(4),107*f.LotSize);
+        var health = cache.Inspect(market,"Groww",At.AddMinutes(1));
+        Assert.Equal(f.LotSize,health.SingleStep);
+        Assert.Equal(1,health.Samples);
+        Assert.True(health.ClassifiedPercent < 40);
+    }
+
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("bank-nifty")]
+    [InlineData("sensex")]
+    public void SameContractRenewalRetainsPriorEvidenceAndRequiresFiveNewCleanMinutes(string market)
+    {
+        var clock = new Clock();
+        var cache = new WorkspaceFuturesPressureCache(clock);
+        var f = Future(market);
+        void Feed(int i)
+        {
+            var at = clock.Now = At.AddSeconds(i);
+            var count = (500+i)*f.LotSize;
+            cache.Observe(market, f.TradingSymbol, "Upstox", at, at, 99, count, f.LotSize, at, 99, 101);
+            GrowwTick(cache, f, at, count);
+        }
+        for (int i = -5; i < 300; i++) Feed(i);
+        var lastClose = clock.Now = At.AddMinutes(5);
+        var warm = cache.Decision(market, lastClose);
+        Assert.True(warm.UpstoxReady && warm.GrowwReady);
+        clock.Now = lastClose.AddSeconds(30);
+        cache.Renew(market, f.TradingSymbol, "Upstox", "full", clock.Now);
+        cache.Renew(market, f.TradingSymbol, "Groww", "price", clock.Now);
+        Assert.Null(cache.Read(market));
+        Assert.Null(cache.AtClose(market, lastClose));
+        foreach (string provider in new[] { "Upstox", "Groww" })
+        {
+            Assert.Equal("Ready", cache.Inspect(market, provider, lastClose).State);
+            Assert.Equal("PriceRenewal", cache.Inspect(market, provider, lastClose.AddMinutes(1)).Detail);
+            // A resubscription snapshot with the last observed volume is not a trade.
+            Assert.False(cache.Observe(market, f.TradingSymbol, provider, clock.Now, clock.Now,
+                99, 799*f.LotSize, f.LotSize, clock.Now, 99, 101, f.LotSize));
+            Assert.Equal(0, cache.Inspect(market, provider, lastClose.AddMinutes(1)).Samples);
+        }
+        for (int i = 331; i < 660; i++)
+        {
+            if (i % 60 == 0)
+            {
+                clock.Now = At.AddSeconds(i);
+                var cold = cache.Decision(market, clock.Now);
+                Assert.False(cold.UpstoxReady || cold.GrowwReady);
+            }
+            Feed(i);
+        }
+        clock.Now = At.AddMinutes(11);
+        var restored = cache.Decision(market, clock.Now);
+        Assert.True(restored.UpstoxReady && restored.GrowwReady);
+        Assert.Equal(60, restored.Selected!.Samples);
+        Assert.Equal(100, restored.Selected.CoveragePercent);
+    }
+
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("bank-nifty")]
+    [InlineData("sensex")]
+    public void BrokenDepthInvalidatesCurrentIntervalButNotClosedEvidence(string market)
+    {
+        var clock = new Clock();
+        var cache = new WorkspaceFuturesPressureCache(clock);
+        var f = Future(market);
+        for (var i = -1; i < 300; i++) GrowwTick(cache,f,At.AddSeconds(i),i+200);
+        var end = clock.Now = At.AddMinutes(5);
+        Assert.True(cache.Decision(market,end).GrowwReady);
+        cache.InvalidateGroww(market,"depth",end);
+        GrowwTick(cache,f,end.AddMilliseconds(100),500,depth:false);
+        Assert.True(cache.Decision(market,end).GrowwReady);
+        Assert.Equal(0,cache.Inspect(market,"Groww",end.AddMinutes(1)).Samples);
+        for (var i=1; i<60; i++) GrowwTick(cache,f,end.AddSeconds(i),500+i);
+        clock.Now = end.AddMinutes(1);
+        Assert.False(cache.Decision(market,clock.Now).GrowwReady);
+        Assert.Equal("IncompleteMinute",cache.Inspect(market,"Groww",clock.Now).State);
+        Assert.Equal("DepthWithdrawn",cache.Inspect(market,"Groww",clock.Now).Detail);
+        cache.InvalidateGroww(market,"price",clock.Now);
+        Assert.Equal("NoStream",cache.Inspect(market,"Groww",clock.Now).State);
+    }
+
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("bank-nifty")]
+    [InlineData("sensex")]
+    public void DepthAloneAndLateStartsNeverQualifyOrMaskAnExecutionGap(string market)
+    {
+        var clock = new Clock();
+        var cache = new WorkspaceFuturesPressureCache(clock);
+        var f = Future(market);
+        void Send(int second, int? volume)
+        {
+            var time = clock.Now = At.AddSeconds(second);
+            cache.Observe(market, f.TradingSymbol, "Upstox", time, volume == null ? null : time,
+                101, volume, 1, time, 99, 101);
+        }
+        PressureMinuteHealth Read(int minute) => cache.Inspect(market, "Upstox", At.AddMinutes(minute));
+        Send(5, null);
+        Send(125, 100);
+        Send(126, 101);
+        Assert.Equal("DepthWithoutVolumeUpdate", Read(1).Detail);
+        Assert.Equal("NoDepthOrVolumeUpdate", Read(2).Detail);
+        Assert.Equal("MissingMinuteStart", Read(3).Detail);
+        Send(179, 102);
+        Send(180, 103);
+        for (int i = 181; i < 191; i++) Send(i, null);
+        for (int i = 191; i < 240; i++) Send(i, i);
+        clock.Now = At.AddMinutes(4);
+        Assert.Equal("TradeGapOverEightSeconds", Read(4).Detail);
+        Assert.Equal(50, Read(4).Samples);
+        Assert.False(cache.Decision(market, clock.Now).UpstoxReady);
+    }
+
     [Fact]
     public void SensexCloseDisplacesCachedResponseAndMissingMinuteGetsOneTimelyRetry()
     {
@@ -24,6 +158,12 @@ public sealed partial class UpstoxIndexStreamingTests
         var retry = At.AddSeconds(5);
         Assert.True(gate.Begin(retry, "Upstox"));
         Assert.True(UpstoxPaperDataClient.NeedsMinuteRefresh(first, empty, retry, retry));
+        var lookupCompleted = first.AddMilliseconds(850);
+        Assert.True(UpstoxPaperDataClient.NeedsMinuteRefresh(lookupCompleted,empty,retry,retry,first));
+        Assert.False(UpstoxPaperDataClient.NeedsMinuteRefresh(lookupCompleted,published,retry,retry,first));
+        Assert.False(UpstoxPaperDataClient.NeedsMinuteRefresh(lookupCompleted,empty,retry.AddTicks(-1),retry,first));
+        Assert.False(UpstoxPaperDataClient.NeedsMinuteRefresh(retry,empty,retry,retry,retry));
+        Assert.False(UpstoxPaperDataClient.NeedsMinuteRefresh(lookupCompleted,empty,retry,At.AddSeconds(12),first));
         Assert.False(UpstoxPaperDataClient.NeedsMinuteRefresh(first, published, retry, retry));
         Assert.False(gate.Begin(At.AddSeconds(10), "Upstox"));
         Assert.True(gate.Begin(At.AddSeconds(10), "Groww"));

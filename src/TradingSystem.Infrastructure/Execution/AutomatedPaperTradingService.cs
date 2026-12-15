@@ -39,7 +39,7 @@ internal sealed partial class AutomatedPaperTradingService(
     private string DataSource => paperDataSource?.Source ?? "Groww";
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private DateTimeOffset? lastEvaluatedCandleUtc;
-    private string cyclePhase = "Startup";
+    private readonly EngineCycleTiming cycleTiming = new(TimeProvider.System);
     private Dictionary<string, object?> cycleInputs = [];
     private readonly Dictionary<Guid, decimal> favourablePriceBySignal = [];
 
@@ -48,7 +48,7 @@ internal sealed partial class AutomatedPaperTradingService(
         if (!options.Value.Enabled)
         {
             state.Record("Disabled", false, "Automated paper trading is disabled by server configuration.");
-            await RecordCycleEvidenceAsync(stoppingToken);
+            await RecordCycleEvidenceAsync("Startup", stoppingToken);
             return;
         }
 
@@ -86,6 +86,7 @@ internal sealed partial class AutomatedPaperTradingService(
         while (!stoppingToken.IsCancellationRequested)
         {
             var timer = Stopwatch.StartNew();
+            cycleTiming.Start("Startup");
             try
             {
                 await RunCycleAsync(stoppingToken);
@@ -106,21 +107,25 @@ internal sealed partial class AutomatedPaperTradingService(
             }
 
             var evaluationMs = timer.ElapsedMilliseconds;
-            await RecordCycleEvidenceAsync(stoppingToken);
+            // The normal heartbeat retains its evaluation phase.
+            var lastPhase = cycleTiming.Current;
+            cycleTiming.Enter("EvidencePersistence");
+            await RecordCycleEvidenceAsync(lastPhase, stoppingToken);
             var now = timeProvider.GetUtcNow();
             if (timer.Elapsed >= TimeSpan.FromSeconds(5) &&
                 (lastSlowLog is null || now - lastSlowLog >= TimeSpan.FromSeconds(20)))
             {
                 lastSlowLog = now;
                 var elapsedMs = timer.ElapsedMilliseconds;
-                LogEvaluationLatency(logger, cyclePhase, evaluationMs, elapsedMs - evaluationMs);
-                evidenceRecorder.RecordSlowCycle("nifty", cyclePhase, elapsedMs, now);
+                var slowest = cycleTiming.Slowest;
+                LogEvaluationLatency(logger, slowest.Name, evaluationMs, elapsedMs - evaluationMs);
+                evidenceRecorder.RecordSlowCycle("nifty", slowest.Name, elapsedMs, now, (long)slowest.Elapsed.TotalMilliseconds);
             }
             if (!await cadence.WaitForNextTickAsync(stoppingToken)) return;
         }
     }
 
-    private async Task RecordCycleEvidenceAsync(CancellationToken cancellationToken)
+    private async Task RecordCycleEvidenceAsync(string cyclePhase, CancellationToken cancellationToken)
     {
         var snapshot = state.GetCurrent();
         var local = TimeZoneInfo.ConvertTime(snapshot.ObservedAtUtc, IndiaTimeZone);
@@ -135,7 +140,7 @@ internal sealed partial class AutomatedPaperTradingService(
 
     private async Task RunCycleAsync(CancellationToken cancellationToken)
     {
-        cyclePhase = "LoadConfigurationAndInstrument";
+        cycleTiming.Enter("LoadConfigurationAndInstrument");
         cycleInputs = [];
         cycleInputs["configuration"] = new
         {
@@ -167,7 +172,7 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
         cycleInputs["underlyingInstrumentId"] = instrument.Id;
-        cyclePhase = "SessionAndPortfolioRecovery";
+        cycleTiming.Enter("SessionAndPortfolioRecovery");
 
         var now = timeProvider.GetUtcNow();
         var indiaNow = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
@@ -202,7 +207,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 dailyLossOverrideJson, DateOnly.FromDateTime(indiaNow.Date));
         var tradeState = await RebuildTradeStateAsync(db, recoverySignals, sessionStart, sessionEnd,
             cancellationToken);
-        cyclePhase = "PaperReconciliation";
+        cycleTiming.Enter("PaperReconciliation");
         var reconciliation = await broker.ReconcileAsync(
             tradeState.OpenPositions.Select(open => new ExpectedBrokerPosition(open.Entry.InstrumentId,
                 open.Entry.Direction, open.RemainingQuantity)).ToArray(), cancellationToken);
@@ -226,7 +231,7 @@ internal sealed partial class AutomatedPaperTradingService(
         cycleInputs["spotReceivedAtUtc"] = latest?.ReceivedAtUtc;
         cycleInputs["maximumQuoteAgeSeconds"] = marketOptions.Value.MaximumAgeSeconds;
         cycleInputs["spotFresh"] = fresh;
-        cyclePhase = "PositionManagement";
+        cycleTiming.Enter("PositionManagement");
 
         state.SynchronizeActivePositions(tradeState.OpenPositions.Select(value => value.Signal.SignalId));
 
@@ -310,7 +315,7 @@ internal sealed partial class AutomatedPaperTradingService(
         // freshness and kill switch; never delay position management to count bars.
         UpdateReadiness(instrument.Id, sessionStart, sessionEnd, now, indiaNow, killSwitchActive, fresh);
         RecordPortfolioRisk(state, tradeState, options.Value.MaximumDailyLoss, true);
-        cyclePhase = "EntryPrerequisites";
+        cycleTiming.Enter("EntryPrerequisites");
         if (tradeState.OpenPositions.Any(p => NiftyMomentumPolicy.Owns(p.Signal.StrategyId)))
             return; // No overlapping entries (including hedges) while managing these trades.
 
@@ -354,7 +359,7 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
         var sessionDate = DateOnly.FromDateTime(indiaNow.Date);
-        cyclePhase = "FuturesConfirmation";
+        cycleTiming.Enter("FuturesConfirmation");
         var confirmationFuture = await db.Instruments.AsNoTracking().Where(value =>
                 value.Exchange == "NSE" && value.Type == InstrumentType.Future &&
                 value.TradingSymbol.StartsWith("NIFTY") && value.IsActive &&
@@ -420,7 +425,7 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
-        cyclePhase = "PreviousSessionAndAlignedFeatures";
+        cycleTiming.Enter("PreviousSessionAndAlignedFeatures");
         var previousCandidates = await db.Candles.AsNoTracking().Where(value =>
                 value.InstrumentId == instrument.Id && value.Source == source &&
                 value.IntervalSeconds == marketOptions.Value.CandleIntervalSeconds &&
@@ -468,7 +473,7 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
         var relativeVolume = features.RelativeFuturesVolume;
-        cyclePhase = "StrategyEvaluation";
+        cycleTiming.Enter("StrategyEvaluation");
         cycleInputs["relativeFuturesVolume"] = relativeVolume;
         var vwap = features.Vwap;
         var fast = features.FastEma;
@@ -1050,7 +1055,7 @@ internal sealed partial class AutomatedPaperTradingService(
         // OI, option quotes and risk persistence can span another completed candle.
         // Keep the check beside submission. Its raw clock/rows are journaled
         // off the database so replay does not substitute an earlier snapshot.
-        cyclePhase = "FinalEntryTiming";
+        cycleTiming.Enter("FinalEntryTiming");
         var finalCheckStartedAt = timeProvider.GetUtcNow();
         var finalBars = Array.Empty<StrategyPriceBar>();
         if (NiftyFinalEntryTimingPolicy.RequiresRefresh(candleDecisionTime,
@@ -2085,7 +2090,7 @@ internal sealed partial class AutomatedPaperTradingService(
     [LoggerMessage(Level = LogLevel.Error, Message = "Automated paper-trading cycle failed.")]
     private static partial void LogCycleFailed(ILogger logger, Exception exception);
     [LoggerMessage(Level = LogLevel.Warning,
-        Message = "Nifty evaluation latency: evaluation {EvaluationMs} ms, final evidence {EvidenceMs} ms, last stage {Stage}.")]
+        Message = "Nifty evaluation latency: evaluation {EvaluationMs} ms, final evidence {EvidenceMs} ms, longest stage {Stage}.")]
     private static partial void LogEvaluationLatency(ILogger logger, string stage, long evaluationMs, long evidenceMs);
 
     [LoggerMessage(Level = LogLevel.Warning,

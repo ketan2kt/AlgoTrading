@@ -30,6 +30,7 @@ export type PressureTrial = {
   overlapSymbol?: string|null; overlapNet?: number|null;
 };
 export type PressureReview = {
+  feedDetails?: {provider:string;state:string;count:number}[]; lateScans?:number|null;
   feedChecks?: number; upstoxReady?: number; growwReady?: number; growwRescues?: number;
   deferredBreaks?: number; earlyEntries?: number; earlyEntryNet?: number;
   market: string; scans: number; ratedScans: number; backupScans: number;

@@ -1,4 +1,24 @@
-# Current handover — 14 December 2026
+# Current handover — 15 December 2026
+
+## 15 Dec close — feed reliability follow-up authorized after matching CI
+
+- Read-only Daily Analysis, 16:01 IST: 17 closed paper trades (6 wins, 11 losses), no confirmed live fills. Net −₹39,176.98 including ₹5,666.48 costs. Nifty −₹3,731.39, Bank Nifty −₹36,290.72 (puts −₹31,804.42), Sensex +₹845.13. All 11 Bank Nifty entries used the same directional breakout path. The 14:15 PE had a conditional zero floor, not a positive locked profit. No baseline/strategy adjustments.
+- Neither pressure source qualified for any of 341 Nifty, 281 Bank Nifty or 215 Sensex scans. Upstox incomplete minutes dominated Nifty/Bank Nifty; Sensex often had no usable volume increments. Late decisions: 6/3/92, respectively. The 13:38–13:45 slow reports occurred outside the recorded holding intervals. Old final-stage labels do not locate latency, and these records do not establish avoided losses.
+- Cross-checked all 837 minute closes against Upstox intraday candles for NSE_FO|58875 (65), NSE_FO|58872 (30), BSE_FO|1145756 (20). Prior five minutes each had ≥8 lots at 294/341 Nifty, 168/281 Bank Nifty and 0/215 Sensex scans. This is only a necessary volume bound, not 8 actual classified trades. January Sensex also 0/215. Upstox had just 5/7/0 standalone clean minutes on evaluated closes; Groww 0/0/0. Do not infer flags for unknown seconds, change instruments or reduce thresholds.
+- Same-contract resubscriptions retain prior evidence, clear invalid books and mark the interrupted minute incomplete. Duplicate volume cannot refresh Upstox's trade watchdog. Preserve clean closed minutes on broken Groww depth, reconcile staggered counters, and honor the already scheduled late-bar retry despite lookup delays. No confidence, strategy, order or risk changes. Daily Analysis and Copy prompt separate provider failure reasons and late scans. Slow-cycle records now identify the longest stage separately from elapsed time.
+- Local: 2,161 backend passed, 33 Docker skips. Frontend 188 passed. Entry review Nifty 2/2, Bank Nifty 11/11, Sensex 4/4 paths retained; not a P&L simulation. [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) → [website](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) once on checked main. Verify under real traffic on 16 Dec; keep receipts separate from 47713a6 below.
+
+## 15 Dec — Daily Analysis 47713a6 dispatched once; completion unverified
+
+- Hold discretionary strategy changes for ten complete trading sessions beginning 16 Dec IST, reference 14cc6b8. Keep fixing confirmed system defects. [Protocol, 468-trade baseline and release criteria](strategy-review.md). No cloud replay or financial rule changes.
+- Device-only daily review remains active at 16:35 IST. Local scorecards: D:/AlgoTrading/.local/sarthico-review/yyyy-MM-dd.md (15 Dec is 0/10). The 15 Dec fallback instruction has been retired. Do not repeat dispatch. No recorder deployment.
+- Daily Analysis and Copy prompt: entry setup, regime, sequence, concurrent CE/PE exposure, proposed vs approved vs opening paper quantities. The suggested fraction is not a sizing instruction. Older records can lack receipts. Look first at Bank Nifty first trades and cross-index exposure after wins. Current session excluded from baseline.
+- Entry-code review now also requires an engineering declaration or qualification evidence. Local working-tree preflight passed using the existing 14 Dec read-only receipts (1/5/5), plus positive and 12 negative validator fixtures. This validates evidence structure, not the truth of submitted research.
+- Backend 2,146 passed, 33 Docker-dependent skipped locally; verified the three-market report separately on isolated PostgreSQL 18 including partials and ties. Frontend 188 passed. [Main push CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/49502807378) and package preflight passed on 47713a60d0b4e9d5a8bee497597de1a52f2c2214. [Website dispatch](https://github.com/ketan2kt/AlgoTrading/actions/runs/49525402207) accepted once after close. Completion and production behavior unverified per project policy.
+
+## 15 Dec — Trend Break confirmation rejected; no release
+
+Removed the experimental rule and tests. Of 41 Trend Break exits, 27 triggers reproduced; only one improved (Sensex, modeled +₹5,769 after costs). The 15 Dec Bank Nifty trigger did not reproduce. Insufficient evidence to change exit rules.
 
 ## 14 Dec — Daily Analysis health (release authorized after matching main CI)
 
@@ -19,6 +39,12 @@
 - Forecast: frozen Nifty 2026 one-hour absolute move/median range, previous two calendar years of full sessions, 1st–99th percentile target clipping, 65 depth-unconstrained histogram gradient trees (8 leaves, min 240, learning rate .065, L2 3, seed 188). Refresh with prior-only data and repeat signal checks before changing the fitted model. Warm history needs 40 Nifty sessions plus the existing peer range reference.
 - Historical 2024–14 Dec 2026 standalone model, 10 standardized lots (650/300/200), next minute, 10% stop, time exits, slippage and fees, no replay. On 725 comparable Nifty sessions: ₹12,22,293.71 → ₹22,85,018.34, 21 previously positive days flat/negative, worst day −₹48,849.59, maximum drawdown ₹2,41,241.72. One minute delayed: ₹17,56,666.02. Bank Nifty −₹16,80,290.61/703 and Sensex −₹3,74,202.77/634; don't copy. Excluded incomplete sessions are not zero. No integrated earnings or order claims.
 - Checks: backend 2,127 passed, 32 Docker/PostgreSQL tests skipped. On 14,474 usable 2026 checkpoints tested with two quota states, C# and historical signal logic matched all 28,948 comparisons including preflight skips. Separate illustrative admission check (partly synthetic regime/futures inputs) passed only 47 signals through the additional gates, not a full engine backtest. Monthly totals reconciled. Not deployed. The research note below concerns the earlier candidates.
+
+## 14 Dec — follow-up entry research rejected; no release
+
+Ketan requires positive net P&L after costs, not a smaller simulated loss. Removed only the unpublished Nifty/Bank Nifty matched CE/PE and Sensex adjacent-strike candidates and their tests. Do not release them. Prior premium-response release [823258f](https://github.com/ketan2kt/AlgoTrading/actions/runs/49299970320) was dispatched previously; no new deployment or changes to stops, exits, live settings or recorder.
+
+Ten-lot chart model (2024–11 Dec 2026): 715 dates screened per market, 381 common comparable dates. Prior −₹86,19,491.91 vs candidate −₹81,40,091.36 (6,950 entries, fills −₹56,70,022.50 plus ₹24,70,068.86 modeled charges). All three indexes net negative each year. Not ledger results or forecasts: the model uses synthetic futures, lacks full live gates and bid/ask, and minute extremes are not observed fills. On every fifth common date (77), changing low-first to high-first reversed the sign of the delta: −₹1,01,231.83 to +₹1,02,769.60. Repricing eligible low-first crossed stops near trigger without changing trade sequence left prior −₹1,19,014.49 vs candidate −₹2,24,941.26. Do not use this model to certify profitability; require more realistic execution validation before another release. Candidate checks before removal: 2,129 backend passed, 32 PostgreSQL skipped. No experimental files retained.
 
 ## 14 Dec — premium response, combined release authorized after main CI
 

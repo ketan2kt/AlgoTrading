@@ -88,6 +88,14 @@ internal static class DailyPressureReviewReader
         {
             DeferredBreaks = scans.Count(s => s.Opinion.Action == "Deferred"),
             FeedChecks = scans.Count(s => s.UpstoxReady.HasValue && s.GrowwReady.HasValue),
+            LateScans = scans.Length == 0 ? null : scans.Count(s => s.SeenUtc - s.EndUtc > FuturesPressureEntryPolicy.Validity),
+            FeedDetails = scans.SelectMany(s => new[] {
+                    (Provider:"Upstox", State:s.UpstoxMinute?.Detail ?? s.UpstoxMinute?.State ?? "Unverified"),
+                    (Provider:"Groww", State:s.GrowwMinute?.Detail ?? s.GrowwMinute?.State ?? "Unverified") })
+                .GroupBy(x => x)
+                .Select(g => new PressureFeedSummary(g.Key.Provider, g.Key.State, g.Count()))
+                .OrderByDescending(g => g.Provider,StringComparer.Ordinal).ThenByDescending(g => g.Count)
+                .ThenBy(g => g.State, StringComparer.Ordinal).ToArray(),
             UpstoxReady = scans.Count(s => s.UpstoxReady == true),
             GrowwReady = scans.Count(s => s.GrowwReady == true),
             GrowwRescues = scans.Count(s => s.GrowwReady == true && s.UpstoxReady == false)

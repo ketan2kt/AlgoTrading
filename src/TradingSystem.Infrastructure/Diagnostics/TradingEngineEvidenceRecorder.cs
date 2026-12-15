@@ -22,8 +22,8 @@ internal sealed partial class TradingEngineEvidenceRecorder(
         Environment.GetEnvironmentVariable("HOME") ?? AppContext.BaseDirectory,
         "data", "analysis-evidence"));
     private readonly ConcurrentQueue<AnalysisEvidenceRecord> emergencyQueue = new();
-    private readonly Channel<(string Market, string Phase, long Ms, DateTimeOffset At)> slowCycles =
-        Channel.CreateBounded<(string, string, long, DateTimeOffset)>(256);
+    private readonly Channel<(string Market, string Phase, long Ms, DateTimeOffset At, long StageMs)> slowCycles =
+        Channel.CreateBounded<(string, string, long, DateTimeOffset, long)>(256);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -43,7 +43,8 @@ internal sealed partial class TradingEngineEvidenceRecorder(
             {
                 while (slowCycles.Reader.TryRead(out var cycle))
                     await RecordAsync(cycle.Market, "latency", cycle.Phase, "SlowCycle",
-                        $"Trading cycle took {cycle.Ms} ms.", cycle.At, new { elapsedMs = cycle.Ms }, stoppingToken);
+                        $"Trading cycle took {cycle.Ms} ms; longest stage {cycle.Phase} took {cycle.StageMs} ms.",
+                        cycle.At, new { elapsedMs = cycle.Ms, slowestStageMs = cycle.StageMs }, stoppingToken);
                 await spool.FlushBatchAsync(PersistBatchAsync, stoppingToken);
                 while (emergencyQueue.TryPeek(out var pending))
                 {
@@ -58,9 +59,9 @@ internal sealed partial class TradingEngineEvidenceRecorder(
 
     // Same threshold and rate limit as the existing latency warnings. A separate
     // stream keeps a slow poll from overwriting the normal engine heartbeat.
-    public void RecordSlowCycle(string market, string phase, long elapsedMs, DateTimeOffset atUtc)
+    public void RecordSlowCycle(string market, string phase, long elapsedMs, DateTimeOffset atUtc, long stageMs)
     {
-        if (!slowCycles.Writer.TryWrite((market, phase, elapsedMs, atUtc))) LogLatencyQueueFull(logger);
+        if (!slowCycles.Writer.TryWrite((market, phase, elapsedMs, atUtc, stageMs))) LogLatencyQueueFull(logger);
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Daily analysis latency queue full; slow cycle remains in server logs only.")]

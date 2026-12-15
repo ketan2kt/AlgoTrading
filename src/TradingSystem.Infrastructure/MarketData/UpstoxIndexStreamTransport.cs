@@ -145,7 +145,12 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 if (gone.Length > 0) await Send("unsub", gone, "full");
                 foreach (var key in gone)
                 {
-                    if (full.TryRemove(key, out var old)) pressure.Reset("Upstox", old.Market);
+                    if (full.TryRemove(key, out var old))
+                    {
+                        if (contracts.TryGetValue(key, out var currentContract) && old == currentContract)
+                            pressure.Renew(old.Market, old.Symbol, "Upstox", "full", clock.GetUtcNow());
+                        else pressure.Reset("Upstox", old.Market);
+                    }
                     seen.TryRemove(key, out _);
                 }
                 var extra = contracts.Keys.Except(full.Keys).ToArray();

@@ -160,6 +160,17 @@ public sealed class PressureShadowTests
         Assert.Equal(0,review.UpstoxReady);
         Assert.Equal(1,review.RatedScans);
         Assert.Equal(1,review.RatedTrades);
+        Assert.Null(result.LateScans);
+        Assert.Empty(result.FeedDetails);
+        var timely = deferred with { SeenUtc = End + FuturesPressureEntryPolicy.Validity,
+            UpstoxMinute = new("IncompleteMinute"), GrowwMinute = new("NoVolumeUpdate") };
+        var late = timely with { EndUtc = End.AddMinutes(1), SeenUtc = timely.SeenUtc.AddMinutes(1).AddTicks(1),
+            GrowwMinute = null };
+        var summary = DailyPressureReviewReader.Summarize(market, [timely, late], [], [], []);
+        Assert.Equal(1, summary.LateScans);
+        Assert.Contains(new PressureFeedSummary("Upstox", "IncompleteMinute", 2), summary.FeedDetails);
+        Assert.Contains(new PressureFeedSummary("Groww", "NoVolumeUpdate", 1), summary.FeedDetails);
+        Assert.Contains(new PressureFeedSummary("Groww", "Unverified", 1), summary.FeedDetails);
         Assert.Null(DailyPressureReviewReader.Summarize(market, [], [], [loss], []).OmissionNet);
         var conflict = Observe(win) with { Underlying = Guid.NewGuid() };
         Assert.Null(DailyPressureReviewReader.Summarize(market, [], [Observe(win), conflict], [win], []).OmissionNet);

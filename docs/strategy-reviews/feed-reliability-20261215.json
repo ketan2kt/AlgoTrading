@@ -1,0 +1,10 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "Stage timing and per-feed diagnostics are observational only. Repair retrieval of already-due closed candles and preservation of valid native observations. Identical valid inputs retain identical decision rules. Availability of verified inputs can change; no changes to pressure qualification, strategy, sizing, stops, exits or broker controls.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/EngineCycleTimingTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.PressureRecovery.cs",
+    "tests/TradingSystem.ContractTests/PressureShadowTests.cs"
+  ]
+}

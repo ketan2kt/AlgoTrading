@@ -171,8 +171,13 @@ public sealed partial class UpstoxIndexStreamingTests
         {
             UpstoxIndexStreamCodec.ObserveFutures(FullFrame(At,key,101,100,1),At,contracts,cache,seen);
             var next = At.AddSeconds(12);
+            UpstoxIndexStreamCodec.ObserveFutures(FullFrame(next,key,101,100,1),next,contracts,cache,seen);
+            Assert.Equal(At,seen[key]);
             UpstoxIndexStreamCodec.ObserveFutures(FullFrame(next,key,101,200,0),next,contracts,cache,seen);
             Assert.Equal(At,seen[key]);
+            var recoveredAt = next.AddSeconds(1);
+            UpstoxIndexStreamCodec.ObserveFutures(FullFrame(recoveredAt,key,101,201,1),recoveredAt,contracts,cache,seen);
+            Assert.Equal(recoveredAt,seen[key]);
         }
         var price = new GrowwOptionFeedRecovery(true);
         var depth = new GrowwOptionFeedRecovery(true);

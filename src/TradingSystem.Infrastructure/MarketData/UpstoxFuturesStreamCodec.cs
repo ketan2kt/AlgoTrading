@@ -61,12 +61,12 @@ internal static partial class UpstoxIndexStreamCodec
                 // A heartbeat, a repeated last trade or missing depth must not
                 // suppress recovery of just this contract. Never count a book
                 // update as an additional trade.
-                if (seen != null && stamp is { } trade && price > 0 && quantity > 0 &&
+                var advanced = cache.Observe(contract.Market, contract.Symbol, "Upstox", received,
+                    stamp, price, volume, quantity, DateTimeOffset.FromUnixTimeMilliseconds(published), bid, ask);
+                if (advanced && seen != null && stamp is { } trade && price > 0 && quantity > 0 &&
                     volume >= quantity && bid > 0 && ask > bid &&
                     (!seen.TryGetValue(identity, out var prior) || trade > prior))
                     seen[identity] = trade;
-                cache.Observe(contract.Market, contract.Symbol, "Upstox", received,
-                    stamp, price, volume, quantity, DateTimeOffset.FromUnixTimeMilliseconds(published), bid, ask);
             }
             catch (Exception e) when (e is InvalidDataException or OverflowException)
             {

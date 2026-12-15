@@ -15,7 +15,11 @@ describe('daily pressure shadow', () => {
       turns:[{atUtc:stamp,side:'CE',status:'Estimated',earlierNet:46,laterNet:76,units:30,
         overlapSymbol:'62000CE',overlapNet:-215},{atUtc:'2026-12-11T04:10:00Z',side:'PE',status:'Missing marks'}]};
     fixture.componentRef.setInput('rows',[row,{...row,market:'nifty',omissionNet:null,entries:[],turns:[]},
-      {...row,market:'sensex',omissionNet:null,entries:[],turns:[]}]);
+      {...row,market:'sensex',omissionNet:null,entries:[],turns:[],ratedScans:0,ratedTrades:0,
+        upstoxReady:0,growwReady:0,growwRescues:0,lateScans:4,feedDetails:[
+          {provider:'Upstox',state:'IncompleteMinute',count:12},
+          {provider:'Groww',state:'NoVolume',count:12}
+        ]}]);
     fixture.detectChanges();
     const body=fixture.nativeElement.textContent as string;
     expect(body).toContain('Early entry net');
@@ -24,6 +28,10 @@ describe('daily pressure shadow', () => {
     expect(body).toContain('75%');
     expect(body).toContain('Groww alone 2');
     expect(body).toContain('Neither 3');
+    expect(body).toContain('Neither 12');
+    expect(body).toContain('4 late decisions');
+    expect(body).toContain('Upstox · Incomplete Minute: 12');
+    expect(body).toContain('Groww · No Volume: 12');
     expect(body).not.toContain('Observation only');
     for (const text of ['Bank Nifty','Nifty','Sensex','09:30:00','Would skip','Absorbed At Extreme',
       '₹115.00','No rated closed trades','₹-30.00','overlaps 62000CE','Missing marks'])

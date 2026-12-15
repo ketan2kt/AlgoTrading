@@ -97,8 +97,9 @@ internal sealed partial class WorkspaceFuturesStream(IServiceScopeFactory scopes
                 {
                     await groww.ConsumeAsync(Topics(instruments), (i, kind, point, at) => ObserveGroww(pressure, i, kind, point, at),
                         () => pressure.Reset("Groww"),
-                        _ => failures = 0, (instrument, _, _) => pressure.Reset("Groww", instrument.Market),
-                        AddMissingAsync, token);
+                        _ => failures = 0, (instrument, kind, at) => pressure.InvalidateGroww(instrument.Market, kind, at),
+                        AddMissingAsync, token, (instrument, kind, at) =>
+                            pressure.Renew(instrument.Market, instrument.TradingSymbol, "Groww", kind, at));
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }

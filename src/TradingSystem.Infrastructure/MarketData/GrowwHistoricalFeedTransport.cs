@@ -49,7 +49,8 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
         Action<HistoricalFeedInstrument, string, GrowwFeedPoint, DateTimeOffset> onPoint,
         Action onGap, Action<DateTimeOffset> onSubscribed,
         Action<HistoricalFeedInstrument, string, DateTimeOffset> onInvalidPoint,
-        Func<CancellationToken, Task<HistoricalFeedInstrument[]>>? addMissingFutures, CancellationToken cancellationToken)
+        Func<CancellationToken, Task<HistoricalFeedInstrument[]>>? addMissingFutures, CancellationToken cancellationToken,
+        Action<HistoricalFeedInstrument, string, DateTimeOffset>? onRenewal = null)
     {
         _ = SubscriptionCount(instruments); // Fail before auth or any partial subscription.
         using var key = KeyPair.CreatePair(PrefixByte.User);
@@ -101,7 +102,7 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
                     // Release old subjects first: never use a second connection or
                     // temporarily exceed the original plan's subscription budget.
                     await group.CloseAsync();
-                    if (group.Pressure) onInvalidPoint(group.Instruments[0], group.Kind, now);
+                    if (group.Pressure) (onRenewal ?? onInvalidPoint)(group.Instruments[0], group.Kind, clock.GetUtcNow());
                     await OpenAsync(group);
                 }
             }
