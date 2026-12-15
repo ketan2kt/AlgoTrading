@@ -42,6 +42,7 @@ public sealed record DailyTradingDiagnosticsReport(
     public PaperSessionTimeline? Timeline { get; init; }
     public DailyProfitReview? ProfitReview { get; init; }
     public DailyCapitalSummary? CapitalSummary { get; init; }
+    public DailyStrategyReview? StrategyReview { get; init; }
     public IReadOnlyList<DailyPressureReview> PressureReview { get; init; } = [];
 }
 

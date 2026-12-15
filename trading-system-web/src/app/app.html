@@ -808,6 +808,7 @@
                   @for(m of deskMarketTabs; track m.code){<span>{{m.label}} <strong [class.good]="dailyMarketNet(a,m.code)>0" [class.bad]="dailyMarketNet(a,m.code)<0">₹{{dailyMarketNet(a,m.code)|number:'1.2-2'}}</strong></span>}
                   <small>Updated {{a.generatedAtUtc|date:'HH:mm:ss':'+0530'}} IST</small>
                 </div>
+                @if(a.strategyReview; as review){ <app-daily-strategy-review [review]="review" /> }
                 <details class="daily-analysis-section" aria-label="System health">
                   <summary>System health
                     @for(h of a.engineHealth;track h.market){

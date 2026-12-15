@@ -4,14 +4,24 @@ param(
     [string]$Base,
     [Parameter(Mandatory = $true)]
     [string]$Head,
-    [string]$ReviewOnly
+    [string]$ReviewOnly,
+    [switch]$WorkingTree
 )
 
 $ErrorActionPreference = 'Stop'
 if ($ReviewOnly) {
     $reviews = @($ReviewOnly)
 } else {
-    $changed = @(& git diff --name-only $Base $Head)
+    if ($WorkingTree) {
+        if ($Head -ne 'HEAD' -or $env:GITHUB_ACTIONS -eq 'true') {
+            throw 'Local working-tree checks require -Head HEAD outside CI.'
+        }
+        $changed = @(& git diff --name-only $Base)
+        if ($LASTEXITCODE -ne 0) { throw 'Could not inspect local changes.' }
+        $changed += @(& git ls-files --others --exclude-standard)
+    } else {
+        $changed = @(& git diff --name-only $Base $Head)
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the proposed changes.' }
     $entryCode = @($changed | Where-Object {
         $_ -match '^src/TradingSystem\.Application/(Strategies|Execution)/' -or
@@ -66,4 +76,13 @@ foreach ($path in $reviews) {
         throw "Entry-path review failed in ${path}: zero or inconsistent historically retained regular entries."
     }
     Write-Output "Entry-path review passed: $path ($($review.market): $retained/$total regular entries historically retained)."
+}
+
+# Keep the historical path check mandatory even for engineering-only changes.
+if (-not $ReviewOnly) {
+    $qualifications = @($changed | Where-Object { $_ -match '^docs/strategy-reviews/[a-z0-9-]+\.json$' })
+    if ($qualifications.Count -ne 1) {
+        throw 'Submit one decision-impact review in docs/strategy-reviews for the entire proposed change. See docs/strategy-review.md.'
+    }
+    & "$PSScriptRoot/verify-strategy-promotion.ps1" -Path $qualifications[0]
 }

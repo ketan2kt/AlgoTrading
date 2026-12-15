@@ -1,0 +1,9 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "Daily Analysis and journal evidence only: preserve entry selection, sizing, exits, stops and broker routing. Record the decision already made and compare it with the original paper fill. No entry path removed.",
+  "tests": [
+    "tests/TradingSystem.UnitTests/DailyStrategyReviewTests.cs",
+    "tests/TradingSystem.IntegrationTests/PostgreSqlPersistenceTests.cs"
+  ]
+}

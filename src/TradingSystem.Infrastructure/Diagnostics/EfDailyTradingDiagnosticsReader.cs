@@ -639,6 +639,8 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             ExecutionReview = reviews,
             ProfitReview = profitReview,
             CapitalSummary = capitalSummary,
+            StrategyReview = withTimeline ? null : DailyStrategyReviewBuilder.Build(capitalTrades,
+                entryEvidence, normalizedMarket == "ALL", missingCapitalEntries),
             PressureReview = pressureReview,
             LivePnl = LiveFillPnl.Summarize(reviews.Select(r=>r.Pnl!)),
             ExpansionPairObservations = audits

@@ -1,0 +1,35 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-14T18:04:12.5261933+00:00",
+  "market": "nifty",
+  "from": "2026-12-14",
+  "to": "2026-12-14",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 1,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 1,
+  "sessions": [
+    {
+      "Date": "2026-12-14",
+      "RegularEntries": 1
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 1,
+      "removed": false
+    }
+  ],
+  "limitation": "Historical path use is not proof of future signals, executable fills, or profitability.",
+  "sourceReceipt": "docs/entry-path-reviews/daily-health-20261214-nifty.json",
+  "assessment": {
+    "scope": "Daily sizing evidence and reporting; recorded decisions only; no strategy removal.",
+    "existingDiagnosticsReused": true,
+    "closedRegularTrades": 1,
+    "netAfterCharges": -6537.96,
+    "qualification": "docs/strategy-reviews/daily-sizing-20261215.json"
+  }
+}

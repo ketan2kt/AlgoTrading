@@ -43,7 +43,19 @@ export type DailyEngineHealth = {
   issues: {engine:string; phase:string; code:string; description:string; count:number;
     firstAtUtc:string; lastAtUtc:string; source:string; maxElapsedMs:number|null}[];
 };
-export type DailyDiagnostics={engineHealth?:DailyEngineHealth[];pressureReview?:PressureReview[];capitalSummary?:DailyCapitalSummary|null;profitReview?:DailyProfitReview|null;timeline?:SessionTimeline|null;livePnl?:DailyLivePnlSummary|null;executionReview?:ExecutionReviewRow[];tradingDate:string;market:string;generatedAtUtc:string;summary:{informationalDecisionCount?:number;noSetupDecisionCount?:number;mirroredDecisionCount?:number;decisionCount:number;acceptedDecisionCount:number;rejectedDecisionCount:number;completedTradeCount:number;openTradeCount:number;wins:number;losses:number;grossPnl:number;costs:number;netRealisedPnl:number;outcomes:Record<string,number>;lastCandleAtUtc:string|null};decisions:{market:string;source:string;candleTimeUtc:string;outcome:string;confidence:number;regime:string|null;bias:string|null;price:number|null;evidenceJson:string;signalId:string|null}[];trades:DailyDiagnosticsTrade[];systemEvents:{occurredAtUtc:string;severity:string;eventType:string;message:string;detailsJson:string|null}[];telemetryWarnings:string[];feeds:{provider:string;isAvailable:boolean;errorCode:string|null;lastSuccessAtUtc:string|null}[]};
+export interface StrategyBucket {
+  name:string; trades:number; wins:number; losses:number; gross:number; costs:number; net:number; worstNet:number;
+}
+export interface StrategyReview {
+  regular:StrategyBucket; other:StrategyBucket;
+  bySetup:StrategyBucket[]; bySequence:StrategyBucket[]; byExposure:StrategyBucket[];
+  exposureWarning:string|null; unverifiedSizes:number; sizeMismatches:number; fullDespiteSuggestionCount:number;
+  entries:{tradeId:string; market:string; symbol:string; at:string|null; setup:string; regime:string;
+    sequence:string; side:string|null; alreadyOpen:string[]|null; configuredUnits:number|null;
+    advisoryFraction:number|null; approvedUnits:number|null; filledUnits:number|null;
+    plannedRisk:number|null; sizeStatus:string; closedNet:number|null; fullSizeDespiteSuggestion:boolean}[];
+}
+export type DailyDiagnostics={strategyReview?:StrategyReview|null;engineHealth?:DailyEngineHealth[];pressureReview?:PressureReview[];capitalSummary?:DailyCapitalSummary|null;profitReview?:DailyProfitReview|null;timeline?:SessionTimeline|null;livePnl?:DailyLivePnlSummary|null;executionReview?:ExecutionReviewRow[];tradingDate:string;market:string;generatedAtUtc:string;summary:{informationalDecisionCount?:number;noSetupDecisionCount?:number;mirroredDecisionCount?:number;decisionCount:number;acceptedDecisionCount:number;rejectedDecisionCount:number;completedTradeCount:number;openTradeCount:number;wins:number;losses:number;grossPnl:number;costs:number;netRealisedPnl:number;outcomes:Record<string,number>;lastCandleAtUtc:string|null};decisions:{market:string;source:string;candleTimeUtc:string;outcome:string;confidence:number;regime:string|null;bias:string|null;price:number|null;evidenceJson:string;signalId:string|null}[];trades:DailyDiagnosticsTrade[];systemEvents:{occurredAtUtc:string;severity:string;eventType:string;message:string;detailsJson:string|null}[];telemetryWarnings:string[];feeds:{provider:string;isAvailable:boolean;errorCode:string|null;lastSuccessAtUtc:string|null}[]};
 @Injectable({providedIn:'root'})
 export class PaperReportService {
   private readonly http=inject(HttpClient);

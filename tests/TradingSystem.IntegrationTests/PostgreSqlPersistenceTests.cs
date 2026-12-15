@@ -167,6 +167,8 @@ public sealed class PostgreSqlPersistenceTests
                 $"PartialProfit:{position.Id:N}", 1, """{"partialQuantity":40,"price":108}"""));
             db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market, underlying.Id, at, "PaperPositionOpened", 1,
                 System.Text.Json.JsonSerializer.Serialize(new { positionId = position.Id, reasons = AcceptedEntryReasons,
+                    entryReview = new { setup = "Pullback", regime = "Trend", approvedUnits = 100,
+                        configuredLots = 5, lotSize = 20, advisoryFraction = .5m, plannedRisk = 1000m },
                     location = "Prior resistance reclaimed", paperEntryRecordedAtUtc = at.AddSeconds(2) })));
             db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market, underlying.Id, at.AddMinutes(15), $"PostExit5:{position.Id:N}", 0,
                 System.Text.Json.JsonSerializer.Serialize(new { positionId = position.Id, horizonMinutes = 5,
@@ -204,6 +206,20 @@ public sealed class PostgreSqlPersistenceTests
         }
         var bank = await reader.ReadAsync(new(2026, 11, 13), "bank-nifty", CancellationToken.None);
         Assert.Equal("bank-nifty", Assert.Single(bank.EngineHealth).Market);
+        Assert.NotNull(bank.StrategyReview?.ExposureWarning);
+        Assert.NotNull(report.StrategyReview);
+        Assert.Equal(3,report.StrategyReview.Regular.Trades);
+        Assert.Equal(3,report.StrategyReview.FullDespiteSuggestionCount);
+        Assert.Equal(1530m,report.StrategyReview.Regular.Net);
+        Assert.Equal(1530m,report.StrategyReview.BySetup.Sum(b => b.Net));
+        Assert.All(report.StrategyReview.Entries, e =>
+        {
+            Assert.Equal("Matched",e.SizeStatus);
+            Assert.Equal(100,e.FilledUnits);
+            Assert.Equal("Pullback",e.Setup);
+            Assert.Equal(.5m,e.AdvisoryFraction);
+            Assert.Null(e.AlreadyOpen); // simultaneous timestamps, no ordering inferred
+        });
         Assert.All(bank.EngineEvidenceCoverage, c => Assert.StartsWith("EngineEvidence.bank-nifty.", c.EngineKey));
         Assert.NotNull(report.ProfitReview);
         Assert.NotNull(report.CapitalSummary);

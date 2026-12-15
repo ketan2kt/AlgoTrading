@@ -1,0 +1,45 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-14T18:04:12.3647224+00:00",
+  "market": "sensex",
+  "from": "2026-12-14",
+  "to": "2026-12-14",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 5,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 5,
+  "sessions": [
+    {
+      "Date": "2026-12-14",
+      "RegularEntries": 5
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex controlled early pullback",
+      "count": 2,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 2,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex persistent directional thesis",
+      "count": 1,
+      "removed": false
+    }
+  ],
+  "limitation": "Historical path use is not proof of future signals, executable fills, or profitability.",
+  "sourceReceipt": "docs/entry-path-reviews/daily-health-20261214-sensex.json",
+  "assessment": {
+    "scope": "Daily sizing evidence and reporting; recorded decisions only; no strategy removal.",
+    "existingDiagnosticsReused": true,
+    "closedRegularTrades": 5,
+    "netAfterCharges": -15510.21,
+    "qualification": "docs/strategy-reviews/daily-sizing-20261215.json"
+  }
+}

@@ -1139,6 +1139,9 @@ internal sealed partial class AutomatedPaperTradingService(
             {
                 version = "nifty-reasoning-v1", market = "nifty", advisoryOnly = true,
                 signalId = signal.SignalId, signal.StrategyId, signal.StrategyVersion,
+                entryReview = new { setup = signal.StrategyId, regime = regime.Regime.ToString(),
+                    configuredLots, lotSize = selectedOption.LotSize, approvedUnits = decision.ApprovedQuantity,
+                    plannedRisk = decision.RiskAmount, advisoryFraction = professionalPlan.QuantityFraction },
                 underlyingDirection = signal.Direction.ToString(),
                 supportingReasons = signal.SupportingReasons,
                 invalidatingReasons = signal.InvalidatingReasons,

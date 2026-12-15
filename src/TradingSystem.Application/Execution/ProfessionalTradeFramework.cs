@@ -90,17 +90,17 @@ public static class ProfessionalTradeFramework
         if (input.CorrelatedSameDirectionExposure)
         {
             quantity *= .50m;
-            reasons.Add("Correlated Nifty/Sensex exposure halves new risk instead of doubling it.");
+            reasons.Add("Correlated Nifty/Sensex exposure: suggested size halved. Advisory only; actual quantity follows admission and selected lots.");
         }
         if (input.DaysToExpiry == 0)
         {
             quantity *= .60m;
-            reasons.Add("Expiry-day theta/gamma risk reduces regular position size.");
+            reasons.Add("Expiry-day theta/gamma risk reduces the suggested size only.");
         }
         if (input.ImpliedVolatility is > 0.45m)
         {
             quantity *= .80m;
-            reasons.Add("Elevated IV reduces size because premium sensitivity is unstable.");
+            reasons.Add("Elevated IV reduces the suggested size only because premium sensitivity is unstable.");
         }
 
         var directional = input.Regime == ProfessionalTradeRegime.Directional;

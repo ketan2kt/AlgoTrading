@@ -326,6 +326,8 @@ It must never target a production database or start trading hosted services.
 
 ## Daily production analysis
 
+Start with [the ten-session baseline, sizing checks and promotion criteria](strategy-review.md).
+
 After the diagnostics-capable build has been deployed, query production directly
 without opening the UI or exposing PostgreSQL:
 
@@ -406,6 +408,8 @@ Coverage checks never restrict live entries to the recorded band, and never
 backfill missing historical depth or change trading risk controls.
 
 ## Deployment
+
+For entry-module edits submit the [decision-impact review](strategy-review.md) alongside the existing entry-path evidence, including for engineering-only changes.
 
 Routine main releases automatically choose app-only or full provisioning. App-only requires a verified baseline from the previous successful deployment, identical infrastructure inputs, and matching Azure resources. A missing, expired, changed or unreadable baseline takes the full path. Set `force_infrastructure` in the workflow dispatch form for a deliberate reprovision. The workflow summary records the path. The first release containing this optimization performs a full deployment.
 

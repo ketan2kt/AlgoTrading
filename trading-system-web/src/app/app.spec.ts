@@ -13,6 +13,7 @@ import { LiveProtectionMonitorComponent } from './live-protection-monitor.compon
 import { TradingWorkspaceSnapshot } from './trading-workspace';
 import { sessionKey } from './chart-overlays';
 import { DailyDiagnostics } from './paper-report.service';
+import { DailyStrategyReviewComponent } from './daily-strategy-review.component';
 
 type DailyNavigation = {
   openDailyAnalysis():void; closeDailyAnalysis():void; selectDailyAnalysisDate(date:string):void;
@@ -81,6 +82,25 @@ describe('App', () => {
     });
     return {app,http,fixture};
   }
+
+  it('keeps strategy evidence in the daily prompt and distinguishes an unknown overlap from none', () => {
+    const {http,fixture} = dailyNavigation();
+    const bucket = {name:'Bank Nifty · After win',trades:1,wins:0,losses:1,gross:-120,costs:30,net:-150,worstNet:-150};
+    const review = {regular:bucket, other:{...bucket,trades:0,net:0},bySetup:[],bySequence:[bucket],byExposure:[],
+      sizeMismatches:1,unverifiedSizes:0,fullDespiteSuggestionCount:1,entries:[{tradeId:'a',symbol:'BANKNIFTYCE',alreadyOpen:null,
+        sequence:'After win',advisoryFraction:0.5,approvedUnits:60,filledUnits:30,sizeStatus:'Mismatch'}]};
+    http.expectOne('/api/market-analysis/daily?date=2026-11-30').flush({
+      tradingDate:'2026-11-30', trades:[], telemetryWarnings:[], strategyReview:review,
+      summary:{completedTradeCount:1, grossPnl:-120, costs:30, netRealisedPnl:-150}
+    });
+    expect(fixture.componentInstance['dailyAnalysisPrompt']()).toContain(JSON.stringify(review));
+    const panel = TestBed.createComponent(DailyStrategyReviewComponent);
+    panel.componentRef.setInput('review',review);
+    panel.detectChanges();
+    const content = panel.nativeElement.textContent;
+    expect(content).toContain('1 full size despite smaller suggestion');
+    for (const value of ['After win','-150.00','50%','Mismatch','Unverified']) expect(content).toContain(value);
+  });
 
   it('includes system failures in the copied review even with completed trades', () => {
     const {http,fixture} = dailyNavigation();
