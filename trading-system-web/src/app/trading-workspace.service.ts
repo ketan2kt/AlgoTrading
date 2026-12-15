@@ -1,13 +1,13 @@
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { HubConnection, HubConnectionBuilder, HubConnectionState } from '@microsoft/signalr';
-import { Observable, Subject, switchMap, timeout } from 'rxjs';
+import { EMPTY, Observable, Subject, switchMap, timeout } from 'rxjs';
+import { deskMarkets, isDeskMarket } from './desk-portfolio';
 import { TradingWorkspaceSnapshot } from './trading-workspace';
 import { WorkspaceIndexQuote, WorkspaceValuationSnapshot } from './workspace-valuation';
 
 @Injectable({ providedIn: 'root' })
 export class TradingWorkspaceService {
-  private static readonly markets = ['nifty', 'sensex'];
   private readonly http = inject(HttpClient);
   private readonly updates = new Subject<TradingWorkspaceSnapshot>();
   private readonly valuations = new Subject<WorkspaceValuationSnapshot>();
@@ -15,6 +15,7 @@ export class TradingWorkspaceService {
   indexQuotes$():Observable<WorkspaceIndexQuote>{return this.indexQuotes.asObservable();}
   valuations$():Observable<WorkspaceValuationSnapshot>{return this.valuations.asObservable();}
   getValuation(market:string):Observable<WorkspaceValuationSnapshot>{
+    if (!isDeskMarket(market)) return EMPTY;
     return this.http.get<WorkspaceValuationSnapshot>(`/api/trading-workspace/${market}/valuation`).pipe(timeout(3500));
   }
   private connection: HubConnection | null = null;
@@ -24,10 +25,11 @@ export class TradingWorkspaceService {
   private retry:ReturnType<typeof setTimeout>|null=null;
   private retryConnect():void {
     if(!this.wanted || this.retry)return;
-    this.retry=setTimeout(()=>{this.retry=null;if(this.wanted)void this.connect('').catch(()=>{});},2000);
+    this.retry=setTimeout(()=>{this.retry=null;if(this.wanted)void this.connect(deskMarkets[0]).catch(()=>{});},2000);
   }
 
   getMarket(market: string, extendedHistory = false): Observable<TradingWorkspaceSnapshot> {
+    if (!isDeskMarket(market)) return EMPTY;
     return this.http.get<TradingWorkspaceSnapshot>(`/api/trading-workspace/${market}?candleCount=${extendedHistory ? 7000 : 750}`);
   }
 
@@ -43,7 +45,8 @@ export class TradingWorkspaceService {
     return this.updates.asObservable();
   }
 
-  async connect(_market: string): Promise<void> {
+  async connect(market: string): Promise<void> {
+    if (!isDeskMarket(market)) return;
     this.wanted=true;
     if (!this.connection) {
       this.connection = new HubConnectionBuilder()
@@ -51,20 +54,26 @@ export class TradingWorkspaceService {
         .withAutomaticReconnect([0, 2000, 5000, 10000])
         .build();
       this.connection.on('marketWorkspaceUpdated', (updatedMarket, snapshot) => {
+        if (!isDeskMarket(updatedMarket)) return;
         this.updates.next({ ...(snapshot as TradingWorkspaceSnapshot), marketCode: updatedMarket });
       });
-      this.connection.on('marketValuationUpdated', value => this.valuations.next(value as WorkspaceValuationSnapshot));
-      this.connection.on('marketIndexQuoteUpdated', value => this.indexQuotes.next(value as WorkspaceIndexQuote));
+      this.connection.on('marketValuationUpdated', value => {
+        if (isDeskMarket(value?.market)) this.valuations.next(value as WorkspaceValuationSnapshot);
+      });
+      this.connection.on('marketIndexQuoteUpdated', value => {
+        if (isDeskMarket(value?.market)) this.indexQuotes.next(value as WorkspaceIndexQuote);
+      });
       this.connection.onreconnecting(() => { this.groupsReady = false; });
       this.connection.onclose(() => { this.groupsReady = false; this.retryConnect(); });
-      this.connection.onreconnected(() => this.connect(_market).catch(()=>{}));
+      this.connection.onreconnected(() => this.wanted ? this.connect(market).catch(()=>{}) : undefined);
     }
     const hub = this.connection;
     if (hub.state === HubConnectionState.Reconnecting || (hub.state === HubConnectionState.Connected && this.groupsReady)) return;
     if (this.connectionStart) return this.connectionStart;
     const join = async () => {
       if (hub.state === HubConnectionState.Disconnected) await hub.start();
-      await Promise.all(TradingWorkspaceService.markets.map(code => hub.invoke('SubscribeMarketWorkspace', code)));
+      if (!this.wanted || this.connection !== hub) return;
+      await Promise.all(deskMarkets.map(code => hub.invoke('SubscribeMarketWorkspace', code)));
       if (this.connection === hub && hub.state === HubConnectionState.Connected) this.groupsReady = true;
     };
     this.connectionStart = join().catch(error=>{if(this.connection===hub)this.retryConnect();throw error;})

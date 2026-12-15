@@ -13,6 +13,10 @@ public sealed class SystemHealthHub : Hub
     public Task SubscribeNiftyWorkspace() =>
         Groups.AddToGroupAsync(Context.ConnectionId, NiftyWorkspaceGroup);
 
+    // Older clients retry the entire batch if a join throws. Ignore retired
+    // groups without disrupting delivery for the remaining subscriptions.
     public Task SubscribeMarketWorkspace(string market) =>
-        Groups.AddToGroupAsync(Context.ConnectionId, WorkspaceGroup(market));
+        market is "nifty" or "sensex"
+            ? Groups.AddToGroupAsync(Context.ConnectionId, WorkspaceGroup(market))
+            : Task.CompletedTask;
 }

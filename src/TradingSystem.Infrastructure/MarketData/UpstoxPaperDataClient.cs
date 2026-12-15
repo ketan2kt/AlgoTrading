@@ -101,7 +101,8 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         finally { quoteGate.Release(); }
     }
 
-    public async Task<GrowwHistoricalCandles> GetHistoryAsync(GrowwHistoricalCandleRequest request, CancellationToken token)
+    public async Task<GrowwHistoricalCandles> GetHistoryAsync(GrowwHistoricalCandleRequest request, CancellationToken token,
+        bool refreshClose = false)
     {
         if (request.CandleInterval != "1minute" || request.EndUtc <= request.StartUtc || request.EndUtc - request.StartUtc > TimeSpan.FromDays(15))
             throw new InvalidDataException("Paper fallback requires a bounded one-minute history request.");
@@ -122,7 +123,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
             try
             {
                 var started = clock.GetUtcNow();
-                if (!histories.TryGetValue(cacheKey, out saved) || day == Today &&
+                if (!histories.TryGetValue(cacheKey, out saved) || refreshClose || day == Today &&
                     NeedsMinuteRefresh(saved.At, saved.Data, request.EndUtc, started, saved.Requested))
                 {
                     var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -131,7 +132,11 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
                     using var result = await GetAsync("https://api.upstox.com/v3/historical-candle/" + path, token);
                     var parsed = UpstoxHistoricalCandleBackup.Parse(result.RootElement, day);
                     saved = (started, request.EndUtc, ClosedHistory(parsed, started));
-                    histories[cacheKey] = saved;
+                    // A delayed response after midnight must not replace usable minute
+                    // history with an empty/partial day or prevent a normal warm-up.
+                    if (!refreshClose || saved.Data.Candles.Any(c =>
+                            GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp).AddMinutes(1) == request.EndUtc))
+                        histories[cacheKey] = saved;
                 }
             }
             finally { gate.Release(); }

@@ -17,13 +17,16 @@ using TradingSystem.Infrastructure.Broker.Groww;
 var phase = "PlanValidation";
 try
 {
-    if (args.Length != 3 || !Directory.Exists(args[0]) || File.Exists(args[2]))
+    var closeOnly = args.Length == 3 && args[1] == "--index-close";
+    if (args.Length != 3 || !Directory.Exists(args[0]) || (!closeOnly && File.Exists(args[2])))
         throw new ArgumentException("Use <existing-website-content-root> <bounded-plan.json> <new-output.json>.");
     var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
-    var requests = JsonSerializer.Deserialize<Plan[]>(await File.ReadAllTextAsync(args[1]), json)
+    var closeDate = closeOnly ? DateOnly.ParseExact(args[2], "yyyy-MM-dd", CultureInfo.InvariantCulture) : default;
+    Plan[] requests = closeOnly ? [] : JsonSerializer.Deserialize<Plan[]>(await File.ReadAllTextAsync(args[1]), json)
         ?? throw new InvalidDataException("A bounded research plan is required.");
     var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).DateTime);
-    if (requests.Length is < 1 or > 9 || requests.Any(p => p.Market is not ("nifty" or "sensex") ||
+    if (closeOnly ? closeDate < today.AddDays(-10) || closeDate >= today :
+        requests.Length is < 1 or > 9 || requests.Any(p => p.Market is not ("nifty" or "sensex") ||
             p.Date.Year < 2020 || p.Date >= today || p.ReferencePrice <= 0m))
         throw new InvalidDataException("Only1–9 completed dated index plans with explicit positive reference prices are permitted.");
     var configuration = new ConfigurationBuilder().SetBasePath(Path.GetFullPath(args[0]))
@@ -52,6 +55,24 @@ try
         ?? throw new InvalidOperationException("No currently valid stored token; this exporter never renews authentication.");
     using var gateway = new GrowwReadOnlyGateway(provider.GetRequiredService<IHttpClientFactory>(),
         new ExistingTokenOnly(token), provider.GetRequiredService<IOptions<GrowwOptions>>(), TimeProvider.System);
+    if (closeOnly)
+    {
+        // Read-only operator verification: two adjacent native minutes, never a quote or an order.
+        var close = new DateTimeOffset(closeDate.ToDateTime(new TimeOnly(15, 30)), TimeSpan.FromMinutes(330));
+        foreach (var (market, exchange) in new[] { ("NIFTY", "NSE"), ("SENSEX", "BSE") })
+        {
+            phase = market + ":IndexClose";
+            var history = await gateway.GetHistoricalCandlesAsync(new(exchange, "CASH", exchange + "-" + market,
+                close.AddMinutes(-2).ToUniversalTime(), close.ToUniversalTime(), "1minute"), limit.Token);
+            if (history.Source != "Groww" || history.IntervalInMinutes != 1)
+                throw new InvalidDataException("Unexpected index data source.");
+            foreach (var row in history.Candles.Where(c => c.SourceTimestamp ==
+                         close.AddMinutes(-2).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) ||
+                         c.SourceTimestamp == close.AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)))
+                Console.WriteLine(JsonSerializer.Serialize(new { market, history.Source, row }));
+        }
+        return;
+    }
     var results = new List<object>();
     foreach (var plan in requests)
     {

@@ -1,4 +1,17 @@
-# Current handover — 15 December 2026
+# Current handover — 16 December 2026
+
+## 16 Dec before open — index close recovery and dashboard cache release
+
+- Production: removed exactly 3,577 retired instrument rows, verified zero left, both active index identities, no paper trades and all 1,046 journal events intact. Seven-day database point-in-time restore remains available.
+- Dec 15: inserted only the two missing 15:29 IST Groww bars from native one-minute history; verified 375 distinct valid regular minutes on each index. Upstox initially had 374 per index; its dated history ended Dec 14 at the time of the check. Never substitute one source for another.
+- IndexSessionCloseRecovery checks each provider on startup outside session hours, after 15:30 and before open. Only final minutes of observed sessions, no quote/trade windows extended. Manual backfill uses the shared IST importer; the existing read-only export tool also supports --index-close yyyy-MM-dd for verification.
+- Local: 1,931 backend tests passed (31 container cases left to CI); separately passed PostgreSQL delayed backup, restart, no-duplicate and operator check for both markets. Frontend build and 176 tests passed. No change to trading decisions. Require matching [main CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) before [website dispatch](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml); not yet verified live.
+
+## 15 Dec after close — previous release and dashboard follow-up
+
+- [Deployment 49610083247](https://github.com/ketan2kt/AlgoTrading/actions/runs/49610083247) succeeded; sarthico.com returned build 1c84f40. Post-release counts: no paper positions/results or closed live trades; 6 rejected attempts, no fills. Paper automation enabled.
+- At 23:40:53–54 IST the old three-market dashboard pattern appeared (one workspace and two valuations). All three returned 404 before market readers. An unavailable old JS chunk was followed by the current HTML/JS. No more retired requests from 23:40:55 through the latest observed 23:55:02 polls. No device attribution or outbound packet capture.
+- Follow-up in the Dec 16 release: no-store on direct and fallback index.html, one client market list for preload/poll/rejoin, unsupported market calls and updates ignored, server ignores unknown subscription groups. Tabs already running the old pre-retirement bundle require one reload.
 
 ## 15 Dec after close — Bank Nifty retired; closed ledgers reset
 

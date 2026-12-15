@@ -22,6 +22,8 @@ public sealed class SystemStatusEndpointTests :
         _client = factory.WithWebHostBuilder(builder =>
         {
             builder.UseSetting("HTTPS_PORT", "443");
+            // Exercise the real static file and fallback handlers without requiring an Angular build.
+            builder.UseSetting("webroot", Path.GetFullPath("../../../../../trading-system-web/src", AppContext.BaseDirectory));
             builder.UseSetting(
                 "ConnectionStrings:TradingDatabase",
                 "Host=localhost;Database=trading_system_tests;Username=trading_tests");
@@ -47,6 +49,28 @@ public sealed class SystemStatusEndpointTests :
     }
 
     public void Dispose() => _client.Dispose();
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/index.html")]
+    [InlineData("/nifty")]
+    [InlineData("/sensex")]
+    public async Task DashboardShellCannotBeReusedFromAnEarlierRelease(string route)
+    {
+        using var response = await _client.GetAsync(route, CancellationToken.None);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+    }
+
+    [Fact]
+    public async Task LegacyClientCannotJoinAnUnsupportedMarket()
+    {
+        // There is deliberately no group manager here: a retired subscription
+        // must complete without attempting a join or triggering batch retries.
+        using var hub = new SystemHealthHub();
+        await hub.SubscribeMarketWorkspace("bank-nifty");
+    }
 
     [Fact]
     public async Task StatusIsAnonymousAndFailClosed()

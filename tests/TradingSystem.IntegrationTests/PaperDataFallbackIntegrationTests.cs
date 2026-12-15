@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Testcontainers.PostgreSql;
+using TradingSystem.Api.Controllers;
 using TradingSystem.Application.Broker;
 using TradingSystem.Application.MarketData;
 using TradingSystem.Domain;
@@ -20,6 +21,94 @@ namespace TradingSystem.IntegrationTests;
 
 public sealed class PaperDataFallbackIntegrationTests
 {
+    [DockerFact]
+    public async Task ClosingMinuteSurvivesDelayedBackupMidnightAndRepeatedRepair()
+    {
+        var local = Environment.GetEnvironmentVariable("PAPER_BACKUP_TEST_CONNECTION");
+        if (local is not null && !local.StartsWith("Host=127.0.0.1;", StringComparison.Ordinal))
+            throw new InvalidOperationException("Only an explicit loopback test database is permitted.");
+        await using var container = local is null ? new PostgreSqlBuilder("postgres:18.4-alpine").Build() : null;
+        if (container is not null) await container.StartAsync(CancellationToken.None);
+        var connection = local ?? container!.GetConnectionString();
+        var clock = new Clock { Now = new DateTimeOffset(2026, 12, 15, 9, 59, 0, TimeSpan.Zero) };
+        var final = clock.Now;
+        var services = new ServiceCollection().AddSingleton<TimeProvider>(clock)
+            .AddSingleton<IGrowwTokenVault>(new ActiveVault());
+        services.AddDbContext<TradingDbContext>(o => o.UseNpgsql(connection));
+        await using var provider = services.BuildServiceProvider();
+        var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+        var indexes = new List<Instrument>();
+        var catalog = new List<object>();
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        await db.Database.EnsureCreatedAsync();
+        foreach (var (market, exchange) in new[] { ("NIFTY", "NSE"), ("SENSEX", "BSE") })
+        {
+            var index = new Instrument(Guid.NewGuid(), exchange, market, InstrumentSegment.Cash, InstrumentType.Index, final);
+            index.UpdateIndexBrokerMetadata((indexes.Count + 1).ToString(CultureInfo.InvariantCulture), exchange + "-" + market);
+            indexes.Add(index);
+            db.Instruments.Add(index);
+            catalog.Add(new { instrument_type = "INDEX", segment = exchange + "_INDEX", instrument_key = UpstoxReplayBackupCapture.IndexKey(market) });
+            foreach (var source in new[] { "Groww", "Upstox" })
+                db.Candles.Add(new Candle(Guid.NewGuid(), index.Id, final.AddMinutes(market == "SENSEX" ? -2 : -1),
+                    60, 100, 102, 98, 101, 0, source));
+        }
+        await db.SaveChangesAsync();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["ReplayBackup:UpstoxAnalyticsToken"] = "test-read-only-token" }).Build();
+        using var handler = new DataHandler(clock, catalog, indexes) { HistoricalMinute = final.AddMinutes(-1) };
+        using var backup = new UpstoxPaperDataClient(new Factory(handler), config, scopes, new UpstoxPaperQuoteCache(), clock);
+        var primary = new FailedPrimary(clock, indexes) { Available = true, HistoricalMinute = final };
+        var queue = new MarketWorkspaceRefreshQueue();
+        IndexSessionCloseRecovery Worker() => new(scopes, primary, backup, queue,
+            Microsoft.Extensions.Options.Options.Create(new LiveNiftyOptions { Enabled = true }), clock,
+            NullLogger<IndexSessionCloseRecovery>.Instance);
+        var worker = Worker();
+        await worker.RecoverAsync(CancellationToken.None);
+        Assert.Empty(handler.Methods);
+        Assert.Equal(0, primary.HistoryCalls);
+        Assert.Equal(final.AddSeconds(75), IndexSessionCloseRecovery.NextCheck(clock.Now));
+        clock.Now = final.AddSeconds(75);
+        await worker.RecoverAsync(CancellationToken.None);
+        Assert.Equal(2, await db.Candles.CountAsync(c => c.OpenTimeUtc == final && c.Source == "Groww"));
+        Assert.False(await db.Candles.AnyAsync(c => c.OpenTimeUtc == final && c.Source == "Upstox"));
+        clock.Now = final.AddHours(10);
+        await Worker().RecoverAsync(CancellationToken.None); // Dated history still incomplete, cached after midnight.
+        handler.HistoricalMinute = final;
+        await worker.RecoverAsync(CancellationToken.None);
+        var calls = handler.Methods.Count;
+        await Worker().RecoverAsync(CancellationToken.None);
+        Assert.Equal(calls, handler.Methods.Count);
+        Assert.Equal(2, primary.HistoryCalls);
+        foreach (var index in indexes)
+        {
+            Assert.Equal(2, await db.Candles.CountAsync(c => c.InstrumentId == index.Id && c.OpenTimeUtc == final));
+            Assert.Equal(2, await db.Candles.CountAsync(c => c.InstrumentId == index.Id && c.Close == 101));
+        }
+        Assert.True(queue.Read("nifty").TryRead(out _));
+        Assert.True(queue.Read("sensex").TryRead(out _));
+
+        // A one-day operator backfill must see those same IST rows, not duplicate
+        // them 5h30 later or mistake an Upstox minute for a Groww one.
+        var controller = new ResearchBackfillController(primary, db, clock);
+        var day = DateOnly.FromDateTime(final.UtcDateTime);
+        foreach (var market in new[] { "nifty", "sensex" })
+        {
+            var result = await controller.Backfill(new(market, day, day), CancellationToken.None);
+            var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(result.Result);
+            Assert.Equal(0, Assert.IsType<ResearchBackfillResponse>(ok.Value).Added);
+        }
+        Assert.Equal(8, await db.Candles.CountAsync());
+    }
+
+    private sealed class ActiveVault : IGrowwTokenVault
+    {
+        public Task<string?> GetValidTokenAsync(CancellationToken token) => Task.FromResult<string?>("test");
+        public Task<GrowwTokenStatus> GetStatusAsync(CancellationToken token) => throw new NotSupportedException();
+        public Task<GrowwTokenStatus> StoreAsync(string accessToken, string actor, CancellationToken token) =>
+            throw new NotSupportedException();
+    }
+
     [DockerFact]
     public async Task PrimaryOutageBothUseVerifiedBackupDataAndRecoverSessionStateAfterRestart()
     {
@@ -232,6 +321,7 @@ public sealed class PaperDataFallbackIntegrationTests
     {
         public int QuoteCalls;
         public bool QuoteFailure;
+        public DateTimeOffset? HistoricalMinute;
         public bool StaleHistory;
         public List<HttpMethod> Methods { get; } = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -250,7 +340,7 @@ public sealed class PaperDataFallbackIntegrationTests
             object payload;
             if (uri.AbsolutePath.StartsWith("/v3/historical-candle/", StringComparison.Ordinal))
                 payload = new { status = "success", data = new { candles = new object[][] {
-                    [DateTimeOffset.FromUnixTimeSeconds(clock.Now.ToUnixTimeSeconds() / 60 * 60).AddMinutes(StaleHistory ? -10 : -1)
+                    [(HistoricalMinute ?? DateTimeOffset.FromUnixTimeSeconds(clock.Now.ToUnixTimeSeconds() / 60 * 60).AddMinutes(StaleHistory ? -10 : -1))
                         .ToOffset(TimeSpan.FromHours(5.5)).ToString("O", CultureInfo.InvariantCulture), 100, 110, 90, 105, 200, 100] } } };
             else if (uri.AbsolutePath == "/v2/option/chain")
             {
@@ -284,6 +374,8 @@ public sealed class PaperDataFallbackIntegrationTests
         public int QuoteCalls;
         public bool Available;
         public bool MissingDepth;
+        public int HistoryCalls;
+        public DateTimeOffset? HistoricalMinute;
         public bool StaleHistory;
         public List<string> QuotedSymbols { get; } = [];
         private static GrowwApiException Outage() => new("Primary authentication unavailable", "AUTH", 429);
@@ -297,7 +389,8 @@ public sealed class PaperDataFallbackIntegrationTests
         public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest request, CancellationToken token)
         {
             if (!Available) throw Outage();
-            return Task.FromResult(new GrowwHistoricalCandles([new(clock.Now.AddMinutes(StaleHistory ? -10 : -1).ToOffset(TimeSpan.FromHours(5.5))
+            HistoryCalls++;
+            return Task.FromResult(new GrowwHistoricalCandles([new((HistoricalMinute ?? clock.Now.AddMinutes(StaleHistory ? -10 : -1)).ToOffset(TimeSpan.FromHours(5.5))
                 .ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), 100, 110, 90, 105, 200, 100)], 105, 1));
         }
         public Task<GrowwOptionChain> GetOptionChainAsync(GrowwOptionChainRequest request, CancellationToken token)

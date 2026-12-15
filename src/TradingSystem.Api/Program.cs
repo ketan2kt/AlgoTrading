@@ -129,8 +129,18 @@ app.UseForwardedHeaders(new ForwardedHeadersOptions
                        ForwardedHeaders.XForwardedProto
 });
 app.UseHttpsRedirection();
+// A cached entry document can boot a retired dashboard after a release.
+// Keep content-hashed JS/CSS cacheable; cover both direct and SPA routes.
+var deskFiles = new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        if (string.Equals(context.File.Name, "index.html", StringComparison.OrdinalIgnoreCase))
+            context.Context.Response.Headers.CacheControl = "no-store";
+    }
+};
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(deskFiles);
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -147,7 +157,7 @@ app.MapHealthChecks("/health/ready", new()
     ResponseWriter = readiness.WriteAsync
 }).AllowAnonymous();
 app.MapHub<SystemHealthHub>("/hubs/system-health");
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("index.html", deskFiles);
 
 app.Run();
 

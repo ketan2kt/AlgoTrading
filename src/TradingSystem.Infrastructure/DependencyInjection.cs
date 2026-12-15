@@ -233,6 +233,7 @@ public static class DependencyInjection
         services.AddHostedService(p => p.GetRequiredService<SwingAutomationService>());
         services.AddSingleton<PaperMarketDataGateway>();
         services.AddHostedService<PaperDataContinuityService>();
+        services.AddHostedService<IndexSessionCloseRecovery>();
         services.AddSingleton<LivePriceStreamLease>();
         if (!string.IsNullOrWhiteSpace(configuration["ReplayBackup:UpstoxAnalyticsToken"]))
         {

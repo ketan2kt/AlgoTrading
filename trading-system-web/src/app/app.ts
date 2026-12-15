@@ -16,7 +16,7 @@ import { mergeChartEntries, mergeWorkspaceSnapshot, OperationalAutomationReport,
 import {applyWorkspaceValuation, quoteFresh, quoteLabel, valuationPollDue, WorkspaceIndexQuote, WorkspaceValuationSnapshot} from './workspace-valuation';
 import { compactContractName } from './contract-name';
 import { indexChange } from './index-change';
-import { activeTradeCount, CompletedDeskPortfolio } from './desk-portfolio';
+import { activeTradeCount, CompletedDeskPortfolio, deskMarkets, isDeskMarket } from './desk-portfolio';
 import { marketCodeForSnapshot, tradeAlertTransition, TradeAlertKind, TradingMarketCode } from './trade-alerts';
 import { TradingWorkspaceService } from './trading-workspace.service';
 import { PaperRiskService } from './paper-risk.service';
@@ -65,9 +65,7 @@ export class App implements OnInit, OnDestroy {
     return open==null || !view.completedTradePnl ? null : view.completedTradePnl.netPnl+open;
   }
   protected readonly indexChange = (view:TradingWorkspaceSnapshot)=>indexChange(view,this.marketClockNow);
-  protected readonly deskMarketTabs: {code:TradingMarketCode; label:string}[] = [
-    {code:'nifty',label:'Nifty'}, {code:'sensex',label:'Sensex'}
-  ];
+  protected readonly deskMarketTabs = deskMarkets.map(code => ({code, label: code === 'nifty' ? 'Nifty' : 'Sensex'}));
   private readonly completedPortfolio = new CompletedDeskPortfolio();
   protected portfolioSummary() { return this.completedPortfolio.read(); }
   protected marketClosedPnl(market:TradingMarketCode) { return this.completedPortfolio.readMarket(market); }
@@ -942,7 +940,7 @@ export class App implements OnInit, OnDestroy {
   }
 
   private acceptValuation(value:WorkspaceValuationSnapshot):void {
-    if(!this.user || !['nifty','sensex'].includes(value.market))return;
+    if(!this.user || !isDeskMarket(value.market))return;
     if(value.indexQuote)this.acceptIndexQuote(value.indexQuote);
     const prior=this.valuations.get(value.market);
     if(prior && Date.parse(prior.readAtUtc)>Date.parse(value.readAtUtc))return;
@@ -953,7 +951,7 @@ export class App implements OnInit, OnDestroy {
     this.refreshView();
   }
   private acceptIndexQuote(value:WorkspaceIndexQuote):void {
-    if(!this.user || !['nifty','sensex'].includes(value.market))return;
+    if(!this.user || !isDeskMarket(value.market))return;
     const source=Date.parse(value.sourceAtUtc),receipt=Date.parse(value.receivedAtUtc),now=Date.now();
     if(!Number.isFinite(source+receipt+value.price) || value.price<=0 || source>receipt || receipt>now+2000)return;
     const prior=this.indexQuotes.get(value.market);
@@ -966,7 +964,7 @@ export class App implements OnInit, OnDestroy {
   }
   private loadValuations():void {
     if(!this.user)return;
-    for(const market of ['nifty','sensex']){
+    for(const market of deskMarkets){
       const now=Date.now(), last=this.valuations.get(market);
       if(!valuationPollDue(this.valuationRequests.has(market),this.valuationAttempts.get(market),last,now))continue;
       this.valuationAttempts.set(market,now);this.valuationRequests.add(market);
@@ -975,7 +973,7 @@ export class App implements OnInit, OnDestroy {
     }
   }
   private loadWorkspace(requestedMarket:TradingMarketCode|null=this.selectedMarket): void {
-    if(!requestedMarket || !this.user || this.pendingViews.has(requestedMarket))return;
+    if(!isDeskMarket(requestedMarket) || !this.user || this.pendingViews.has(requestedMarket))return;
     this.pendingViews.add(requestedMarket);
     this.subscriptions.add(
       this.workspaceService.getMarket(requestedMarket).pipe(finalize(()=>this.pendingViews.delete(requestedMarket))).subscribe({
@@ -983,7 +981,7 @@ export class App implements OnInit, OnDestroy {
           this.acceptView(requestedMarket,snapshot,this.selectedMarket===requestedMarket);
           if(!this.primedMarkets){
             this.primedMarkets=true;
-            for(const m of ['nifty','sensex'] as const){
+            for(const m of deskMarkets){
               if(!this.marketViews.has(m))this.loadWorkspace(m);
             }
           }
