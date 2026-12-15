@@ -7,6 +7,8 @@
 - Production closed-history reset, 15 Dec 23:13 IST: no open or pending positions. Removed 596 closed paper records, 1 closed local live record, 12,560 linked samples and 576 follow-ups. Verified zero remaining. Kept broker records, 1,046 paper journal events, 6 rejected non-fills, signal/audit evidence, settings and safety controls. No broker actions. Treat the historical summaries below as pre-reset only. Recovery via the existing seven-day database PITR window, not an undo script.
 - Local: 175 frontend; 1,297 unit, 4 architecture, 567 contract, 58 standard integration and 20 additional PostgreSQL-backed cases passed. Remaining container tests require CI. Both entry-path receipts and promotion / retirement negative tests passed. Retirement approval is scoped to the reviewed trees before the next session; ordinary strategy promotion still requires ten observed sessions.
 
+- [First CI run](https://github.com/ketan2kt/AlgoTrading/actions/runs/49608383029) caught a legacy three-row assertion in the Docker-only archive test. The corrected test requires exactly NIFTY and SENSEX and keeps the duplicate, provenance and trading-candle checks. The refreshed retirement fingerprint changes only the tests tree. Validate the combined delta from 7cb01e9.
+
 ## Historical — 15 Dec close, before retirement
 
 - Read-only Daily Analysis, 16:01 IST: 17 closed paper trades (6 wins, 11 losses), no confirmed live fills. Net −₹39,176.98 including ₹5,666.48 costs. Nifty −₹3,731.39, Bank Nifty −₹36,290.72 (puts −₹31,804.42), Sensex +₹845.13. All 11 Bank Nifty entries used the same directional breakout path. The 14:15 PE had a conditional zero floor, not a positive locked profit. No baseline/strategy adjustments.

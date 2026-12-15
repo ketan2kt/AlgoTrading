@@ -19,7 +19,8 @@ public sealed class UpstoxHistoricalArchiveTests
         await db.Database.MigrateAsync(CancellationToken.None);
         var importer = new GrowwHistoricalResearchImporter(db);
         var start = new DateTimeOffset(2026, 11, 16, 3, 45, 0, TimeSpan.Zero);
-        foreach (var market in new[] { "NIFTY", "SENSEX" })
+        string[] expectedMarkets = ["NIFTY", "SENSEX"];
+        foreach (var market in expectedMarkets)
         {
             var instrument = new Instrument(Guid.NewGuid(), market == "SENSEX" ? "BSE" : "NSE", market,
                 InstrumentSegment.Cash, InstrumentType.Index, start);
@@ -34,7 +35,7 @@ public sealed class UpstoxHistoricalArchiveTests
         }
         Assert.Empty(await db.Candles.ToArrayAsync());
         var saved = await db.HistoricalResearchCandles.ToArrayAsync();
-        Assert.Equal(3, saved.Length);
+        Assert.Equal(expectedMarkets, saved.Select(row => row.Underlying).Order(StringComparer.Ordinal));
         Assert.All(saved, row => Assert.Equal("UpstoxHistoricalIndexV3", row.Source));
         Assert.All(saved, row => Assert.Equal(start, row.OpenTimeUtc));
     }

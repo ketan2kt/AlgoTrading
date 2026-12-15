@@ -45,7 +45,7 @@ function Test-RetirementScope($parent, $tree) {
     # Bind to the exact reviewed code, tests, UI and tooling, not a self-declared classification.
     $approved = @{
         'src' = 'd43a6f91f51086806cdb708f2e6105b071c4ea64'
-        'tests' = '2285537f3377f38fa83f873149bc0ec0ab3064c6'
+        'tests' = '1751de93a3009048db870387c1b24215feedfba1'
         'tools' = 'b374a70063bd29258b3bdf6970c9d4d69426411b'
         'trading-system-web' = '0fc84d8ccfb9a7811e37b55b88ade42cc76436c3'
     }
