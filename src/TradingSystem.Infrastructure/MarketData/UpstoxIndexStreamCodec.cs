@@ -14,7 +14,6 @@ internal static partial class UpstoxIndexStreamCodec
     {
         [UpstoxReplayBackupCapture.IndexKey("NIFTY")!] = "nifty",
         [UpstoxReplayBackupCapture.IndexKey("SENSEX")!] = "sensex",
-        [UpstoxReplayBackupCapture.IndexKey("BANKNIFTY")!] = "bank-nifty"
     };
     internal static IReadOnlyList<WorkspaceIndexQuote> Decode(ReadOnlySpan<byte> bytes, DateTimeOffset received)
         => Decode(bytes, received, Markets, allowPublicationClock: true);

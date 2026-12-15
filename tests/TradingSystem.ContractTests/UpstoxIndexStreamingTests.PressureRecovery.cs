@@ -7,7 +7,6 @@ public sealed partial class UpstoxIndexStreamingTests
 {
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void DelayedNativeCountersProveScaleWithoutBorrowingAVolumeBatch(string market)
     {
@@ -33,7 +32,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void SameContractRenewalRetainsPriorEvidenceAndRequiresFiveNewCleanMinutes(string market)
     {
@@ -84,7 +82,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void BrokenDepthInvalidatesCurrentIntervalButNotClosedEvidence(string market)
     {
@@ -109,7 +106,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void DepthAloneAndLateStartsNeverQualifyOrMaskAnExecutionGap(string market)
     {
@@ -171,7 +167,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void DelayedTradeUsesLastStrictlyEarlierBookDespiteOvertakingUpdates(string market)
     {
@@ -209,7 +204,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void GrowwNeedsProvenScaleAndFiveCleanMinutesAndCannotCountBatches(string market)
     {
@@ -252,7 +246,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void NeitherOneMatchingCounterNorRepeatedPrintsCanProveGrowwScale(string market)
     {
@@ -277,7 +270,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void DelayedTradeCannotSkipWithdrawalUseFutureBookOrChangeClosedMinute(string market)
     {

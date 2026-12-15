@@ -5,13 +5,12 @@ namespace TradingSystem.ContractTests;
 public sealed class GrowwOptionFeedRecoveryTests
 {
     private static readonly DateTimeOffset Open = new(2026, 11, 11, 3, 45, 0, TimeSpan.Zero);
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     private static readonly string[] Channels = ["price", "depth"];
 
     [Theory]
     [InlineData("NIFTY", "price")]
     [InlineData("SENSEX", "depth")]
-    [InlineData("BANKNIFTY", "price")]
     public void RenewsOnlyTheStalledOptionChannelBeforeTheGlobalWatchdog(string market, string kind)
     {
         var groups = (from index in Markets

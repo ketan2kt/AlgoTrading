@@ -63,7 +63,7 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
         var date = new DateOnly(2026, 11, 4);
         var preOpen = new DateTimeOffset(2026, 11, 4, 9, 0, 0, TimeSpan.FromHours(5.5));
         pulse.Starting(date);
-        pulse.Subscribed(preOpen, 497, ["NIFTY", "SENSEX", "BANKNIFTY"]);
+        pulse.Subscribed(preOpen, 497, ["NIFTY", "SENSEX"]);
         Assert.False(pulse.Read(date, true).HasStalledMarket(preOpen.AddMinutes(15)));
         Assert.False(pulse.Read(date, true).HasStalledMarket(preOpen.AddMinutes(15).AddSeconds(30)));
         Assert.True(pulse.Read(date, true).HasStalledMarket(preOpen.AddMinutes(15).AddSeconds(31)));
@@ -74,7 +74,7 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
     {
         var pulse = new ResearchCapturePulse();
         var date = new DateOnly(2026, 11, 4);
-        string[] markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+        string[] markets = ["NIFTY", "SENSEX"];
         pulse.Starting(date);
         pulse.Subscribed(At, 497, markets);
         var now = At.AddSeconds(31);
@@ -188,7 +188,6 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
         pulse.Starting(date);
         pulse.Subscribed(At, 995);
         pulse.Received("NIFTY", At.AddSeconds(31));
-        pulse.Received("BANKNIFTY", At.AddSeconds(31));
         Assert.True(pulse.Read(date, true).HasStalledMarket(At.AddSeconds(31)));
         pulse.Received("SENSEX", At.AddSeconds(31));
         Assert.False(pulse.Read(date, true).HasStalledMarket(At.AddSeconds(31)));
@@ -268,7 +267,7 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
         Assert.Throws<ArgumentException>(() => GrowwHistoricalFeedTransport.SubscriptionCount(Enumerable.Repeat(Instrument, 501).ToArray()));
         Assert.Throws<ArgumentException>(() => GrowwHistoricalFeedTransport.SubscriptionCount([]));
         var date = new DateOnly(2026, 11, 4);
-        var markets = new[] { "NIFTY", "SENSEX", "BANKNIFTY" };
+        var markets = new[] { "NIFTY", "SENSEX" };
         var rows = new List<HistoricalFeedInstrument>();
         var token = 0;
         foreach (var market in markets)
@@ -276,7 +275,7 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
             var exchange = market == "SENSEX" ? "BSE" : "NSE";
             rows.Add(Instrument with { Market = market, Exchange = exchange, Segment = "CASH", TradingSymbol = market,
                 Type = InstrumentType.Index, ExchangeToken = (++token).ToString(System.Globalization.CultureInfo.InvariantCulture), StrikePrice = null, ExpiryDate = null });
-            if (market != "BANKNIFTY") rows.Add(Instrument with { Market = market, Exchange = exchange, TradingSymbol = market + "FUT",
+            rows.Add(Instrument with { Market = market, Exchange = exchange, TradingSymbol = market + "FUT",
                 Type = InstrumentType.Future, ExchangeToken = (++token).ToString(System.Globalization.CultureInfo.InvariantCulture), StrikePrice = null, ExpiryDate = date.AddDays(20) });
             for (var i = 0; i < 200; i++)
             foreach (var type in new[] { InstrumentType.CallOption, InstrumentType.PutOption })
@@ -285,10 +284,10 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
                     ExchangeToken = (++token).ToString(System.Globalization.CultureInfo.InvariantCulture) });
         }
         var plan = HistoricalFeedSubscriptionPlanner.Select(date, rows, 500, markets.ToDictionary(market => market, _ => 22000m));
-        Assert.Equal(497, plan.Count);
-        Assert.Equal(991, GrowwHistoricalFeedTransport.SubscriptionCount(plan));
+        Assert.Equal(500, plan.Count);
+        Assert.Equal(998, GrowwHistoricalFeedTransport.SubscriptionCount(plan));
         foreach (var market in markets)
-            Assert.Equal(164, plan.Count(row => row.Market == market && row.Type is InstrumentType.CallOption or InstrumentType.PutOption));
+            Assert.Equal(248, plan.Count(row => row.Market == market && row.Type is InstrumentType.CallOption or InstrumentType.PutOption));
     }
 
     [Fact]
@@ -300,19 +299,19 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
             new(market == "SENSEX" ? "BSE" : "NSE", option ? "FNO" : "CASH", market + (option ? "CE" : "")),
             new(100m, priceAt.ToUnixTimeMilliseconds(), 99m, units, 101m, 30L, null, null, null))
             { Source = "GrowwFeedSample", DepthSourceAtUtc = At });
-        Add("NIFTY", true, At); Add("SENSEX", true, At); Add("BANKNIFTY", false, At);
+        Add("NIFTY", true, At); Add("SENSEX", false, At);
         Assert.Empty(archive.ReadHealth(date).LastOptionWrittenAtByMarket);
         await archive.FlushBatchAsync(CancellationToken.None);
-        Assert.Equal(2, archive.ReadHealth(date).LastOptionWrittenAtByMarket.Count);
-        Assert.False(archive.ReadHealth(date).LastOptionWrittenAtByMarket.ContainsKey("BANKNIFTY"));
-        Add("BANKNIFTY", true, At.AddSeconds(-31));
-        Add("BANKNIFTY", true, At, 0L);
+        Assert.Single(archive.ReadHealth(date).LastOptionWrittenAtByMarket);
+        Assert.False(archive.ReadHealth(date).LastOptionWrittenAtByMarket.ContainsKey("SENSEX"));
+        Add("SENSEX", true, At.AddSeconds(-31));
+        Add("SENSEX", true, At, 0L);
         await archive.FlushBatchAsync(CancellationToken.None);
-        Assert.False(archive.ReadHealth(date).LastOptionWrittenAtByMarket.ContainsKey("BANKNIFTY"));
-        Assert.False(archive.ReadHealth(date).LastOptionSourceAtByMarket.ContainsKey("BANKNIFTY"));
-        Add("BANKNIFTY", true, At);
+        Assert.False(archive.ReadHealth(date).LastOptionWrittenAtByMarket.ContainsKey("SENSEX"));
+        Assert.False(archive.ReadHealth(date).LastOptionSourceAtByMarket.ContainsKey("SENSEX"));
+        Add("SENSEX", true, At);
         await archive.FlushBatchAsync(CancellationToken.None);
-        Assert.Equal(At, archive.ReadHealth(date).LastOptionSourceAtByMarket["BANKNIFTY"]);
+        Assert.Equal(At, archive.ReadHealth(date).LastOptionSourceAtByMarket["SENSEX"]);
     }
 
     private sealed class RecordingClock(DateTimeOffset at) : TimeProvider { public override DateTimeOffset GetUtcNow() => at; }

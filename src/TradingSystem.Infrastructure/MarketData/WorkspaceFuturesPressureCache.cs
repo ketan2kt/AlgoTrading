@@ -53,7 +53,7 @@ internal sealed class WorkspaceFuturesPressureCache(TimeProvider clock)
         DateTimeOffset? tradeAt, decimal? price, decimal? cumulative, decimal? quantity,
         DateTimeOffset? bookAt, decimal? bid, decimal? ask, int lotSize = 1)
     {
-        if (!InSession(received) || market is not ("nifty" or "bank-nifty" or "sensex") ||
+        if (!InSession(received) || market is not ("nifty" or "sensex") ||
             provider is not ("Upstox" or "Groww") || string.IsNullOrWhiteSpace(contract)) return false;
         lock (gate)
         {

@@ -27,8 +27,6 @@ public sealed class NormalMarketFailedEntryExitTests
     [Theory]
     [InlineData("nifty", Direction.Buy)]
     [InlineData("nifty", Direction.Sell)]
-    [InlineData("bank-nifty", Direction.Buy)]
-    [InlineData("bank-nifty", Direction.Sell)]
     public void ScaledCallAndPutReclaimsExitButNormalPullbacksAndPriorWinnersDoNot(string market, Direction direction)
     {
         // Synthetic scaled variants of the recorded structure, not Nifty/Bank Nifty trade history.
@@ -69,8 +67,6 @@ public sealed class NormalMarketFailedEntryExitTests
     [Theory]
     [InlineData("nifty", Direction.Buy)]
     [InlineData("nifty", Direction.Sell)]
-    [InlineData("bank-nifty", Direction.Buy)]
-    [InlineData("bank-nifty", Direction.Sell)]
     public void ReplayWiresSameExitAndPreservesStopsAndFreshness(string market, Direction direction)
     {
         var (bars, spot) = Structure(market, direction);

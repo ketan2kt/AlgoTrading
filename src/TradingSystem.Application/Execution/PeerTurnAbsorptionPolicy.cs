@@ -8,13 +8,12 @@ namespace TradingSystem.Application.Execution;
 public static class PeerTurnAbsorptionPolicy
 {
     public const int Minutes = 10;
-    public const int Banks = 5;
     public const int Leaders = 10;
 
     public static bool Rejected(IReadOnlyList<StrategyPriceBar> bars, Direction direction,
         DateTimeOffset end, int leaders, int firstSurges, int lastSurges)
     {
-        if (leaders is not (Banks or Leaders) || firstSurges < 0 || lastSurges < 0 ||
+        if (leaders != Leaders || firstSurges < 0 || lastSurges < 0 ||
             firstSurges > leaders || lastSurges > leaders || bars.Count < 5 ||
             direction is not (Direction.Buy or Direction.Sell)) return false;
         for (var i = 1; i <= 5; i++)

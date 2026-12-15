@@ -21,10 +21,8 @@ public sealed class DifferentiatedRunnerPolicyTests
     [Theory]
     [InlineData("nifty", "NIFTY", Direction.Buy)]
     [InlineData("sensex", "SENSEX", Direction.Buy)]
-    [InlineData("bank-nifty", "BANKNIFTY", Direction.Buy)]
     [InlineData("nifty", "NIFTY", Direction.Sell)]
     [InlineData("sensex", "SENSEX", Direction.Sell)]
-    [InlineData("bank-nifty", "BANKNIFTY", Direction.Sell)]
     public void CurrentTrendQualifiesBeforePartialDespiteTransitionEntryWithoutLoweringSavedStop(
         string market, string underlying, Direction direction)
     {
@@ -113,10 +111,8 @@ public sealed class DifferentiatedRunnerPolicyTests
     [Theory]
     [InlineData("nifty", "NIFTY", Direction.Buy)]
     [InlineData("sensex", "SENSEX", Direction.Buy)]
-    [InlineData("bank-nifty", "BANKNIFTY", Direction.Buy)]
     [InlineData("nifty", "NIFTY", Direction.Sell)]
     [InlineData("sensex", "SENSEX", Direction.Sell)]
-    [InlineData("bank-nifty", "BANKNIFTY", Direction.Sell)]
     public void AllAdaptersGiveConfirmedRemainderRoomButNeverLoosenExistingStop(
         string market, string underlying, Direction direction)
     {

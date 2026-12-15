@@ -197,7 +197,6 @@ public sealed class SwingOpportunityTests
     }
 
     [Theory]
-    [InlineData("BANKNIFTY")]
     [InlineData("SENSEX")]
     public void DelayedSwingWaitsForAffordableOpenWithoutUsingEarlierCandleLow(string market)
     {
@@ -218,7 +217,7 @@ public sealed class SwingOpportunityTests
     {
         var result = Replay([Price(26, 10, 14, 9, 13), Price(26, 13, 14, 12, 13, 20),
             Price(27, 14, 15, 13, 14), Price(28, 15, 16, 14, 15)],
-            new(Friction: .01m, EntryDelayMinutes: 5), marketName: "BANKNIFTY");
+            new(Friction: .01m, EntryDelayMinutes: 5), marketName: "SENSEX");
         var trade = Assert.Single(result.Trades);
         Assert.Equal("PendingExpired", trade.Outcome);
         Assert.Equal(Start.AddDays(28), trade.ReservedThrough);
@@ -250,10 +249,10 @@ public sealed class SwingOpportunityTests
     [Fact]
     public void PendingAdmissionCapsQuotedPriceAndMirrorsPutInvalidation()
     {
-        var plan = SwingEntryAdmission.PlanFor("BANKNIFTY")!;
+        var plan = SwingEntryAdmission.PlanFor("SENSEX")!;
         Assert.True(SwingEntryAdmission.Allows(plan, 100, 102));
         Assert.False(SwingEntryAdmission.Allows(plan, 100, 102.01m));
-        var put = new SwingSignal("BANKNIFTY", Start, "PE", "RangeEscape", 100, 105, 5, 110, null);
+        var put = new SwingSignal("SENSEX", Start, "PE", "RangeEscape", 100, 105, 5, 110, null);
         Assert.True(SwingEntryAdmission.Invalidated(put, 110));
         Assert.False(SwingEntryAdmission.Invalidated(put, 109));
     }
@@ -261,7 +260,7 @@ public sealed class SwingOpportunityTests
     [Fact]
     public void PendingPolicyRefusesCoarseOrMissingOpeningReference()
     {
-        var result = Replay([Price(26, 10, 12, 9, 11) with { IntervalMinutes = 30 }], marketName: "BANKNIFTY");
+        var result = Replay([Price(26, 10, 12, 9, 11) with { IntervalMinutes = 30 }], marketName: "SENSEX");
         Assert.Equal("EntryUnavailable", result.Trades[0].Outcome);
         Assert.Equal(0, result.ClosedNet);
     }
@@ -270,31 +269,9 @@ public sealed class SwingOpportunityTests
     public void PriceWaitDoesNotAdmitAnOriginallyIlliquidDecisionWindow()
     {
         var late = Price(26, 9, 10, 8, 9) with { At = new DateTimeOffset(Start.AddDays(26).ToDateTime(new TimeOnly(12, 0)), TimeSpan.FromHours(5.5)) };
-        var result = Replay([Price(26, 10, 11, 9, 10), late], new(EntryDelayMinutes: 5), marketName: "BANKNIFTY");
+        var result = Replay([Price(26, 10, 11, 9, 10), late], new(EntryDelayMinutes: 5), marketName: "SENSEX");
         Assert.Equal("EntryUnavailable", result.Trades[0].Outcome);
         Assert.Null(result.Trades[0].ReservedThrough);
     }
 
-    [Fact]
-    public void BankCheaperEntryCannotLowerTheDecisionStopOrExtendItsLoss()
-    {
-        var prices = new[] { Price(26, 10, 14, 9, 13), Price(26, 13, 14, 12, 13, 20),
-            Price(27, 10, 11, 9, 9.5m), Price(28, 12, 23, 12, 22) };
-        var result = Replay(prices, new(Friction: .01m, EntryDelayMinutes: 5), marketName: "BANKNIFTY");
-        var trade = result.Trades[0];
-        Assert.Equal("Stop", trade.Outcome);
-        Assert.Equal(9.191m, trade.EntryReceipt!.DecisionStopFloor);
-        Assert.Equal(9.191m * .99m, trade.Exit);
-        Assert.Equal(Price(27, 10, 11, 9, 9.5m).At, trade.Exited);
-    }
-
-    [Fact]
-    public void BankPendingPlanCannotReappearAfterAnEarlierSessionBrokeItsStop()
-    {
-        var prices = new[] { Price(26, 10, 14, 9, 13), Price(26, 13, 14, 8, 13, 20),
-            Price(27, 10, 11, 9.8m, 10), Price(28, 12, 23, 12, 22) };
-        var result = Replay(prices, new(Friction: .01m, EntryDelayMinutes: 5), marketName: "BANKNIFTY");
-        Assert.Equal("SetupInvalidated", result.Trades[0].Outcome);
-        Assert.Equal(0, result.Trades[0].Capital);
-    }
 }

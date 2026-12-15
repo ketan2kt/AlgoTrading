@@ -12,7 +12,7 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
 {
     private static DateTimeOffset Time(DateOnly tradingDate,int hour,int minute) =>
         new(tradingDate.ToDateTime(new TimeOnly(hour,minute)),TimeSpan.FromHours(5.5));
-    private static readonly string[] EngineKeys=["EngineEvidence.nifty.regular","EngineEvidence.sensex.regular","EngineEvidence.bank-nifty.regular"];
+    private static readonly string[] EngineKeys=["EngineEvidence.nifty.regular","EngineEvidence.sensex.regular"];
 
     public async Task<SessionPolicyReceipt?> ReceiptAsync(DateOnly tradingDate,CancellationToken token)
     {
@@ -30,8 +30,8 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
         if (receipt is not null && observedInputs is not null)
         {
             var audit = await observedInputs.AuditAsync(tradingDate, "all", token);
-            if (audit.Markets.Count == 3 && audit.Markets.Select(x => x.Market).Distinct(StringComparer.Ordinal).Count() == 3 &&
-                audit.Markets.All(x => x.Market is "nifty" or "sensex" or "bank-nifty" && x.InputIntegrity.SealedRecordedInputsIntact))
+            if (audit.Markets.Count == 2 && audit.Markets.Select(x => x.Market).Distinct(StringComparer.Ordinal).Count() == 2 &&
+                audit.Markets.All(x => x.Market is "nifty" or "sensex" && x.InputIntegrity.SealedRecordedInputsIntact))
                 return new(receipt) { ObservedOriginalPolicyInputs = true };
         }
         if (manifest is not null && HistoricalFeedCaptureEvidence.CoversWindow(manifest, tradingDate, start, end))
@@ -40,7 +40,7 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
         var nifty = await db.PaperTradeResults.AsNoTracking().CountAsync(r => r.ClosedAtUtc >= start &&
             r.ClosedAtUtc <= end && r.TradingSymbol.StartsWith("NIFTY"), token);
         var others = await db.MarketPaperPositions.AsNoTracking().CountAsync(p =>
-            (p.Market == "sensex" || p.Market == "bank-nifty") && p.OpenedAtUtc >= start && p.OpenedAtUtc <= end &&
+            (p.Market == "sensex") && p.OpenedAtUtc >= start && p.OpenedAtUtc <= end &&
             !p.Strategy.StartsWith("Hero Zero|") && !p.Strategy.StartsWith("Expansion Pair|"), token);
         var reason = manifest is null ? "No dated recorder manifest was available." :
             $"Recorder capture did not cover the full session: gaps={manifest.HasGaps}; " +
@@ -66,7 +66,7 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
             e.OccurredAtUtc>=start && e.OccurredAtUtc<=end)
             .Select(e=>new {e.EventType,e.OccurredAtUtc,e.Severity,e.DetailsJson}).ToArrayAsync(token);
         var evaluationCloses = new Dictionary<(string Market, DateTimeOffset StartedAt, DateTimeOffset BarOpen), DateTimeOffset>();
-        foreach (var row in heartbeat.Where(row => row.EventType is "EngineEvidence.sensex.regular" or "EngineEvidence.bank-nifty.regular"))
+        foreach (var row in heartbeat.Where(row => row.EventType is "EngineEvidence.sensex.regular"))
         {
             try
             {
@@ -83,7 +83,7 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
                     !period.TryGetInt32(out var seconds) || seconds is not (60 or 300)) continue;
                 var close = openAt.AddSeconds(seconds);
                 if (close <= row.OccurredAtUtc)
-                    evaluationCloses[(row.EventType == "EngineEvidence.sensex.regular" ? "sensex" : "bank-nifty",
+                    evaluationCloses[("sensex",
                         row.OccurredAtUtc, openAt)] = close;
             }
             catch (JsonException) { /* Fall back to actual fill timestamps, not an inferred candle interval. */ }
@@ -166,7 +166,7 @@ internal sealed class EfRecordedPaperSessionReader(TradingDbContext db,FileHisto
         if(executions.Any(g=>!results.ContainsKey(g.Key) && g.Any(e=>e.ClientReference.EndsWith("-ENTRY",StringComparison.Ordinal))))
             gaps.Add("Paper entry journal contains a source without a completed Nifty result.");
 
-        var positions=await db.MarketPaperPositions.AsNoTracking().Where(p=>(p.Market=="sensex" || p.Market=="bank-nifty") &&
+        var positions=await db.MarketPaperPositions.AsNoTracking().Where(p=>(p.Market=="sensex") &&
             p.OpenedAtUtc>=start && p.OpenedAtUtc<=end && !p.Strategy.StartsWith("Hero Zero|") &&
             !p.Strategy.StartsWith("Expansion Pair|")).ToArrayAsync(token);
         var ids=positions.Select(p=>p.ExecutionInstrumentId).Distinct().ToArray();

@@ -68,7 +68,7 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
         else
         {
         foreach (var date in dates)
-        foreach (var market in new[] { "nifty", "sensex", "bank-nifty" })
+        foreach (var market in new[] { "nifty", "sensex" })
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (progress is not null)
@@ -80,7 +80,7 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
             var cached = identity is null || checkpoints is null ? null : await checkpoints.ReadAsync(identity, cancellationToken);
             if (cached is not null)
             {
-                var expectedSymbol = market switch { "nifty" => "NIFTY", "sensex" => "SENSEX", _ => "BANKNIFTY" };
+                var expectedSymbol = market switch { "nifty" => "NIFTY", "sensex" => "SENSEX", _ => throw new ArgumentException("Unknown market") };
                 if (cached.Session.Date != date || cached.Session.IndexSymbol != expectedSymbol)
                     throw new InvalidDataException("Recovered replay checkpoint belongs to another market or date.");
                 slices.Add((date, cached.Session.IndexSymbol), cached);
@@ -142,7 +142,7 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
         void SimulationProgress(string stage) => progress?.Invoke(stage, cancellationToken).GetAwaiter().GetResult();
         var result = request.ObservedOriginalPolicyInputs
             ? HistoricalSharedPortfolioComparison.RunObservedOriginalPolicy(sessions, Original, Changed, execution, SimulationProgress, cancellationToken)
-            : HistoricalSharedPortfolioComparison.RunEligible(sessions, ["NIFTY", "SENSEX", "BANKNIFTY"],
+            : HistoricalSharedPortfolioComparison.RunEligible(sessions, ["NIFTY", "SENSEX"],
                 Original, Changed, execution, execution, dates, SimulationProgress, cancellationToken);
         var exclusions = result.Cohort.ExcludedDates.Select(value => new HistoricalReplayExcludedDate(value.Date,
             value.Reasons.Concat(slices.Values.Where(slice => slice.Session.Date == value.Date)
@@ -162,7 +162,7 @@ public sealed class HistoricalNormalReplayComparisonService(IHistoricalReplayArc
                 slices.Values.Any(x=>x.SessionPolicyFingerprint!=expected) ||
                 SessionPolicyReceipt.Create(receipt.Date,receipt.ObservedAt,receipt.BuildId,request.Baseline).Fingerprint!=expected ||
                 SessionPolicyReceipt.Create(receipt.Date,receipt.ObservedAt,receipt.BuildId,request.Proposal).Fingerprint!=expected)
-                fidelity=new("Inconclusive",0,0,["Captured build, settings or common three-market archive not verified."],[]);
+                fidelity=new("Inconclusive",0,0,["Captured build, settings or common two-market archive not verified."],[]);
             else if(result.Days.Count!=1)
             {
                 var actual = await recorded.ReadTradesAsync(request.From, cancellationToken);

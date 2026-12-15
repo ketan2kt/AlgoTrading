@@ -84,5 +84,15 @@ if (-not $ReviewOnly) {
     if ($qualifications.Count -ne 1) {
         throw 'Submit one decision-impact review in docs/strategy-reviews for the entire proposed change. See docs/strategy-review.md.'
     }
-    & "$PSScriptRoot/verify-strategy-promotion.ps1" -Path $qualifications[0]
+    $decision = Get-Content -LiteralPath $qualifications[0] -Raw | ConvertFrom-Json
+    if ($decision.kind -ceq 'market-retirement') {
+        if (($reviews.Count -ne 2) -or
+            $reviews -cnotcontains 'docs/entry-path-reviews/retire-bank-nifty-20261215.json' -or
+            $reviews -cnotcontains 'docs/entry-path-reviews/retire-bank-sensex-20261215.json') {
+            throw 'Retirement requires both remaining market reviews.'
+        }
+        & "$PSScriptRoot/verify-market-retirement.ps1" -Review $decision -Base $Base -Head $Head -WorkingTree:$WorkingTree
+    } else {
+        & "$PSScriptRoot/verify-strategy-promotion.ps1" -Path $qualifications[0]
+    }
 }

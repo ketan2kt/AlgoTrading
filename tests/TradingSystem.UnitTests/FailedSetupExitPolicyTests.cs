@@ -22,7 +22,6 @@ public sealed class FailedSetupExitPolicyTests
     }
 
     [Theory]
-    [InlineData("bank-nifty", "Bank index directional breakout")]
     [InlineData("sensex", "Sensex persistent directional thesis")]
     [InlineData("sensex", "Sensex controlled early pullback")]
     [InlineData("sensex", "Sensex range-edge rejection")]

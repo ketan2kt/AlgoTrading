@@ -14,10 +14,8 @@ internal sealed class EfEngineEvidenceReader(TradingDbContext db) : IEngineEvide
         var end = start.AddDays(1);
         return db.SystemEvents.AsNoTracking().Where(value => value.OccurredAtUtc >= start &&
             value.OccurredAtUtc < end &&
-            ((normalized == "ALL" && value.EventType.StartsWith("EngineEvidence.")) ||
-             (normalized == "NIFTY" && value.EventType.StartsWith("EngineEvidence.nifty.")) ||
-             (normalized == "SENSEX" && value.EventType.StartsWith("EngineEvidence.sensex.")) ||
-             (normalized == "BANKNIFTY" && value.EventType.StartsWith("EngineEvidence.bank-nifty."))));
+            (((normalized == "ALL" || normalized == "NIFTY") && value.EventType.StartsWith("EngineEvidence.nifty.")) ||
+             ((normalized == "ALL" || normalized == "SENSEX") && value.EventType.StartsWith("EngineEvidence.sensex."))));
     }
 
     public async Task<EngineEvidencePage> ReadAsync(DateOnly tradingDate, string market,

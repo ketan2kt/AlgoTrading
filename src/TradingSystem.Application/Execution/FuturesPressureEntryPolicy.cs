@@ -12,7 +12,7 @@ public static class FuturesPressureEntryPolicy
 
     private static bool Trusted(string market, PressureWindow? frame, DateTimeOffset end) =>
         frame is { Flips: >= 0 and < 3 } && frame.QualifiedAt(end) &&
-        market is "nifty" or "bank-nifty" or "sensex" && frame.Market == market;
+        market is "nifty" or "sensex" && frame.Market == market;
 
     public static EarlyContinuationDecision? Turn(string market, IReadOnlyList<StrategyPriceBar> bars,
         PressureWindow? frame, decimal vwap = 0)

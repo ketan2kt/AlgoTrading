@@ -7,7 +7,7 @@ import { WorkspaceIndexQuote, WorkspaceValuationSnapshot } from './workspace-val
 
 @Injectable({ providedIn: 'root' })
 export class TradingWorkspaceService {
-  private static readonly markets = ['nifty', 'sensex', 'bank-nifty'];
+  private static readonly markets = ['nifty', 'sensex'];
   private readonly http = inject(HttpClient);
   private readonly updates = new Subject<TradingWorkspaceSnapshot>();
   private readonly valuations = new Subject<WorkspaceValuationSnapshot>();

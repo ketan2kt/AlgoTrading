@@ -20,7 +20,7 @@ internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock, WorkspaceFutu
     public void Observe(GrowwQuoteRequest request, GrowwQuote quote, DateTimeOffset receivedAtUtc)
     {
         var market = request.Segment == "CASH" ? (request.Exchange, request.TradingSymbol) switch
-        { ("NSE", "NIFTY") => "nifty", ("NSE", "BANKNIFTY") => "bank-nifty", ("BSE", "SENSEX") => "sensex", _ => null } : null;
+        { ("NSE", "NIFTY") => "nifty", ("BSE", "SENSEX") => "sensex", _ => null } : null;
         if (market is not null && (GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) ?? quote.ObservedAtUtc) is { } source)
             Observe(market, quote.LastPrice, quote.Source, source, receivedAtUtc);
     }

@@ -23,7 +23,7 @@ try
     var requests = JsonSerializer.Deserialize<Plan[]>(await File.ReadAllTextAsync(args[1]), json)
         ?? throw new InvalidDataException("A bounded research plan is required.");
     var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).DateTime);
-    if (requests.Length is < 1 or > 9 || requests.Any(p => p.Market is not ("nifty" or "bank-nifty" or "sensex") ||
+    if (requests.Length is < 1 or > 9 || requests.Any(p => p.Market is not ("nifty" or "sensex") ||
             p.Date.Year < 2020 || p.Date >= today || p.ReferencePrice <= 0m))
         throw new InvalidDataException("Only1–9 completed dated index plans with explicit positive reference prices are permitted.");
     var configuration = new ConfigurationBuilder().SetBasePath(Path.GetFullPath(args[0]))
@@ -56,7 +56,7 @@ try
     foreach (var plan in requests)
     {
         var exchange = plan.Market == "sensex" ? "BSE" : "NSE";
-        var underlying = plan.Market switch { "nifty" => "NIFTY", "bank-nifty" => "BANKNIFTY", _ => "SENSEX" };
+        var underlying = plan.Market switch { "nifty" => "NIFTY", _ => "SENSEX" };
         var expiries = new List<DateOnly>();
         var month = new DateOnly(plan.Date.Year, plan.Date.Month, 1);
         for (var offset = 0; offset < 3 && !expiries.Any(e => e > plan.Date); offset++)

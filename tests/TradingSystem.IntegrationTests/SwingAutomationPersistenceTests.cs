@@ -19,7 +19,7 @@ namespace TradingSystem.IntegrationTests;
 public sealed class SwingAutomationPersistenceTests
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static readonly int[] ExitQuantities = [60,30];
+    private static readonly int[] ExitQuantities = [40,20];
     [DockerFact]
     public async Task AllMarketsReuseLotsPersistAcrossRestartAndExitWithoutTouchingIntraday()
     {
@@ -29,7 +29,7 @@ public sealed class SwingAutomationPersistenceTests
         {
             await f.Worker.CycleAsync(market,default);
             var first=await f.Worker.ReadAsync(market,default);var position=Assert.Single(first.Positions);
-            Assert.Equal(market=="NIFTY"?130:market=="BANKNIFTY"?90:80,position.Quantity);
+            Assert.Equal(market=="NIFTY"?130:80,position.Quantity);
             Assert.Equal("Active",position.Status);Assert.Equal(101m*1.005m,position.Entry);
             await f.Worker.CycleAsync(market,default); // same signal cannot duplicate
             Assert.Single((await f.Worker.ReadAsync(market,default)).Positions);
@@ -44,7 +44,7 @@ public sealed class SwingAutomationPersistenceTests
             Assert.Null(p.AverageExit);
             Assert.StartsWith(v.State.Market, p.Contract, StringComparison.Ordinal);
         });
-        f.Kill.Active=true;f.Lots.Value=new(10,10,BankNiftyLots:10);
+        f.Kill.Active=true;f.Lots.Value=new(10,10);
         f.Clock.Now=f.Clock.Now.AddDays(1);f.Data.Bid=220;f.Data.Ask=221;
         using var restarted=f.NewWorker();
         foreach(var market in SwingOpportunityScanner.Markets)
@@ -52,12 +52,12 @@ public sealed class SwingAutomationPersistenceTests
             await restarted.CycleAsync(market,default);
             var p=Assert.Single((await restarted.ReadAsync(market,default)).Positions);
             Assert.Equal("SwingTarget",p.Status);Assert.True(p.Costs>0);Assert.True(p.NetPnl>0);
-            Assert.NotEqual(10*(market=="NIFTY"?65:market=="BANKNIFTY"?30:20),p.Quantity);
+            Assert.NotEqual(10*(market=="NIFTY"?65:20),p.Quantity);
         }
         await using var scope=f.Services.CreateAsyncScope();var db=scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-        Assert.Equal(3,await db.MarketPaperPositions.CountAsync(x=>x.Market.StartsWith("swing-")));
-        Assert.Equal("Active",(await db.MarketPaperPositions.SingleAsync(x=>x.Market=="bank-nifty")).Status);
-        Assert.Equal(3,await db.MarketStrategyAudits.CountAsync(x=>x.Outcome=="SwingEntryAdmitted"));
+        Assert.Equal(2,await db.MarketPaperPositions.CountAsync(x=>x.Market.StartsWith("swing-")));
+        Assert.Equal("Active",(await db.MarketPaperPositions.SingleAsync(x=>x.Market=="sensex")).Status);
+        Assert.Equal(2,await db.MarketStrategyAudits.CountAsync(x=>x.Outcome=="SwingEntryAdmitted"));
         var intradayReport = await new EfPaperTradingReportReader(db, f.Clock).GetAsync(30, default);
         Assert.Empty(intradayReport.Trades); // swing outcomes stay in the separate swing book
     }
@@ -65,26 +65,25 @@ public sealed class SwingAutomationPersistenceTests
     [DockerFact]
     public async Task StaleQuotesAndKillSwitchPreventEntriesAndConcurrentCyclesCannotDuplicate()
     {
-        await using var f=await Fixture.CreateAsync();await f.SeedAsync("BANKNIFTY");
-        f.Data.Stale=true;await f.Worker.CycleAsync("BANKNIFTY",default);
-        Assert.Empty((await f.Worker.ReadAsync("BANKNIFTY",default)).Positions);
-        f.Data.Stale=false;f.Kill.Active=true;await f.Worker.CycleAsync("BANKNIFTY",default);
-        Assert.Empty((await f.Worker.ReadAsync("BANKNIFTY",default)).Positions);
+        await using var f=await Fixture.CreateAsync();await f.SeedAsync("SENSEX");
+        f.Data.Stale=true;await f.Worker.CycleAsync("SENSEX",default);
+        Assert.Empty((await f.Worker.ReadAsync("SENSEX",default)).Positions);
+        f.Data.Stale=false;f.Kill.Active=true;await f.Worker.CycleAsync("SENSEX",default);
+        Assert.Empty((await f.Worker.ReadAsync("SENSEX",default)).Positions);
         f.Kill.Active=false;using var second=f.NewWorker();
-        await Task.WhenAll(f.Worker.CycleAsync("BANKNIFTY",default),second.CycleAsync("BANKNIFTY",default));
-        Assert.Single((await f.Worker.ReadAsync("BANKNIFTY",default)).Positions);
+        await Task.WhenAll(f.Worker.CycleAsync("SENSEX",default),second.CycleAsync("SENSEX",default));
+        Assert.Single((await f.Worker.ReadAsync("SENSEX",default)).Positions);
     }
 
     [DockerFact]
-    public async Task SharedPremiumCapitalCeilingReducesOnlyWholeLotsAcrossTheThreeSwingBooks()
+    public async Task SharedPremiumCapitalCeilingReducesOnlyWholeLotsAcrossBothSwingBooks()
     {
-        await using var f=await Fixture.CreateAsync(25000);
-        foreach(var market in new[]{"NIFTY","BANKNIFTY","SENSEX"})
+        await using var f=await Fixture.CreateAsync(16000);
+        foreach(var market in new[]{"NIFTY","SENSEX"})
         { await f.SeedAsync(market);await f.Worker.CycleAsync(market,default); }
         var n=Assert.Single((await f.Worker.ReadAsync("NIFTY",default)).Positions);
-        var b=Assert.Single((await f.Worker.ReadAsync("BANKNIFTY",default)).Positions);
         var s=Assert.Single((await f.Worker.ReadAsync("SENSEX",default)).Positions);
-        Assert.Equal(20,s.Quantity);Assert.True(n.Quantity*n.Entry+b.Quantity*b.Entry+s.Quantity*s.Entry<=25000);
+        Assert.Equal(20,s.Quantity);Assert.True(n.Quantity*n.Entry+s.Quantity*s.Entry<=16000);
     }
 
     [DockerFact]
@@ -94,14 +93,14 @@ public sealed class SwingAutomationPersistenceTests
         foreach(var market in SwingOpportunityScanner.Markets)
         {
             await f.SeedAsync(market);
-            var lot=market=="NIFTY"?65:market=="SENSEX"?20:30;
+            var lot=market=="NIFTY"?65:20;
             f.Data.BidDepthOverride=lot;
             f.Data.AskDepthOverride=lot*2L;
             await f.Worker.CycleAsync(market,default);
             var position=Assert.Single((await f.Worker.ReadAsync(market,default)).Positions);
             Assert.Equal(lot,position.Quantity);
             Assert.Equal("Active",position.Status);
-            var configuredLots=market=="BANKNIFTY"?3:market=="SENSEX"?4:2;
+            var configuredLots=market=="SENSEX"?4:2;
             Assert.Contains($"Sized to 1 of {configuredLots} configured lots",(await f.Worker.ReadAsync(market,default)).State.Detail);
             f.Data.BidDepthOverride=null;f.Data.AskDepthOverride=null;
         }
@@ -110,36 +109,36 @@ public sealed class SwingAutomationPersistenceTests
     [DockerFact]
     public async Task LessThanOneWholeLotOnEitherBookSideKeepsSignalPending()
     {
-        await using var f=await Fixture.CreateAsync();await f.SeedAsync("BANKNIFTY");
-        f.Data.BidDepthOverride=29;f.Data.AskDepthOverride=300;
-        await f.Worker.CycleAsync("BANKNIFTY",default);
-        var result=await f.Worker.ReadAsync("BANKNIFTY",default);
+        await using var f=await Fixture.CreateAsync();await f.SeedAsync("SENSEX");
+        f.Data.BidDepthOverride=19;f.Data.AskDepthOverride=300;
+        await f.Worker.CycleAsync("SENSEX",default);
+        var result=await f.Worker.ReadAsync("SENSEX",default);
         Assert.Empty(result.Positions);
         Assert.Equal("Pending",result.State.Status);
-        Assert.Contains("need 30 units; bid 29, ask 300",result.State.Detail);
+        Assert.Contains("need 20 units; bid 19, ask 300",result.State.Detail);
     }
 
     [DockerFact]
     public async Task ExitTriggerStaysLatchedThroughThinDepthAndPriceRecoveryAfterRestart()
     {
-        await using var f=await Fixture.CreateAsync();await f.SeedAsync("BANKNIFTY");await f.Worker.CycleAsync("BANKNIFTY",default);
-        f.Data.Bid=220;f.Data.Ask=221;f.Data.Depth=30;f.Clock.Now=f.Clock.Now.AddSeconds(5);
-        await f.Worker.CycleAsync("BANKNIFTY",default);
-        var partial=Assert.Single((await f.Worker.ReadAsync("BANKNIFTY",default)).Positions);
-        Assert.Equal(60,partial.RemainingQuantity);Assert.Equal("Active",partial.Status);
-        await f.Worker.CycleAsync("BANKNIFTY",default); // no reuse of the same observed liquidity
-        Assert.Equal(60,Assert.Single((await f.Worker.ReadAsync("BANKNIFTY",default)).Positions).RemainingQuantity);
+        await using var f=await Fixture.CreateAsync();f.Lots.Value=new(2,3);await f.SeedAsync("SENSEX");await f.Worker.CycleAsync("SENSEX",default);
+        f.Data.Bid=220;f.Data.Ask=221;f.Data.Depth=20;f.Clock.Now=f.Clock.Now.AddSeconds(5);
+        await f.Worker.CycleAsync("SENSEX",default);
+        var partial=Assert.Single((await f.Worker.ReadAsync("SENSEX",default)).Positions);
+        Assert.Equal(40,partial.RemainingQuantity);Assert.Equal("Active",partial.Status);
+        await f.Worker.CycleAsync("SENSEX",default); // no reuse of the same observed liquidity
+        Assert.Equal(40,Assert.Single((await f.Worker.ReadAsync("SENSEX",default)).Positions).RemainingQuantity);
         f.Data.Bid=120;f.Data.Ask=121;using var restart=f.NewWorker();
-        f.Clock.Now=f.Clock.Now.AddSeconds(5);await restart.CycleAsync("BANKNIFTY",default);
-        f.Clock.Now=f.Clock.Now.AddSeconds(5);await restart.CycleAsync("BANKNIFTY",default);
-        var closed=Assert.Single((await restart.ReadAsync("BANKNIFTY",default)).Positions);
+        f.Clock.Now=f.Clock.Now.AddSeconds(5);await restart.CycleAsync("SENSEX",default);
+        f.Clock.Now=f.Clock.Now.AddSeconds(5);await restart.CycleAsync("SENSEX",default);
+        var closed=Assert.Single((await restart.ReadAsync("SENSEX",default)).Positions);
         Assert.Equal("SwingTarget",closed.Status);Assert.Equal(0,closed.RemainingQuantity);
-        var expectedCosts=PaperTradingCostModel.CalculateOptionCharges([new(PaperOptionTransactionSide.Buy,101.505m,90),new(PaperOptionTransactionSide.Sell,218.9m,30)]).Total+
-            2*PaperTradingCostModel.CalculateOptionCharges([new(PaperOptionTransactionSide.Sell,119.4m,30)]).Total;
+        var expectedCosts=PaperTradingCostModel.CalculateOptionCharges([new(PaperOptionTransactionSide.Buy,101.505m,60),new(PaperOptionTransactionSide.Sell,218.9m,20)], "BSE").Total+
+            2*PaperTradingCostModel.CalculateOptionCharges([new(PaperOptionTransactionSide.Sell,119.4m,20)], "BSE").Total;
         Assert.Equal(expectedCosts,closed.Costs);
-        Assert.Equal((218.9m-101.505m)*30+2*(119.4m-101.505m)*30-expectedCosts,closed.NetPnl);
+        Assert.Equal((218.9m-101.505m)*20+2*(119.4m-101.505m)*20-expectedCosts,closed.NetPnl);
         var history = await restart.ReadAllAsync(default);
-        var saved = Assert.Single(history.Single(x => x.State.Market == "BANKNIFTY").Positions);
+        var saved = Assert.Single(history.Single(x => x.State.Market == "SENSEX").Positions);
         Assert.Equal((218.9m + 2 * 119.4m) / 3, saved.AverageExit!.Value, 8);
         Assert.Equal(closed.NetPnl, saved.NetPnl);
         Assert.NotNull(saved.Exited);
@@ -148,14 +147,14 @@ public sealed class SwingAutomationPersistenceTests
     [DockerFact]
     public async Task OvernightStopsRenewOnceAndOpeningGapRetriesOnlyConfirmedPartialRemainder()
     {
-        await using var f=await Fixture.CreateAsync();await f.SeedAsync("BANKNIFTY");
+        await using var f=await Fixture.CreateAsync();await f.SeedAsync("SENSEX");
         await using var scope=f.Services.CreateAsyncScope();var db=scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var option=await db.Instruments.SingleAsync(x=>x.Type==InstrumentType.CallOption);
-        var paper=new MarketPaperPosition(Guid.NewGuid(),"swing-bank-nifty",option.Id,option.Id,"Swing|BaseRecovery",Direction.Buy,60,100,70,200,f.Clock.Now.AddDays(-3));
-        var intent=new LiveExecutionIntent(Guid.NewGuid(),"MARKET_POSITION",paper.Id,"BANK-NIFTY",option.Id,Direction.Buy,60,100,70,200,"LE1234567890123456",f.Clock.Now.AddDays(-3),isSwing:true);
-        intent.Filled(60,100);intent.Protected("old-stop",f.Clock.Now.AddDays(-3));
+        var paper=new MarketPaperPosition(Guid.NewGuid(),"swing-sensex",option.Id,option.Id,"Swing|BaseRecovery",Direction.Buy,40,100,70,200,f.Clock.Now.AddDays(-3));
+        var intent=new LiveExecutionIntent(Guid.NewGuid(),"MARKET_POSITION",paper.Id,"SENSEX",option.Id,Direction.Buy,40,100,70,200,"LE1234567890123456",f.Clock.Now.AddDays(-3),isSwing:true);
+        intent.Filled(40,100);intent.Protected("old-stop",f.Clock.Now.AddDays(-3));
         db.MarketPaperPositions.Add(paper);db.LiveExecutionIntents.Add(intent);await db.SaveChangesAsync();
-        var broker=new ExecutionBroker(f.Clock,option){Held=60};using var wake=new LiveExecutionWakeSignal();
+        var broker=new ExecutionBroker(f.Clock,option){Held=40};using var wake=new LiveExecutionWakeSignal();
         using var live=new AutomaticLiveExecutionService(f.Services.GetRequiredService<IServiceScopeFactory>(),broker,wake,
             Options.Create(new LiveExecutionOptions()),f.Clock,NullLogger<AutomaticLiveExecutionService>.Instance);
         await live.RenewSwingProtectionCoreAsync(db,default);
@@ -163,7 +162,7 @@ public sealed class SwingAutomationPersistenceTests
         await live.RenewSwingProtectionCoreAsync(db,default);Assert.Single(broker.Stops);
         f.Clock.Now=f.Clock.Now.AddDays(1);f.Data.Bid=60;f.Data.Ask=61;broker.Partial=true;
         await live.RenewSwingProtectionCoreAsync(db,default);
-        Assert.Equal("SwingExitReady",intent.Status);Assert.Equal(30,intent.FilledQuantity);
+        Assert.Equal("SwingExitReady",intent.Status);Assert.Equal(20,intent.FilledQuantity);
         broker.Partial=false;await live.RenewSwingProtectionCoreAsync(db,default);
         Assert.Equal("Closed",intent.Status);Assert.Equal(ExitQuantities,broker.Sales.Select(x=>x.Quantity));
         Assert.Equal("Active",paper.Status); // broker reconciliation must not rewrite paper outcomes
@@ -172,14 +171,14 @@ public sealed class SwingAutomationPersistenceTests
     [DockerFact]
     public async Task UnknownGapSellSurvivesRestartWithoutASecondSubmission()
     {
-        await using var f=await Fixture.CreateAsync();await f.SeedAsync("BANKNIFTY");
+        await using var f=await Fixture.CreateAsync();await f.SeedAsync("SENSEX");
         await using var scope=f.Services.CreateAsyncScope();var db=scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var option=await db.Instruments.SingleAsync(x=>x.Type==InstrumentType.CallOption);
-        var paper=new MarketPaperPosition(Guid.NewGuid(),"swing-bank-nifty",option.Id,option.Id,"Swing|BaseRecovery",Direction.Buy,60,100,70,200,f.Clock.Now.AddDays(-3));
-        var intent=new LiveExecutionIntent(Guid.NewGuid(),"MARKET_POSITION",paper.Id,"BANK-NIFTY",option.Id,Direction.Buy,60,100,70,200,"LE1234567890123456",f.Clock.Now.AddDays(-3),isSwing:true);
-        intent.Filled(60,100);intent.Protected("old-stop",f.Clock.Now.AddDays(-3));
+        var paper=new MarketPaperPosition(Guid.NewGuid(),"swing-sensex",option.Id,option.Id,"Swing|BaseRecovery",Direction.Buy,40,100,70,200,f.Clock.Now.AddDays(-3));
+        var intent=new LiveExecutionIntent(Guid.NewGuid(),"MARKET_POSITION",paper.Id,"SENSEX",option.Id,Direction.Buy,40,100,70,200,"LE1234567890123456",f.Clock.Now.AddDays(-3),isSwing:true);
+        intent.Filled(40,100);intent.Protected("old-stop",f.Clock.Now.AddDays(-3));
         db.MarketPaperPositions.Add(paper);db.LiveExecutionIntents.Add(intent);await db.SaveChangesAsync();
-        var broker=new ExecutionBroker(f.Clock,option){Held=60,Unknown=true};using var wake=new LiveExecutionWakeSignal();
+        var broker=new ExecutionBroker(f.Clock,option){Held=40,Unknown=true};using var wake=new LiveExecutionWakeSignal();
         using var live=new AutomaticLiveExecutionService(f.Services.GetRequiredService<IServiceScopeFactory>(),broker,wake,Options.Create(new LiveExecutionOptions()),f.Clock,NullLogger<AutomaticLiveExecutionService>.Instance);
         f.Data.Bid=60;f.Data.Ask=61;
         await Assert.ThrowsAsync<BrokerOrderOutcomeUnknownException>(()=>live.RenewSwingProtectionCoreAsync(db,default));
@@ -192,10 +191,9 @@ public sealed class SwingAutomationPersistenceTests
     {public DateTimeOffset Now=new(2026,11,30,4,0,0,TimeSpan.Zero);public override DateTimeOffset GetUtcNow()=>Now;}
     private sealed class Lots:ITradingLotConfigurationService
     {
-        public TradingLotConfiguration Value=new(2,4,BankNiftyLots:3);
+        public TradingLotConfiguration Value=new(2,4);
         public Task<TradingLotConfiguration> GetAsync(CancellationToken t)=>Task.FromResult(Value);
         public Task<TradingLotConfiguration> SetAsync(int n,int s,string a,CancellationToken t)=>throw new NotSupportedException();
-        public Task<TradingLotConfiguration> SetAsync(int n,int s,int b,string a,CancellationToken t)=>throw new NotSupportedException();
     }
     private sealed class Kill:IPaperKillSwitchService,IPaperDailyLossOverrideService
     {
@@ -273,7 +271,7 @@ public sealed class SwingAutomationPersistenceTests
                     {SpotForDouble=60700,EntryBoundary=59750,SignalSpot=60500,DailyRange=1600}],1,1,[])
                 {SessionDates=[new(2026,11,27)],CompletedDays=[new(new(2026,11,27),60000,61000,59000,60500,10000,0)]};
             db.ApplicationSettings.Add(new(Guid.NewGuid(),TradingMode.Paper,"SwingAutomaticScan:"+market,JsonSerializer.Serialize(board,Json),Clock.Now));
-            if(market=="BANKNIFTY")db.MarketPaperPositions.Add(new(Guid.NewGuid(),"bank-nifty",index.Id,option.Id,"intraday",Direction.Buy,30,100,90,120,Clock.Now));
+            if(market=="SENSEX")db.MarketPaperPositions.Add(new(Guid.NewGuid(),"sensex",index.Id,option.Id,"intraday",Direction.Buy,30,100,90,120,Clock.Now));
             await db.SaveChangesAsync();
         }
         public async ValueTask DisposeAsync()

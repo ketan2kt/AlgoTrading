@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('nifty', 'sensex', 'bank-nifty')]
+    [ValidateSet('nifty', 'sensex')]
     [string]$Market,
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d{4}-\d{2}-\d{2}$')]
@@ -28,7 +28,7 @@ $sessionCounts = [System.Collections.Generic.List[object]]::new()
 for ($date = $start; $date.DayNumber -le $end.DayNumber; $date = $date.AddDays(1)) {
     if ($date.DayOfWeek -in @([DayOfWeek]::Saturday, [DayOfWeek]::Sunday)) { continue }
     $day = $date.ToString('yyyy-MM-dd')
-    $queryMarket = if ($Market -eq 'bank-nifty') { 'all' } else { $Market }
+    $queryMarket = $Market
     $json = & (Join-Path $PSScriptRoot 'tasks.ps1') analysis -Date $day -Market $queryMarket
     $report = $json | ConvertFrom-Json
     if ($report.tradingDate -ne $day) { throw "Unexpected report date for $day." }

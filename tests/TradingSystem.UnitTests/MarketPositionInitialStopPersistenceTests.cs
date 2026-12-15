@@ -25,7 +25,7 @@ public sealed class MarketPositionInitialStopPersistenceTests
         Assert.Contains("ADD \"InitialStopLoss\" numeric(18,4);", sql, StringComparison.Ordinal);
         Assert.Contains("ADD \"BankNiftyTrailFloorNet\" numeric(18,4);", sql, StringComparison.Ordinal);
         Assert.True(db.Model.FindEntityType(typeof(MarketPaperPosition))!
-            .FindProperty(nameof(MarketPaperPosition.BankNiftyTrailFloorNet))!.IsNullable);
+            .FindProperty("LegacyTrailFloorNet")!.IsNullable);
         Assert.DoesNotContain("UPDATE trading.market_paper_positions", sql, StringComparison.OrdinalIgnoreCase);
     }
 }

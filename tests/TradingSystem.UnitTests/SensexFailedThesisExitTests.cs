@@ -63,7 +63,6 @@ public sealed class SensexFailedThesisExitTests
     [InlineData("nifty", Strategy)]
     [InlineData("sensex", "Hero Zero|example")]
     [InlineData("sensex", "Expansion Pair|example")]
-    [InlineData("bank-nifty", "PaperOnly|Pyramid|example")]
     public void PathsOutsideRegularSensexAndBankNiftyDoNotUseThisReclaimExit(string market, string strategy) =>
         Assert.False(Evaluate(market: market, strategy: strategy).ShouldExit);
 

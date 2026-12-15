@@ -27,7 +27,6 @@ public sealed class LiveExternalExitTests
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANK-NIFTY")]
     public async Task FullManualExitCancelsOnlyOwnedStopAndIsIdempotent(string market)
     {
         var i = Intent(market); var initial = Snapshot(100, 0);

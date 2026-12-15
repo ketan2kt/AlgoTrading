@@ -77,7 +77,7 @@ internal static class LiveFillPnl
             return new("Not filled","Rejected without a recorded fill.");
         if (intent.Status!="Closed") return new(intent.Status=="Protected" ? "Open" : "Incomplete",
             "Not a confirmed closed live position ("+intent.Status+"). Excluded from closed-trade P&L.");
-        if (intent.Direction!=Direction.Buy || intent.Market is not ("NIFTY" or "SENSEX" or "BANK-NIFTY"))
+        if (intent.Direction!=Direction.Buy || intent.Market is not ("NIFTY" or "SENSEX"))
             return Gap("Unsupported market or direction.");
         var orders=observed.Where(x=>x.Qty!=0).ToArray();
         if (orders.Any(x=>string.IsNullOrWhiteSpace(x.Order) || x.Qty is not > 0 || x.Price is not > 0 || x.Priced!=x.Qty))

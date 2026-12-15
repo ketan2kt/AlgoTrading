@@ -21,7 +21,7 @@ public sealed record DailyFollowUpPrice(int HorizonMinutes, DateTimeOffset At, d
 // turn sampled follow-ups into fills, or subtract fees from a gross peak twice.
 public static class DailyProfitReviewBuilder
 {
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     private static readonly string[] ReasonFields = ["supportingReasons", "reasons", "reasoning"];
     private static readonly string[] TimingFlags = ["staleCandleHypothesis", "extendedHypothesis", "limitedRoomHypothesis"];
     public static DailyProfitReview Build(IReadOnlyList<DailyTradingTrade> trades,

@@ -25,14 +25,12 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     ILogger<GrowwSensexFuturesMarketDataService> logger) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
-    private readonly Dictionary<string, DateTimeOffset> lastBankQuoteUtc = new(StringComparer.OrdinalIgnoreCase);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!options.Value.Enabled) return;
         await Task.WhenAll(RunQuotesAsync(stoppingToken),
-            RunMinutesAsync(TradingMarketCatalog.Sensex, stoppingToken),
-            RunMinutesAsync(TradingMarketCatalog.BankNifty, stoppingToken));
+            RunMinutesAsync(TradingMarketCatalog.Sensex, stoppingToken));
     }
 
     private async Task RunQuotesAsync(CancellationToken stoppingToken)
@@ -44,20 +42,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 var now = timeProvider.GetUtcNow();
                 if (IsMarketWindow(now))
                 {
-                    // One provider/contract failure must not suppress the other
-                    // market's confirmation feed for the entire polling cycle.
-                    await FuturesFeedPollingCycle.RunAsync(async market =>
-                    {
-                        if (market.Code == TradingMarketCatalog.BankNifty.Code &&
-                            lastBankQuoteUtc.TryGetValue(market.Code, out var last) &&
-                            now - last < TimeSpan.FromSeconds(30)) return;
-                        try { await ProcessAsync(market, now, stoppingToken); }
-                        finally
-                        {
-                            if (market.Code == TradingMarketCatalog.BankNifty.Code)
-                                lastBankQuoteUtc[market.Code] = timeProvider.GetUtcNow();
-                        }
-                    }, exception => LogPollingFailed(logger, exception), stoppingToken);
+                    await FuturesFeedPollingCycle.RunAsync(market => ProcessAsync(market, now, stoppingToken), exception => LogPollingFailed(logger, exception), stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }

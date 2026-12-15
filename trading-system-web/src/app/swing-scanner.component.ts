@@ -15,8 +15,8 @@ export class SwingScannerComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly previousFocus=typeof document==='undefined' ? null : document.activeElement as HTMLElement|null;
   private request?:Subscription;
   private timer?:ReturnType<typeof setInterval>;
-  protected readonly markets:{code:SwingMarket;name:string}[]=[{code:'NIFTY',name:'Nifty'},{code:'BANKNIFTY',name:'Bank Nifty'},{code:'SENSEX',name:'Sensex'}];
-  protected market:SwingMarket='BANKNIFTY';
+  protected readonly markets:{code:SwingMarket;name:string}[]=[{code:'NIFTY',name:'Nifty'},{code:'SENSEX',name:'Sensex'}];
+  protected market:SwingMarket='NIFTY';
   private readonly snapshots=new Map<SwingMarket,SwingAutomationView>();
   protected history=false;
   protected loading=false;

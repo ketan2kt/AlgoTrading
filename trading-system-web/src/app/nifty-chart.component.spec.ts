@@ -40,7 +40,7 @@ describe('shared index chart indicators',()=>{
     candles:Array.from({length:60},(_,i)=>({openTimeUtc:new Date(Date.parse('2026-11-19T03:45:00Z')+i*60000).toISOString(),
       intervalSeconds:60,open:100+offset+i,close:100+offset+i,high:101+offset+i,low:99+offset+i,volume:0,isClosed:true}))
   } as unknown as TradingWorkspaceSnapshot);
-  it.each(['nifty','sensex','bank-nifty'])('updates %s live price without rebuilding candles; expires and reconnects honestly',market=>{
+  it.each(['nifty','sensex'])('updates %s live price without rebuilding candles; expires and reconnects honestly',market=>{
     const fixture=TestBed.createComponent(NiftyChartComponent),now=Date.parse('2026-11-19T05:00:00Z');
     const view=snapshot(market);fixture.componentRef.setInput('snapshot',view);
     fixture.componentRef.setInput('displayNow',now);fixture.detectChanges();
@@ -67,7 +67,7 @@ describe('shared index chart indicators',()=>{
     expect(series.applyOptions).toHaveBeenLastCalledWith({lastValueVisible:false,priceLineVisible:false});
     expect(view.candles.at(-1)?.close).toBe(159);fixture.destroy();
   });
-  it.each(['nifty','sensex','bank-nifty'])('renders display-only overlays and the separate DMI pane for %s',market=>{
+  it.each(['nifty','sensex'])('renders display-only overlays and the separate DMI pane for %s',market=>{
     const fixture=TestBed.createComponent(NiftyChartComponent);
     fixture.componentRef.setInput('snapshot',snapshot(market));fixture.componentRef.setInput('timeframeMinutes',1);
     fixture.detectChanges();
@@ -98,7 +98,7 @@ describe('shared index chart indicators',()=>{
     expect(fixture.nativeElement.textContent).toContain('ADX warming up');
     expect(mocks.series.find(s=>s.options.title==='ADX 14').setData.mock.lastCall![0].every((p:any)=>p.value==null)).toBe(true);
   });
-  it.each(['nifty','sensex','bank-nifty'])('retains indicators and historical CE/PE entries in the compact %s terminal',market=>{
+  it.each(['nifty','sensex'])('retains indicators and historical CE/PE entries in the compact %s terminal',market=>{
     vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}});
     const fixture=TestBed.createComponent(NiftyChartComponent);
     fixture.componentRef.setInput('terminal',true);

@@ -13,7 +13,6 @@ public sealed class WorkspaceDisplayDeliveryTests
     [Theory]
     [InlineData("NSE", "NIFTY", "nifty")]
     [InlineData("BSE", "SENSEX", "sensex")]
-    [InlineData("NSE", "BANKNIFTY", "bank-nifty")]
     public void BrokerIndexResponsesUseTheirOriginalClockNotAnInventedTradeTimestamp(string exchange, string symbol, string market)
     {
         var clock=new Clock();var cache=new WorkspaceIndexQuoteCache(clock);
@@ -36,7 +35,6 @@ public sealed class WorkspaceDisplayDeliveryTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void IndexDeliveryRetainsSourceReceiptAndCannotRefreshAnOldOrInvalidQuote(string market)
     {
         var clock = new Clock(); var cache = new WorkspaceIndexQuoteCache(clock);
@@ -64,13 +62,13 @@ public sealed class WorkspaceDisplayDeliveryTests
         await worker.StartAsync(default);
         try
         {
-            // Nifty transport stalls. All three queues are bounded/independent.
+            // Nifty transport stalls. Both queues are bounded/independent.
             cache.Observe("nifty", 100, "Groww", clock.Now, clock.Now);
             await publisher.Blocked.Task.WaitAsync(TimeSpan.FromSeconds(2));
             cache.Observe("sensex", 101, "Groww", clock.Now, clock.Now);
             cache.Observe("bank-nifty", 102, "Upstox", clock.Now, clock.Now);
             await publisher.Sensex.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            await publisher.Bank.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.False(publisher.Bank.Task.IsCompleted);
             for (var i = 1; i <= 100; i++)
             {
                 clock.Now = clock.Now.AddMilliseconds(1);

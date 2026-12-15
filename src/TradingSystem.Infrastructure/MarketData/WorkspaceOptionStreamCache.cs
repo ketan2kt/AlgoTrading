@@ -14,7 +14,7 @@ internal sealed class WorkspaceOptionStreamCache
 
     internal void SetActive(string market, IEnumerable<(string Key, GrowwQuoteRequest Request)> items)
     {
-        if (market is not ("nifty" or "sensex" or "bank-nifty")) throw new ArgumentOutOfRangeException(nameof(market));
+        if (market is not ("nifty" or "sensex")) throw new ArgumentOutOfRangeException(nameof(market));
         var next = items.Where(x => x.Key.StartsWith(x.Request.Exchange + "_FO|", StringComparison.Ordinal) &&
             x.Key.Length <= 128 && x.Request.Segment == "FNO").Distinct().ToArray();
         if (next.Length > 100 || next.GroupBy(x => x.Key, StringComparer.Ordinal).Any(g => g.Select(x => x.Request).Distinct().Count() != 1))

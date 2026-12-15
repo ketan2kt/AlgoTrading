@@ -19,19 +19,11 @@ public static class NiftyMomentumPolicy
         decimal LastFiveOpen, decimal Range)
     {
         internal bool Valid => Open > 0 && FiveAgo > 0 && FifteenAgo > 0 && Last > 0 && LastFiveOpen > 0 && Range > 0;
-        internal float Return15 => (float)((Last - FifteenAgo) / Range);
     }
 
     public sealed record Pair(decimal Call, decimal Put, decimal? EarlierCall, decimal? EarlierPut, int Days)
     {
         public bool Available => Call > 0 && Put > 0 && Days is >= 1 and <= 8;
-        internal bool IsEarly(int minutes, decimal range, double estimate)
-        {
-            if (!Available || EarlierCall is not > 0 || EarlierPut is not > 0 ||
-                Call + Put - EarlierCall - EarlierPut >= .012m * range) return false;
-            var hourCost = 2 * (double)Math.Min(Call, Put) * Math.Sqrt(60d / (375 * Days + 375 - minutes));
-            return estimate > hourCost;
-        }
     }
 
     public static bool Checkpoint(DateTimeOffset open, DateTimeOffset at, int n) =>
@@ -39,24 +31,11 @@ public static class NiftyMomentumPolicy
         && at == open.AddMinutes(n);
 
     // Filter on already available candles before requesting either option history.
-    public static bool NeedsPair(IReadOnlyList<StrategyPriceBar> bars, Reference basis, Peer bank,
-        Peer sensex, int onsets, int pullbacks) =>
-        bars.Count is >= 20 and <= 325 && basis.Range > 0 && bank.Valid && sensex.Valid &&
-        (PrimarySide(bars, basis, bank, sensex, onsets) != 0 || PullbackSide(bars, bank, sensex, pullbacks) != 0);
+    public static bool NeedsPair(IReadOnlyList<StrategyPriceBar> bars, Reference basis, Peer sensex, int onsets, int pullbacks) =>
+        bars.Count is >= 20 and <= 325 && basis.Range > 0 && sensex.Valid &&
+        (PullbackSide(bars, sensex, pullbacks) != 0);
 
-    private static int PrimarySide(IReadOnlyList<StrategyPriceBar> bars, Reference basis, Peer bank, Peer sensex, int onsets)
-    {
-        var n = bars.Count;
-        var close = bars[^1].Close;
-        var prior = bars.Skip(n - 20).Take(15);
-        var top = (float)((close - prior.Max(b => b.High)) / basis.Range);
-        var bottom = (float)((prior.Min(b => b.Low) - close) / basis.Range);
-        var side = top > bottom ? 1 : -1;
-        return n <= 300 && onsets < 3 && Math.Max(top, bottom) > -.045f &&
-            side * (close - bars[^2].Close) > 0 && side * (bank.Return15 + sensex.Return15) > 0 ? side : 0;
-    }
-
-    private static int PullbackSide(IReadOnlyList<StrategyPriceBar> bars, Peer bank, Peer sensex, int pullbacks)
+    private static int PullbackSide(IReadOnlyList<StrategyPriceBar> bars, Peer sensex, int pullbacks)
     {
         var n = bars.Count;
         var close = bars[^1].Close;
@@ -68,7 +47,7 @@ public static class NiftyMomentumPolicy
         var last = bars.TakeLast(5);
         var min = last.Min(b => b.Low);
         var max = last.Max(b => b.High);
-        var peerVote = Math.Sign(bank.Last - bank.LastFiveOpen) + Math.Sign(sensex.Last - sensex.LastFiveOpen);
+        var peerVote = Math.Sign(sensex.Last - sensex.LastFiveOpen);
         if (min > low && min < low + zone && close > bars[^5].Open && peerVote < 0)
             return -1;
         if (max < high && max > high - zone && close < bars[^5].Open && peerVote > 0)
@@ -77,15 +56,15 @@ public static class NiftyMomentumPolicy
     }
 
     // A pullback is a small five-minute bounce near the *prior* session low
-    // or retreat near the prior high, against the direction of the other indexes.
+    // or retreat near the prior high, against the direction of Sensex.
     public static StrategySignal? Evaluate(StrategyEvaluationContext ctx, IReadOnlyList<StrategyPriceBar> bars,
-        Reference basis, Peer bank, Peer sensex, Pair prices, int onsets, int pullbacks)
+        Reference basis, Peer sensex, Pair prices, int onsets, int pullbacks)
     {
         var n = bars.Count;
         if (n == 0 || !Checkpoint(bars[0].OpenTimeUtc, ctx.ObservedAtUtc, n) ||
             !ctx.DataTradingPermitted || !ctx.RegimeTradingPermitted || ctx.CandleIntervalSeconds != 60 ||
             basis.Range <= 0 || basis.PreviousClose <= 0 || basis.MedianOpenMove < 0 ||
-            !prices.Available || !bank.Valid || !sensex.Valid || ctx.CurrentPrice != bars[^1].Close ||
+            !prices.Available || !sensex.Valid || ctx.CurrentPrice != bars[^1].Close ||
             onsets < 0 || pullbacks < 0 || onsets + pullbacks >= 4) return null;
         for (var k = 0; k < n; k++)
         {
@@ -94,18 +73,10 @@ public static class NiftyMomentumPolicy
                 bar.Low > Math.Min(bar.Open, bar.Close) || bar.High < Math.Max(bar.Open, bar.Close)) return null;
         }
         var close = ctx.CurrentPrice;
-        var side = PrimarySide(bars, basis, bank, sensex, onsets);
-        if (side != 0)
+        return PullbackSide(bars, sensex, pullbacks) switch
         {
-            var estimate = NiftyMomentumForecast.Estimate(bars, basis, bank, sensex);
-            if (prices.IsEarly(n, basis.Range, estimate))
-                return Signal(Primary, side, FormattableString.Invariant(
-                    $"15-minute edge with peer momentum. Expected one-hour movement {estimate:F2}; option cost and freshness passed."));
-        }
-        return PullbackSide(bars, bank, sensex, pullbacks) switch
-        {
-            -1 => Signal(Pullback, -1, "Bounce near the session low while peers are falling."),
-            1 => Signal(Pullback, 1, "Pullback near the session high while peers are rising."),
+            -1 => Signal(Pullback, -1, "Bounce near the session low while Sensex is falling."),
+            1 => Signal(Pullback, 1, "Pullback near the session high while Sensex is rising."),
             _ => null
         };
 

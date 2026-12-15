@@ -7,7 +7,7 @@ public sealed class HistoricalPortfolioComparisonTests
     private static readonly HistoricalReplayParameters Parameters =
         new(0.10m, 0.15m, 0m, 0m, 5, 0);
     private static readonly string[] ComparisonMarkets =
-        ["NIFTY", "SENSEX", "BANKNIFTY"];
+        ["NIFTY", "SENSEX"];
 
     [Fact]
     public void PairedVersionsUseSameInputsAndRemainChronological()
@@ -157,7 +157,7 @@ public sealed class HistoricalPortfolioComparisonTests
     }
 
     [Fact]
-    public void ThreeMarketsOnEachDateRemainInTheSameTimeSplit()
+    public void BothMarketsOnEachDateRemainInTheSameTimeSplit()
     {
         var dates = new[] { new DateOnly(2026, 10, 28),
             new DateOnly(2026, 10, 29) };
@@ -181,17 +181,17 @@ public sealed class HistoricalPortfolioComparisonTests
             (_, market) => new EntryPolicy("proposal-v1", false, market),
             Parameters, Parameters);
 
-        Assert.Equal(6, result.Days.Count);
-        Assert.Equal(6, selectedMarkets.Count);
+        Assert.Equal(4, result.Days.Count);
+        Assert.Equal(4, selectedMarkets.Count);
         Assert.Equal(ComparisonMarkets.OrderBy(value => value, StringComparer.Ordinal),
-            selectedMarkets.Take(3));
+            selectedMarkets.Take(2));
         Assert.Equal(1, result.TrainingDays);
         Assert.Equal(1, result.ValidationDays);
-        Assert.All(result.DateComparisons, date => Assert.Equal(3, date.Markets));
-        Assert.All(result.Days.Take(3), day => Assert.Equal(dates[0], day.Date));
-        Assert.All(result.Days.Skip(3), day => Assert.Equal(dates[1], day.Date));
+        Assert.All(result.DateComparisons, date => Assert.Equal(2, date.Markets));
+        Assert.All(result.Days.Take(2), day => Assert.Equal(dates[0], day.Date));
+        Assert.All(result.Days.Skip(2), day => Assert.Equal(dates[1], day.Date));
         Assert.Equal(ComparisonMarkets.OrderBy(value => value, StringComparer.Ordinal),
-            result.Days.Take(3).Select(day => day.IndexSymbol));
+            result.Days.Take(2).Select(day => day.IndexSymbol));
         Assert.Contains(result.EvidenceGaps, gap =>
             gap.Contains("trading days", StringComparison.Ordinal));
         Assert.Contains(result.EvidenceGaps, gap =>

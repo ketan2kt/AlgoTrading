@@ -73,7 +73,7 @@ internal sealed class UpstoxHistoricalCandleBackup(IHttpClientFactory clients, I
     {
         if (instrument.Type == InstrumentType.Index)
         {
-            var name = market switch { "NIFTY" => "Nifty 50", "BANKNIFTY" => "Nifty Bank", "SENSEX" => "SENSEX", _ => "" };
+            var name = market switch { "NIFTY" => "Nifty 50", "SENSEX" => "SENSEX", _ => "" };
             return name.Length > 0 && instrument.TradingSymbol == market && Text(row, "instrument_type") == "INDEX" &&
                 Text(row, "segment") == instrument.Exchange + "_INDEX" && Text(row, "instrument_key") == instrument.Exchange + "_INDEX|" + name;
         }

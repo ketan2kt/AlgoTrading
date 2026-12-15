@@ -23,7 +23,6 @@ public sealed class WorkspaceExitBreakdownTests
 
     [Theory]
     [InlineData("sensex",100,736,40,814.9,830.15,8805)]
-    [InlineData("bank-nifty",150,397.25,60,428.65,412.35,3243)]
     public void MarketPositionsRetainPartialAndFinalEconomics(string market, int qty, decimal entry,
         int partialQty, decimal partialPrice, decimal finalPrice, decimal gross)
     {

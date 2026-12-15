@@ -20,9 +20,6 @@ public sealed class HeldBaseConfirmationTests
         Assert.False(slow.Permitted);
         Assert.False(slow.ConfirmationInvalidated);
         Assert.Equal(direction, EarlyContinuationEntryPolicy.EvaluateHeldBaseReclaim(bars).Direction);
-        var gate = BankIndexPreQuoteGatePolicy.Evaluate(bars, [], direction, 35.582142857142856m,
-            bars.Take(3).Max(b => b.High), bars.Take(3).Min(b => b.Low));
-        Assert.NotEqual("ChopConfirmationRejected", gate.RejectionOutcome);
         Assert.Equal(direction, EarlyContinuationEntryPolicy.Evaluate(bars).Direction);
     }
 
@@ -35,10 +32,6 @@ public sealed class HeldBaseConfirmationTests
         var direction = mirror ? Direction.Sell : Direction.Buy;
         Assert.Equal(direction, SharedMarketContextPolicy.Analyze(bars).Direction);
         Assert.Null(EarlyContinuationEntryPolicy.EvaluateHeldBaseReclaim(bars).Direction);
-        var gate = BankIndexPreQuoteGatePolicy.Evaluate(bars, [], direction, 100m,
-            bars.Take(3).Max(b => b.High), bars.Take(3).Min(b => b.Low));
-        Assert.False(gate.Permitted);
-        Assert.Equal("ChopConfirmationRejected", gate.RejectionOutcome);
     }
 
     [Theory]

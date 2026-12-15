@@ -10,13 +10,12 @@ namespace TradingSystem.UnitTests;
 public sealed class ReplayContractCoverageTests
 {
     private static readonly DateOnly Date = new(2026, 11, 10);
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     private static readonly InstrumentType[] Types = [InstrumentType.CallOption, InstrumentType.PutOption];
 
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void RecordingAndReplayUseSameExpiryAndEveryRegimeSelectionAsProduction(string market)
     {
         var master = Master(market);
@@ -29,7 +28,7 @@ public sealed class ReplayContractCoverageTests
                 "NIFTY" => NiftyOptionContractSelector.Select(master, direction, price, Date,
                     new NiftyOptionSelectionOptions(NormalInTheMoneySteps: 1)),
                 "SENSEX" => RegularOptionContractSelector.Select(master, market, Date, direction, price, 1),
-                _ => HistoricalBankNiftyOptionSelector.Select(master, Date, direction, price)
+                _ => throw new ArgumentOutOfRangeException(nameof(market))
             };
             Assert.NotNull(actual);
             Assert.Equal(Date.AddDays(7), actual.ExpiryDate);
@@ -40,7 +39,6 @@ public sealed class ReplayContractCoverageTests
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void UnrecordedStrikesAndMetadataAreRejectedInsteadOfAssumedFills(string market)
     {
         var master = Master(market);
@@ -66,7 +64,7 @@ public sealed class ReplayContractCoverageTests
     }
 
     [Fact]
-    public void PreOpenCheckSavesAllThreeBoundsBudgetAndPolicyAndCannotBeRetimedAfterOpen()
+    public void PreOpenCheckSavesBothBoundsBudgetAndPolicyAndCannotBeRetimedAfterOpen()
     {
         var master = Markets.SelectMany(Master).ToArray();
         var plan = Markets.SelectMany(m => Rows(m, master.Where(c => c.TradingSymbol.StartsWith(m, StringComparison.Ordinal) && c.ExpiryDate > Date))).ToArray();
@@ -75,12 +73,12 @@ public sealed class ReplayContractCoverageTests
         var input = new ReplayContractCoverageInput(master, Markets.ToDictionary(m => m, _ => 22000m));
         var result = ReplayContractCoverage.Preflight(Date, at, plan, input, receipt);
         Assert.True(result.Ready);
-        Assert.Equal(3, result.Markets.Count);
+        Assert.Equal(2, result.Markets.Count);
         Assert.All(result.Markets, m => { Assert.NotNull(m.SupportedUnderlyingLow); Assert.NotNull(m.SupportedUnderlyingHigh); });
         Assert.Equal(plan.Length * 2, result.Subjects);
         Assert.False(ReplayContractCoverage.Preflight(Date, at.AddMinutes(11), plan, input, receipt).Ready);
         Assert.False(ReplayContractCoverage.Preflight(Date, at, plan, input, null).Ready);
-        Assert.False(ReplayContractCoverage.Preflight(Date, at, plan.Where(c => c.Market != "BANKNIFTY").ToArray(), input, receipt).Ready);
+        Assert.False(ReplayContractCoverage.Preflight(Date, at, plan.Where(c => c.Market != "SENSEX").ToArray(), input, receipt).Ready);
         Assert.False(ReplayContractCoverage.Preflight(Date, at, plan, input,
             receipt with { Settings = receipt.Settings with { NiftySelection = new(NormalInTheMoneySteps: 100) } }).Ready);
     }
@@ -128,7 +126,7 @@ public sealed class ReplayContractCoverageTests
             market == "SENSEX" ? "BSE" : "NSE", "FNO", i.ToString(CultureInfo.InvariantCulture), c.TradingSymbol,
             c.Type, c.ExpiryDate, c.StrikePrice, c.LotSize, c.TickSize)).ToArray();
 
-    private static HistoricalNormalPolicyConfiguration Configuration() => new(60, 4, 2, new(9, 30), 5, 5, 10m, new(),
+    private static HistoricalNormalPolicyConfiguration Configuration() => new(60, 4, 2, new(9, 30), 5, new(),
         new(true, 1.5m, 500m, 100m, 100m, 10m, 1m, 8, 100_000m, 1_000_000m, 100_000m,
             new(9, 15), new(15, 0), new(15, 15), 5, 5, true, .35m, 1m, .6m),
         new(new(15, 15), true, true, true, true, .6m, true, .55m, 3, true, .8m, 5, 5, 60),

@@ -19,7 +19,7 @@ internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQu
 {
     public async Task<WorkspaceValuationSnapshot> GetAsync(string market, CancellationToken token)
     {
-        if (market is not ("nifty" or "sensex" or "bank-nifty")) throw new ArgumentOutOfRangeException(nameof(market));
+        if (market is not ("nifty" or "sensex")) throw new ArgumentOutOfRangeException(nameof(market));
         var readAt = clock.GetUtcNow();
         var local = readAt.ToOffset(TimeSpan.FromHours(5.5));
         var start = new DateTimeOffset(local.Date, local.Offset).ToUniversalTime();

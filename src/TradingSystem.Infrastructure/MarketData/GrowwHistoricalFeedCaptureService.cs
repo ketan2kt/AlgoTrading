@@ -379,11 +379,11 @@ internal sealed class GrowwHistoricalFeedCaptureService(IServiceScopeFactory sco
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var rows = await db.Instruments.AsNoTracking().Where(value => value.IsActive &&
             (value.Exchange == "NSE" || value.Exchange == "BSE") &&
-            (value.TradingSymbol.StartsWith("NIFTY") || value.TradingSymbol.StartsWith("BANKNIFTY") || value.TradingSymbol.StartsWith("SENSEX")) &&
+            (value.TradingSymbol.StartsWith("NIFTY") || value.TradingSymbol.StartsWith("SENSEX")) &&
             (value.Type == InstrumentType.Index || value.Type == InstrumentType.Future ||
              value.Type == InstrumentType.CallOption || value.Type == InstrumentType.PutOption)).ToArrayAsync(token);
         var anchors = new Dictionary<string, decimal>(StringComparer.Ordinal);
-        foreach (var market in new[] { "NIFTY", "SENSEX", "BANKNIFTY" })
+        foreach (var market in new[] { "NIFTY", "SENSEX" })
         {
             var index = rows.Single(value => value.TradingSymbol == market && value.Type == InstrumentType.Index);
             pulse.Stage("Pre-session anchor / " + market);
@@ -395,7 +395,6 @@ internal sealed class GrowwHistoricalFeedCaptureService(IServiceScopeFactory sco
             anchors.Add(market, anchor.Value);
         }
         var source = rows.Select(value => new HistoricalFeedInstrument(
-            value.TradingSymbol.StartsWith("BANKNIFTY", StringComparison.Ordinal) ? "BANKNIFTY" :
                 value.TradingSymbol.StartsWith("SENSEX", StringComparison.Ordinal) ? "SENSEX" : "NIFTY",
             value.Exchange, value.Segment == InstrumentSegment.Cash ? "CASH" : "FNO", value.ExchangeToken ?? "",
             value.TradingSymbol, value.Type, value.ExpiryDate, value.StrikePrice, value.LotSize, value.TickSize)).ToArray();

@@ -52,18 +52,6 @@ public sealed class CompletedPullbackBodyReclaimTests
         Assert.Null(EarlyContinuationEntryPolicy.EvaluateBodyReclaim(bars).Direction);
     }
 
-    [Theory]
-    [InlineData(Direction.Buy)]
-    [InlineData(Direction.Sell)]
-    public void BankSelectionActuallyUsesTheEarlierCompletedBodyRoute(Direction side)
-    {
-        var bars = Bars(side);
-        var candles = bars.Select(b=>new Candle(Guid.NewGuid(),Guid.Empty,b.OpenTimeUtc,60,
-            b.Open,b.High,b.Low,b.Close,0,"Unit",null)).ToArray();
-        var selected = BankNiftyEntrySelectionPolicy.Evaluate(candles);
-        Assert.Equal(side,selected.Direction);
-        Assert.Equal(EarlyContinuationEntryPolicy.Strategy,selected.EntryRoute);
-    }
 
     [Theory]
     [InlineData(Direction.Buy)]

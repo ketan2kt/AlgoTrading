@@ -217,8 +217,7 @@ internal sealed class HistoricalQuoteArchive(TimeProvider clock, ILogger<Histori
     {
         var symbol = value.Request.TradingSymbol;
         if (!(symbol.EndsWith("CE", StringComparison.Ordinal) || symbol.EndsWith("PE", StringComparison.Ordinal))) return;
-        var market = symbol.StartsWith("BANKNIFTY", StringComparison.Ordinal) ? "BANKNIFTY" :
-            symbol.StartsWith("SENSEX", StringComparison.Ordinal) ? "SENSEX" : "NIFTY";
+        var market = symbol.StartsWith("SENSEX", StringComparison.Ordinal) ? "SENSEX" : "NIFTY";
         var key = (date, market);
         if (value.Source == HistoricalQuoteObservation.UpstoxSnapshot)
         {
@@ -284,7 +283,7 @@ internal sealed class HistoricalQuoteArchive(TimeProvider clock, ILogger<Histori
         IReadOnlyDictionary<string, string> symbols, DateTimeOffset start, DateTimeOffset end, CancellationToken token,
         bool streamingOnly = false, bool tolerateUnreadableShards = false, bool includeBackup = false)
     {
-        if (market is not ("NIFTY" or "SENSEX" or "BANKNIFTY") || exchange is not ("NSE" or "BSE"))
+        if (market is not ("NIFTY" or "SENSEX") || exchange is not ("NSE" or "BSE"))
             throw new ArgumentException("Unsupported research market.");
         using var pinned = cloud?.Pin(date);
         if (streamingOnly && cloud?.Enabled == true)
@@ -467,7 +466,7 @@ internal sealed class HistoricalQuoteArchive(TimeProvider clock, ILogger<Histori
 
     public Task<HistoricalQuoteArchiveDay> ReadMarketAsync(DateOnly tradingDate, string market, CancellationToken cancellationToken)
     {
-        if (market is not ("NIFTY" or "SENSEX" or "BANKNIFTY")) throw new ArgumentException("Unsupported research market.", nameof(market));
+        if (market is not ("NIFTY" or "SENSEX")) throw new ArgumentException("Unsupported research market.", nameof(market));
         return ReadCoreAsync(tradingDate, market, cancellationToken);
     }
 
@@ -496,6 +495,6 @@ internal sealed class HistoricalQuoteArchive(TimeProvider clock, ILogger<Histori
 
     private static DateOnly LocalDate(DateTimeOffset at) => DateOnly.FromDateTime(at.ToOffset(TimeSpan.FromHours(5.5)).DateTime);
     private static bool SupportedSymbol(string symbol) => symbol.StartsWith("NIFTY", StringComparison.Ordinal) ||
-        symbol.StartsWith("BANKNIFTY", StringComparison.Ordinal) || symbol.StartsWith("SENSEX", StringComparison.Ordinal);
+        symbol.StartsWith("SENSEX", StringComparison.Ordinal);
     private sealed record ArchiveLine(HistoricalQuoteObservation? Observation, long DroppedCount);
 }

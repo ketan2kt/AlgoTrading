@@ -1,0 +1,29 @@
+{
+  "kind": "market-retirement",
+  "market": "bank-nifty",
+  "remaining": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Retire all subscriptions, entries and dependent signals. This changes decision inputs, not a claim of unchanged decisions or improved profit.",
+  "exposure": {
+    "source": "production ledger and filled paper order reconciliation",
+    "checkedUtc": "2026-12-15T17:43:17Z",
+    "openPaper": 0,
+    "openLive": 0,
+    "pending": 0
+  },
+  "feeds": {
+    "groww": [],
+    "upstox": []
+  },
+  "tests": [
+    "tests/TradingSystem.ContractTests/RetiredMarketTests.cs",
+    "tests/TradingSystem.ContractTests/GrowwReadOnlyContractTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.cs",
+    "tests/TradingSystem.IntegrationTests/FeedIndependentLiveEntryTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.cs",
+    "tests/TradingSystem.IntegrationTests/SwingAutomationPersistenceTests.cs",
+    "tests/TradingSystem.UnitTests/PaperPnlSummaryCalculatorTests.cs"
+  ]
+}

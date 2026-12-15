@@ -40,8 +40,8 @@ internal sealed class UpstoxReplayBackupCapture(IHttpClientFactory clients, ICon
         if (!Enabled || (!persistAll && configuration["ReplayBackup:Host"] == "Website")) return;
         var date = DateOnly.FromDateTime(open.ToOffset(TimeSpan.FromHours(5.5)).DateTime);
         archive.SetBackupCredentialExpiry(date, CredentialExpiry(credential));
-        if (plan.Count > 500 || plan.Any(item => item.Market is not ("NIFTY" or "SENSEX" or "BANKNIFTY")))
-            throw new InvalidDataException("Backup plan exceeds the supported three-market budget.");
+        if (plan.Count > 500 || plan.Any(item => item.Market is not ("NIFTY" or "SENSEX")))
+            throw new InvalidDataException("Backup plan exceeds the supported subscription budget.");
         Dictionary<string, HistoricalFeedInstrument>? mapped = null;
         PublishCoverage(new Dictionary<string, HistoricalFeedInstrument>());
         using var client = clients.CreateClient(ClientName);
@@ -296,8 +296,8 @@ internal sealed class UpstoxReplayBackupCapture(IHttpClientFactory clients, ICon
             var identity = isIndex ? String(element, "instrument_key") : exchangeToken is null ? null : String(element, "segment") + "|" + exchangeToken;
             if (identity is null) continue;
             if (!seen.Add(identity)) { mapped[identity] = null; continue; }
-            if (isIndex ? String(element, "instrument_key") is not ("NSE_INDEX|Nifty 50" or "NSE_INDEX|Nifty Bank" or "BSE_INDEX|SENSEX")
-                : String(element, "underlying_symbol") is not ("NIFTY" or "SENSEX" or "BANKNIFTY")) continue;
+            if (isIndex ? String(element, "instrument_key") is not ("NSE_INDEX|Nifty 50" or "BSE_INDEX|SENSEX")
+                : String(element, "underlying_symbol") is not ("NIFTY" or "SENSEX")) continue;
             var row = element.Deserialize<Instrument>();
             if (row is null) continue;
             mapped.Add(identity, row);
@@ -307,7 +307,7 @@ internal sealed class UpstoxReplayBackupCapture(IHttpClientFactory clients, ICon
     }
 
     internal static string? IndexKey(string market) => market switch
-    { "NIFTY" => "NSE_INDEX|Nifty 50", "BANKNIFTY" => "NSE_INDEX|Nifty Bank", "SENSEX" => "BSE_INDEX|SENSEX", _ => null };
+    { "NIFTY" => "NSE_INDEX|Nifty 50", "SENSEX" => "BSE_INDEX|SENSEX", _ => null };
 
     internal static bool TryReadIndex(JsonElement value, DateTimeOffset received, out GrowwQuote quote, out DateTimeOffset observedAt)
     {

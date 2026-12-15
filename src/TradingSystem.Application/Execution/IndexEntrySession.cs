@@ -15,7 +15,7 @@ public static class IndexEntrySession
     public static bool Regular(DateTimeOffset stamp) =>
         stamp.UtcDateTime.TimeOfDay >= OpenUtc && stamp.UtcDateTime.TimeOfDay < CloseUtc;
     // Keep the predicate in SQL and ahead of Take: discarding rows afterwards
-    // silently loses the first part of Bank's previous session.
+    // silently loses the first part of the previous session.
     public static IQueryable<Candle> RegularEntryHours(this IQueryable<Candle> query) =>
         query.Where(c=>c.OpenTimeUtc.UtcDateTime.TimeOfDay >= OpenUtc && c.OpenTimeUtc.UtcDateTime.TimeOfDay < CloseUtc);
 }

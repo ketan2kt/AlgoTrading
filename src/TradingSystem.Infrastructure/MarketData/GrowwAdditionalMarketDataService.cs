@@ -29,9 +29,7 @@ internal sealed partial class GrowwAdditionalMarketDataService(
         // Separate lifetimes and DbContexts: one index/history request cannot block another index loop.
         await Task.WhenAll(
             RunMarketAsync(TradingMarketCatalog.Sensex, stoppingToken),
-            RunMarketAsync(TradingMarketCatalog.BankNifty, stoppingToken),
-            BootstrapHistoryAsync(TradingMarketCatalog.Sensex, stoppingToken),
-            BootstrapHistoryAsync(TradingMarketCatalog.BankNifty, stoppingToken));
+            BootstrapHistoryAsync(TradingMarketCatalog.Sensex, stoppingToken));
     }
 
     private async Task RunMarketAsync(TradingMarketDefinition market, CancellationToken stoppingToken)
@@ -63,7 +61,7 @@ internal sealed partial class GrowwAdditionalMarketDataService(
                 LogPollingFailed(logger, market.Code, exception);
             }
             refreshQueue.Request(market.Code);
-            // Six-second Bank Nifty sleep exceeded the five-second entry freshness window.
+            // Six-second sleep exceeded the five-second entry freshness window.
             // Use the same cadence as Nifty/Sensex; the shared gateway still enforces API limits.
             var seconds = IsMarketWindow(market, timeProvider.GetUtcNow()) ? options.Value.PollIntervalSeconds : 30;
             await Task.Delay(TimeSpan.FromSeconds(seconds), stoppingToken);

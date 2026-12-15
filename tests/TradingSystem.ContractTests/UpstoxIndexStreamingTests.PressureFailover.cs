@@ -9,7 +9,7 @@ public sealed partial class UpstoxIndexStreamingTests
     private static HistoricalFeedInstrument Future(string market) => new(market,market=="sensex"?"BSE":"NSE",
         "FNO","123",market switch
         {
-            "nifty" => "NIFTY26DECFUT", "bank-nifty" => "BANKNIFTY26DECFUT", _ => "SENSEX26DECFUT"
+            "nifty" => "NIFTY26DECFUT", _ => "SENSEX26DECFUT"
         },InstrumentType.Future,new(2026,12,29),null,market=="nifty"?65:market=="sensex"?20:30,.05m);
 
     private static void GrowwTick(WorkspaceFuturesPressureCache cache, HistoricalFeedInstrument future,
@@ -24,7 +24,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void QualifiedStandbyCoversDegradationAndDisconnectUntilCleanRecovery(string market)
     {
@@ -83,7 +82,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void BothWeakOrMismatchedContractsCannotSupplyPressure(string market)
     {
@@ -128,10 +126,10 @@ public sealed partial class UpstoxIndexStreamingTests
         }
         var end = clock.Now = At.AddMinutes(5);
         cache.Reset("Upstox","sensex");
-        cache.Reset("Groww","bank-nifty");
+        cache.Reset("Groww","nifty");
         Assert.Equal("Groww",cache.AtClose("sensex",end)?.Provider);
-        Assert.Equal("Upstox",cache.AtClose("bank-nifty",end)?.Provider);
-        Assert.True(cache.Decision("nifty",end).GrowwReady);
+        Assert.Equal("Upstox",cache.AtClose("nifty",end)?.Provider);
+        Assert.False(cache.Decision("nifty",end).GrowwReady);
         Assert.True(cache.Decision("nifty",end).UpstoxReady);
         cache.Reset("Groww","sensex");
         Assert.Null(cache.AtClose("sensex",end));

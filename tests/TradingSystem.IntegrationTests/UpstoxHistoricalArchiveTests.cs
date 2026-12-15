@@ -19,7 +19,7 @@ public sealed class UpstoxHistoricalArchiveTests
         await db.Database.MigrateAsync(CancellationToken.None);
         var importer = new GrowwHistoricalResearchImporter(db);
         var start = new DateTimeOffset(2026, 11, 16, 3, 45, 0, TimeSpan.Zero);
-        foreach (var market in new[] { "NIFTY", "SENSEX", "BANKNIFTY" })
+        foreach (var market in new[] { "NIFTY", "SENSEX" })
         {
             var instrument = new Instrument(Guid.NewGuid(), market == "SENSEX" ? "BSE" : "NSE", market,
                 InstrumentSegment.Cash, InstrumentType.Index, start);

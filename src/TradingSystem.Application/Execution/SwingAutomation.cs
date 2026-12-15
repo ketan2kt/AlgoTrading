@@ -38,7 +38,7 @@ public static class SwingAutomationPolicy
 {
     public static readonly SwingReplayOptions Model = new();
     public static string DeskMarket(string market) => market switch
-    { "NIFTY" => "nifty", "BANKNIFTY" => "bank-nifty", "SENSEX" => "sensex", _ => throw new ArgumentException("Unsupported swing market.") };
+    { "NIFTY" => "nifty", "SENSEX" => "sensex", _ => throw new ArgumentException("Unsupported swing market.") };
     public static string LedgerMarket(string market) => "swing-" + DeskMarket(market);
     public static DateTimeOffset India(DateTimeOffset at) => at.ToOffset(TimeSpan.FromMinutes(330));
     public static bool Working(DateTimeOffset at)

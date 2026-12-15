@@ -15,7 +15,8 @@ public sealed record ReplayContractPreflight(DateOnly Date, DateTimeOffset Check
     string SelectionVersion, string? PolicyFingerprint, int Instruments, int Subjects,
     IReadOnlyList<ReplayMarketContractCoverage> Markets, IReadOnlyList<string> Issues)
 {
-    public bool Ready => Issues.Count == 0 && Markets.Count == 3 && Markets.All(m => m.Issues.Count == 0);
+    public bool Ready => Issues.Count == 0 && Markets.Count == RegularOptionContractSelector.Markets.Count &&
+        Markets.All(m => m.Issues.Count == 0);
 }
 public sealed record ReplayContractCoverageInput(IReadOnlyList<NiftyOptionContractCandidate> Contracts,
     IReadOnlyDictionary<string, decimal> Anchors);

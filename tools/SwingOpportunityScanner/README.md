@@ -1,6 +1,6 @@
 # Swing opportunity scanner
 
-A historical scanner/study tool for NIFTY, BANKNIFTY and SENSEX. This CLI and the stateless scan API do not place orders or change settings. The separate website swing automation worker now reuses the scanner for automatic paper/live execution; see `docs/swing-automation-2026-11-29.md`. Both remain local until an explicitly authorized release. Intraday strategies are unchanged.
+A historical scanner/study tool for NIFTY and SENSEX. This CLI and the stateless scan API do not place orders or change settings. The separate website swing automation worker now reuses the scanner for automatic paper/live execution; see `docs/swing-automation-2026-11-29.md`. Both remain local until an explicitly authorized release. Intraday strategies are unchanged.
 
 ## Historical runner
 
@@ -16,13 +16,13 @@ Files must be within the manifest directory. History files are native Upstox suc
 
 Outputs are twelve scenario JSON files, `report.md` with trade and session tables, `comparison.json` and `comparison.md` with matched trades/replacements and every supplied date's realized P&L, and `inputs.json` with file hashes and timings. The runner compares the original `ImmediateBenchmark` with `PriceBounded` admission at 2x/3x normal entry, 2x with 5/15/30-minute delays and 1% friction each way, and 2x with a five-minute delay and 2% friction each way. Benchmark mode is retained for reproducible comparisons, not as a disabled experimental strategy.
 
-Each study uses one lot, a 30% research premium hard stop and a 15-session maximum hold from purchase. Bank Nifty additionally preserves the stop floor from the first timely decision quote, so buying cheaper cannot lower that protection. No intraday control is modified.
+Each study uses one lot, a 30% research premium hard stop and a 15-session maximum hold from purchase. No intraday control is modified.
 
 ## Price bounded swing entry
 
-Only Bank Nifty and Sensex receive the new plan. It anchors to the first traded next-session premium observed by 09:45 IST and accepts observed prices no more than 2% above that reference. Modeled slippage and fees remain additional costs. The original timely-quote requirement at the requested decision window is preserved; an illiquid window does not become permission to wait indefinitely.
+Only Sensex receives the new plan. It anchors to the first traded next-session premium observed by 09:45 IST and accepts observed prices no more than 2% above that reference. Modeled slippage and fees remain additional costs. The original timely-quote requirement at the requested decision window is preserved; an illiquid window does not become permission to wait indefinitely.
 
-An expensive quote leaves the same contract pending for at most three supplied sessions, with no stacking or reference reset. Entries are considered through 15:00 IST. A completed daily close through the original underlying invalidation cancels the plan. Bank Nifty also cancels a pending plan when its original decision stop is breached and cannot lower that stop after a cheaper fill. Sensex retains its actual-entry 30% research stop. Pending admission requires five-minute-or-finer observations; missing reference data is explicit, not a hindsight fill at a daily low. The research API exposes the plan on candidates; it is not an automated order service.
+An expensive quote leaves the same contract pending for at most three supplied sessions, with no stacking or reference reset. Entries are considered through 15:00 IST. A completed daily close through the original underlying invalidation cancels the plan. Sensex retains its actual-entry 30% research stop. Pending admission requires five-minute-or-finer observations; missing reference data is explicit, not a hindsight fill at a daily low. The research API exposes the plan on candidates; it is not an automated order service.
 
 Open, missing, ambiguous and unavailable-entry outcomes do not enter closed net P&L. An uncertain open position prevents subsequent overlapping entries. Daily fallback is supported but counted per trade. Candles do not establish executable bid/ask depth: the report is explicitly modeled, not an actual-fill ledger.
 

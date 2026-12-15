@@ -12,7 +12,7 @@ internal sealed partial class LiveRoutingBaselineService(IServiceScopeFactory sc
     ILogger<LiveRoutingBaselineService> logger) : BackgroundService
 {
     internal const string Prefix = "LiveRouteBaseline:";
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANK-NIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

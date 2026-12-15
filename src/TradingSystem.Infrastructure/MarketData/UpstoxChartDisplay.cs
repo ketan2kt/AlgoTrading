@@ -17,7 +17,7 @@ internal sealed class WorkspaceChartCache(TimeProvider clock, WorkspaceIndexQuot
     private readonly ConcurrentDictionary<string, Quote> quotes = new();
     private readonly ConcurrentDictionary<string, Bars> bars = new();
     internal static string? Code(string market) => market switch
-    { "NIFTY" => "nifty", "SENSEX" => "sensex", "BANKNIFTY" => "bank-nifty", _ => null };
+    { "NIFTY" => "nifty", "SENSEX" => "sensex", _ => null };
 
     internal void Observe(string market, decimal price, DateTimeOffset at)
     {
@@ -64,7 +64,7 @@ internal sealed class WorkspaceChartCache(TimeProvider clock, WorkspaceIndexQuot
 internal sealed class UpstoxChartDisplay(IHttpClientFactory clients, IConfiguration configuration,
     WorkspaceChartCache cache, MarketWorkspaceRefreshQueue refresh, TimeProvider clock, ILogger<UpstoxChartDisplay> logger) : BackgroundService
 {
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     private static readonly Action<ILogger, string, string, Exception?> Failed = LoggerMessage.Define<string, string>(
         LogLevel.Warning, new EventId(6757, "ChartBackupUnavailable"), "Display-only chart backup for {Market} unavailable ({FailureType}). Trading is unchanged.");
 

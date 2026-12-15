@@ -50,7 +50,7 @@
                   <p>Provider key: {{row.contract}}. Underlying invalidation: {{b.underlyingInvalidation | number:'1.2-2'}} on a completed daily close.</p>
                   @if(row.spotForDouble && row.entryPlan;as plan){
                     <p>Estimated index level for 2×: {{row.spotForDouble | number:'1.2-2'}}. This assumes constant volatility, not a guaranteed move.</p>
-                    <p>Next session 09:20–{{plan.lastEntryTime.slice(0,5)}} IST. The tested level must hold. Ask cannot exceed the session close or the opening reference plus {{plan.maximumPremiumRise | percent:'1.0-0'}}. {{plan.preserveDecisionStop?'Bank Nifty preserves the original decision-stop floor.':''}}</p>
+                    <p>Next session 09:20–{{plan.lastEntryTime.slice(0,5)}} IST. The tested level must hold. Ask cannot exceed the session close or the opening reference plus {{plan.maximumPremiumRise | percent:'1.0-0'}}.</p>
                   } @else {<p>Previous scan · awaiting updated contract selection.</p>}
                   <p>These reference levels are not an executed entry or active stop order. Any admitted fill requires fresh executable depth and its own recalculated levels.</p>
                 </details></td></tr>

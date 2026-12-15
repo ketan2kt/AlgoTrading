@@ -66,10 +66,11 @@ public sealed record PaperPnlSummary(DateOnly From, DateOnly To, string Market,
 
 public static class PaperPnlSummaryCalculator
 {
-    private static readonly string[] MarketOrder = ["nifty", "sensex", "bank-nifty", "natural-gas"];
+    private static readonly string[] MarketOrder = ["nifty", "sensex", "natural-gas"];
 
     public static IReadOnlyList<PaperMarketPnl> Summarise(IEnumerable<PaperPnlObservation> observations) =>
-        observations.GroupBy(value => value.Market, StringComparer.OrdinalIgnoreCase)
+        observations.Where(value => MarketOrder.Contains(value.Market, StringComparer.OrdinalIgnoreCase))
+            .GroupBy(value => value.Market, StringComparer.OrdinalIgnoreCase)
             .OrderBy(group => Array.IndexOf(MarketOrder, group.Key.ToLowerInvariant()))
             .Select(group => new PaperMarketPnl(group.Key.ToLowerInvariant(), group.Count(),
                 group.Count(value => value.NetPnl > 0), group.Count(value => value.NetPnl < 0),

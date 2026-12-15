@@ -25,8 +25,7 @@ internal sealed class EfDailyTradingDiagnosticsReader(
     // Candles preserve zero-trade sessions; ledger dates preserve sessions after candle retention.
     internal static IQueryable<DateOnly> SessionDatesQuery(TradingDbContext context, DateTimeOffset start, DateTimeOffset end)
     {
-        var indexIds = context.Instruments.Where(i => i.TradingSymbol == "NIFTY" || i.TradingSymbol == "SENSEX"
-            || i.TradingSymbol == "BANKNIFTY").Select(i => i.Id);
+        var indexIds = context.Instruments.Where(i => i.TradingSymbol == "NIFTY" || i.TradingSymbol == "SENSEX").Select(i => i.Id);
         var candles = context.Candles.Where(c => indexIds.Contains(c.InstrumentId) && c.OpenTimeUtc >= start && c.OpenTimeUtc < end)
             .Select(c => DateOnly.FromDateTime(c.OpenTimeUtc.UtcDateTime.AddMinutes(330)));
         var paper = context.PaperTradeResults.Where(t => t.ClosedAtUtc >= start && t.ClosedAtUtc < end)
@@ -49,10 +48,9 @@ internal sealed class EfDailyTradingDiagnosticsReader(
     {
         var normalizedMarket = NormalizeMarket(market);
         var selectedMarkets = normalizedMarket == "ALL"
-            ? new[] { "NIFTY", "SENSEX", "BANKNIFTY" }
+            ? new[] { "NIFTY", "SENSEX" }
             : new[] { normalizedMarket };
-        var selectedMarketCodes = selectedMarkets.Select(value => value == "BANKNIFTY"
-            ? "bank-nifty" : value.ToLowerInvariant()).ToArray();
+        var selectedMarketCodes = selectedMarkets.Select(value => value.ToLowerInvariant()).ToArray();
         var startUtc = new DateTimeOffset(
             tradingDate.ToDateTime(TimeOnly.MinValue), IndiaOffset).ToUniversalTime();
         var endUtc = startUtc.AddDays(1);
@@ -123,8 +121,10 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             join signal in db.Signals.AsNoTracking() on result.SignalId equals signal.Id
             join instrument in db.Instruments.AsNoTracking() on result.InstrumentId equals instrument.Id
             where result.ClosedAtUtc >= startUtc && result.ClosedAtUtc < endUtc &&
-                  ((selectedMarkets.Contains("NIFTY") && instrument.TradingSymbol.Contains("NIFTY")) ||
-                   (selectedMarkets.Contains("SENSEX") && instrument.TradingSymbol.Contains("SENSEX")))
+                  ((selectedMarkets.Contains("NIFTY") && (instrument.TradingSymbol.StartsWith("NIFTY") ||
+                      instrument.TradingSymbol.StartsWith("NSE-NIFTY-"))) ||
+                   (selectedMarkets.Contains("SENSEX") && (instrument.TradingSymbol.StartsWith("SENSEX") ||
+                      instrument.TradingSymbol.StartsWith("BSE-SENSEX-"))))
             orderby result.ClosedAtUtc
             select new { Result = result, Signal = signal, Instrument = instrument })
             .ToListAsync(cancellationToken);
@@ -522,7 +522,7 @@ internal sealed class EfDailyTradingDiagnosticsReader(
         PaperSessionTimeline? timeline = null;
         if (withTimeline)
         {
-            var eligible = trades.Where(t => t.Market is "NIFTY" or "SENSEX" or "BANKNIFTY" or "BANK-NIFTY").ToArray();
+            var eligible = trades.Where(t => t.Market is "NIFTY" or "SENSEX").ToArray();
             var knownEntries = signalIds.Select(id => $"{id:N}-ENTRY").ToArray();
             var missing = await db.PaperBrokerEvents.AsNoTracking().AnyAsync(e => e.EventType=="OrderFilled" &&
                 e.OccurredAtUtc>=startUtc && e.OccurredAtUtc<endUtc && e.ClientReference.EndsWith("-ENTRY") &&
@@ -678,7 +678,6 @@ internal sealed class EfDailyTradingDiagnosticsReader(
     {
         "NIFTY" => "NIFTY",
         "SENSEX" => "SENSEX",
-        "BANKNIFTY" or "BANK-NIFTY" => "BANKNIFTY",
         "ALL" => "ALL",
         _ => throw new ArgumentOutOfRangeException(nameof(market), "Unsupported market.")
     };

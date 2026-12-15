@@ -20,7 +20,7 @@ public sealed class TradingLotConfigurationController(ITradingLotConfigurationSe
     public async Task<ActionResult<TradingLotConfiguration>> Put(UpdateTradingLotsRequest request,
         CancellationToken cancellationToken)
     {
-        return Ok(await service.SetAsync(request.NiftyLots, request.SensexLots, request.BankNiftyLots,
+        return Ok(await service.SetAsync(request.NiftyLots, request.SensexLots,
             User.Identity?.Name ?? "administrator", cancellationToken));
     }
 }
@@ -32,9 +32,4 @@ public sealed class UpdateTradingLotsRequest
 
     [Range(TradingLotConfiguration.MinimumLots, TradingLotConfiguration.MaximumLots)]
     public int SensexLots { get; init; }
-
-    [Range(TradingLotConfiguration.MinimumLots, TradingLotConfiguration.MaximumLots)]
-    public int BankNiftyLots { get; init; }
-
-
 }

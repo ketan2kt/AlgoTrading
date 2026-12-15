@@ -14,8 +14,7 @@ export function chartPriceLineTitles(
     const side = direction === 'Sell' ? 'SELL' : direction === 'Buy' ? 'BUY' : 'FUTURES';
     return { entry: `${side} ENTRY`, stop: 'STRUCTURAL SL', target: 'OBJECTIVE' };
   }
-  const market = snapshot.marketCode === 'bank-nifty' ? 'BANK NIFTY' :
-    snapshot.marketCode === 'sensex' ? 'SENSEX' :
+  const market = snapshot.marketCode === 'sensex' ? 'SENSEX' :
     snapshot.marketCode === 'nifty' ? 'NIFTY' :
     snapshot.exchange === 'BSE' ? 'SENSEX' : 'NIFTY';
   return {

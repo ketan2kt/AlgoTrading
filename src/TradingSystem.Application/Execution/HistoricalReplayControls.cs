@@ -27,7 +27,7 @@ public static class HistoricalReplayControls
     {
         var events = source.Distinct().ToArray();
         if (events.Any(value => value is null || value.Id == Guid.Empty || value.AvailableAtUtc == default ||
-                !Enum.IsDefined(value.Kind) || value.Market is not ("nifty" or "sensex" or "bank-nifty") ||
+                !Enum.IsDefined(value.Kind) || value.Market is not ("nifty" or "sensex") ||
                 value.Kind != HistoricalReplayControlKind.ManualExit && value.Market != "nifty" ||
                 value.Kind == HistoricalReplayControlKind.ManualExit && (!value.Enabled ||
                     string.IsNullOrWhiteSpace(value.Symbol) || !value.Symbol.StartsWith(SymbolPrefix(value.Market), StringComparison.Ordinal))) ||
@@ -51,12 +51,12 @@ public static class HistoricalReplayControls
     }
 
     private static string SymbolPrefix(string market) => market switch
-        { "nifty" => "NIFTY", "sensex" => "SENSEX", "bank-nifty" => "BANKNIFTY", _ => string.Empty };
+        { "nifty" => "NIFTY", "sensex" => "SENSEX", _ => string.Empty };
 }
 
 // Model the controls actually used by the current production paths. Nifty's
-// kill/reconciliation gates are NOT invented for Sensex or Bank Nifty. Manual
-// exits are shared by all three. Their fills still require a later fresh quote.
+// kill/reconciliation gates are NOT invented for Sensex. Manual
+// exits are shared by both. Their fills still require a later fresh quote.
 public sealed class HistoricalNormalControlPolicy(IHistoricalReplayPortfolioPolicy policy,
     string market, int maximumQuoteAgeSeconds) : IHistoricalReplayPortfolioPolicy
 {

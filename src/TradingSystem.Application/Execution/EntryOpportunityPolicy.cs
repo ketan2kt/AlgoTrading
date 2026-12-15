@@ -43,7 +43,7 @@ public static class EntryOpportunityPolicy
     {
         ArgumentNullException.ThrowIfNull(bars); ArgumentNullException.ThrowIfNull(routes);
         ArgumentNullException.ThrowIfNull(readiness);
-        if (market is not ("nifty" or "sensex" or "bank-nifty")) throw new ArgumentOutOfRangeException(nameof(market));
+        if (market is not ("nifty" or "sensex")) throw new ArgumentOutOfRangeException(nameof(market));
         if (intervalSeconds is not (60 or 300) || bars.Count < 2 ||
             bars.Zip(bars.Skip(1)).Any(p => p.First.OpenTimeUtc >= p.Second.OpenTimeUtc) ||
             bars.Any(b => b.Low <= 0m || b.High < Math.Max(b.Open,b.Close) || b.Low > Math.Min(b.Open,b.Close)))
@@ -85,8 +85,7 @@ public static class EntryOpportunityPolicy
                 patternAt,patternAt.AddSeconds(2*intervalSeconds),price,
                 route.MinimumEntry??(route.Direction==Direction.Buy?route.Invalidation:price-FirstEntryTimingPolicy.MaximumTriggerExtensionAtr*atr),
                 route.MaximumEntry??(route.Direction==Direction.Sell?route.Invalidation:price+FirstEntryTimingPolicy.MaximumTriggerExtensionAtr*atr),
-                route.Invalidation,route.Management,route.TargetExtension) {AcceptanceLevel=route.AcceptanceLevel,RetestPattern=route.RetestPattern,
-                    UnreclaimedRangeAtr=checkProgress && market == "bank-nifty" ? BankRiskReference(bars, sign, atr) : null};
+                route.Invalidation,route.Management,route.TargetExtension) {AcceptanceLevel=route.AcceptanceLevel,RetestPattern=route.RetestPattern};
             if(!AllowsExecution(opportunity,patternAt,price,bars))
             { reasons.Add($"{route.Strategy}: price is outside the original accepted entry area.");continue; }
             return new(route.Candidate,opportunity,[..reasons,
@@ -157,29 +156,6 @@ public static class EntryOpportunityPolicy
         return remaining >= 0m && remaining <= 2m * atr
             ? "The local break made little progress into an unbroken hourly level; wait for clearance or a retest."
             : null;
-    }
-
-    private static decimal? BankRiskReference(IReadOnlyList<StrategyPriceBar> bars, decimal sign, decimal atr)
-    {
-        var beforeShock = BankNiftyFailedAuctionPolicy.UnresolvedRangeAtr(bars);
-        if (!LacksAcceptance(bars, sign, atr)) return beforeShock;
-        return Math.Min(atr, beforeShock ?? atr);
-    }
-
-    private static bool LacksAcceptance(IReadOnlyList<StrategyPriceBar> bars, decimal sign, decimal atr)
-    {
-        if (!Contiguous(bars, 15)) return false;
-        var last = bars[^1];
-        var close = sign * last.Close;
-        var clearance = close - Extreme(bars, sign, 10);
-        if (close - sign * bars[^10].Open < 2m * atr)
-            return close <= Extreme(bars, sign, 5) && clearance <= -atr / 2m;
-
-        // A break on a long rejection wick is not acceptance: more was
-        // surrendered than both the candle body and the break retained.
-        var rejection = (sign > 0 ? last.High : -last.Low) - close;
-        return clearance > 0m && rejection >= atr / 2m && rejection > clearance &&
-            rejection > Math.Abs(last.Close - last.Open);
     }
 
     // Check the SAME attempt's frozen price area at execution. This does not

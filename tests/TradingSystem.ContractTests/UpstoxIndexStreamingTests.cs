@@ -16,7 +16,7 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     private static readonly DateTimeOffset At = new(2026, 12, 7, 6, 0, 0, TimeSpan.Zero);
-    private static readonly string[] ExpectedMarkets = ["bank-nifty", "nifty", "sensex"];
+    private static readonly string[] ExpectedMarkets = ["nifty", "sensex"];
     private static readonly double[] ExpectedRetrySeconds = [1, 2, 4, 8, 16, 30, 30];
     private static IConfiguration Config(string role = "Website", string? credential = "test-only") =>
         new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -41,10 +41,8 @@ public sealed partial class UpstoxIndexStreamingTests
     {
         var clock = new Clock(); var socket = new Socket(); var optionCache = new WorkspaceOptionStreamCache();
         var nifty = new GrowwQuoteRequest("NSE", "FNO", "NIFTYCE");
-        var bank = new GrowwQuoteRequest("NSE", "FNO", "BANKCE");
         var sensex = new GrowwQuoteRequest("BSE", "FNO", "SENSEXCE");
         optionCache.SetActive("nifty", [("NSE_FO|1", nifty)]);
-        optionCache.SetActive("bank-nifty", [("NSE_FO|2", bank)]);
         optionCache.SetActive("sensex", [("BSE_FO|3", sensex)]);
         socket.Enqueue(Frame(At, All()), true);
         socket.Enqueue(Frame(At, [("NSE_FO|1", 100, At.ToUnixTimeMilliseconds()),
@@ -56,10 +54,9 @@ public sealed partial class UpstoxIndexStreamingTests
         while (optionCache.Read(sensex, At, At.AddSeconds(-1)) is null && DateTime.UtcNow < deadline)
             await Task.Delay(10);
         Assert.Equal(100m, optionCache.Read(nifty, At, At.AddSeconds(-1))!.Price);
-        Assert.Equal(200m, optionCache.Read(bank, At, At.AddSeconds(-1))!.Price);
         Assert.Equal(300m, optionCache.Read(sensex, At, At.AddSeconds(-1))!.Price);
         var books = new ProtectionQuoteCache();
-        foreach (var (request, expected) in new[] { (nifty, 100m), (bank, 200m), (sensex, 300m) })
+        foreach (var (request, expected) in new[] { (nifty, 100m), (sensex, 300m) })
         {
             var valuation = WorkspaceValuationReader.SelectDisplayQuote(request, At.AddSeconds(-1), At, books, optionCache);
             Assert.Equal(expected, valuation.Price); Assert.Equal("Fresh", valuation.Quote.Status);
@@ -68,7 +65,7 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.Equal(2, socket.Sent.Count);
         using var subscription = JsonDocument.Parse(socket.Sent[1].Bytes);
         Assert.Equal("ltpc", subscription.RootElement.GetProperty("data").GetProperty("mode").GetString());
-        Assert.Equal(3, subscription.RootElement.GetProperty("data").GetProperty("instrumentKeys").GetArrayLength());
+        Assert.Equal(2, subscription.RootElement.GetProperty("data").GetProperty("instrumentKeys").GetArrayLength());
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
         Assert.True(socket.Disposed);
@@ -102,10 +99,10 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
-    public void DecodesOfficialLtpcEnvelopeForAllThreeAndNeverInventsLocalSourceTimes()
+    public void DecodesOfficialLtpcEnvelopeForBothAndNeverInventsLocalSourceTimes()
     {
         var rows = UpstoxIndexStreamCodec.Decode(Frame(At, All()), At.AddMilliseconds(100));
-        Assert.Equal(3, rows.Count);
+        Assert.Equal(2, rows.Count);
         Assert.Equal(ExpectedMarkets, rows.Select(q => q.Market).Order());
         Assert.All(rows, q => { Assert.Equal(At, q.SourceAtUtc); Assert.Equal(At.AddMilliseconds(100), q.ReceivedAtUtc); });
         // For an index with no ltt, use broker publication clock, NOT receipt.
@@ -118,11 +115,11 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
-    public void BadPriceOrUnrequestedInstrumentCannotCorruptTheOtherTwoIndexes()
+    public void BadPriceOrUnrequestedInstrumentCannotCorruptTheOtherIndex()
     {
         var entries = All(); entries[0] = (entries[0].Key, double.NaN, At.ToUnixTimeMilliseconds());
         var rows = UpstoxIndexStreamCodec.Decode(Frame(At, entries), At);
-        Assert.Equal(2, rows.Count);
+        Assert.Single(rows);
         Assert.DoesNotContain(rows, q => q.Market == "nifty");
         Assert.Empty(UpstoxIndexStreamCodec.Decode(Frame(At, [("NSE_FO|123", 100, At.ToUnixTimeMilliseconds())]), At));
         Assert.Throws<InvalidDataException>(() => UpstoxIndexStreamCodec.Decode([0], At));
@@ -152,8 +149,8 @@ public sealed partial class UpstoxIndexStreamingTests
         socket.Enqueue(frame[..7], false); socket.Enqueue(frame[7..], true);
         var factory = new Sockets(socket); var api = new Api(); var rows = new List<WorkspaceIndexQuote>();
         var transport = new UpstoxIndexStreamTransport(new Clients(api), factory, clock);
-        await transport.ConsumeAsync("test-only", q => { rows.Add(q); if (rows.Count == 3) stop.Cancel(); }, stop.Token);
-        Assert.Equal(3, rows.Count); Assert.Equal(1, factory.Calls); Assert.True(socket.Disposed);
+        await transport.ConsumeAsync("test-only", q => { rows.Add(q); if (rows.Count == 2) stop.Cancel(); }, stop.Token);
+        Assert.Equal(2, rows.Count); Assert.Equal(1, factory.Calls); Assert.True(socket.Disposed);
         Assert.Single(socket.Sent); Assert.Equal(WebSocketMessageType.Binary, socket.Sent[0].Type);
         using var subscription = JsonDocument.Parse(socket.Sent[0].Bytes);
         Assert.Equal("sub", subscription.RootElement.GetProperty("method").GetString());
@@ -167,12 +164,10 @@ public sealed partial class UpstoxIndexStreamingTests
     {
         var clock = new Clock(); var cache = new WorkspaceIndexQuoteCache(clock); var socket = new Socket();
         socket.Enqueue(Frame(At, All()), true);
-        socket.Enqueue(Frame(At.AddSeconds(8), [(All()[0].Key, 150, At.AddSeconds(8).ToUnixTimeMilliseconds()),
-            (All()[1].Key, 151, At.AddSeconds(8).ToUnixTimeMilliseconds())]), true, () =>
+        socket.Enqueue(Frame(At.AddSeconds(8), [(All()[0].Key, 150, At.AddSeconds(8).ToUnixTimeMilliseconds())]), true, () =>
         {
             clock.Now = At.AddSeconds(8);
             cache.Observe("sensex", 201, "Groww", clock.Now, clock.Now);
-            cache.Observe("bank-nifty", 301, "Groww", clock.Now, clock.Now);
         });
         var transport = new UpstoxIndexStreamTransport(new Clients(new Api()), new Sockets(socket), clock);
         using var stop = new CancellationTokenSource();
@@ -185,11 +180,11 @@ public sealed partial class UpstoxIndexStreamingTests
         {
             Assert.Equal("unsub", refresh.RootElement.GetProperty("method").GetString());
             var keys = refresh.RootElement.GetProperty("data").GetProperty("instrumentKeys").EnumerateArray().Select(v => v.GetString()).ToArray();
-            Assert.Single(keys); Assert.Equal(All()[2].Key, keys[0]);
+            Assert.Single(keys); Assert.Equal(All()[1].Key, keys[0]);
         }
         Assert.False(socket.Disposed);
         Assert.Equal(201, cache.Read("sensex")!.Price); Assert.Equal("Groww", cache.Read("sensex")!.Provider);
-        Assert.Equal(301, cache.Read("bank-nifty")!.Price); Assert.Equal(150, cache.Read("nifty")!.Price);
+        Assert.Equal(150, cache.Read("nifty")!.Price);
         // An old stream packet cannot overwrite polling recovery for any index.
         foreach (var market in UpstoxIndexStreamCodec.Markets.Values)
         {
@@ -201,7 +196,6 @@ public sealed partial class UpstoxIndexStreamingTests
 
     [Theory]
     [InlineData("nifty", "NSE", "NIFTYCE")]
-    [InlineData("bank-nifty", "NSE", "BANKCE")]
     [InlineData("sensex", "BSE", "SENSEXCE")]
     public async Task SilentOptionAloneIsResubscribedWithoutDisconnectingHealthyIndexes(string market, string exchange, string symbol)
     {
@@ -267,7 +261,7 @@ public sealed partial class UpstoxIndexStreamingTests
         var transport = new UpstoxIndexStreamTransport(new Clients(api), sockets, new Clock());
         await Assert.ThrowsAsync<InvalidDataException>(() => transport.ConsumeAsync("test-only", _ => { }, stop.Token));
         var count = 0;
-        await transport.ConsumeAsync("test-only", _ => { if (++count == 3) stop.Cancel(); }, stop.Token);
+        await transport.ConsumeAsync("test-only", _ => { if (++count == 2) stop.Cancel(); }, stop.Token);
         Assert.Equal(2, api.Calls); Assert.Equal(2, sockets.Calls); Assert.NotEqual(sockets.Addresses[0], sockets.Addresses[1]);
         Assert.Single(first.Sent); Assert.Single(second.Sent); Assert.True(first.Disposed); Assert.True(second.Disposed);
     }

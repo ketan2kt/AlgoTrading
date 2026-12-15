@@ -10,7 +10,6 @@ public sealed class WorkspaceCompletedPnlTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void IncludesClosedHeroZeroButNotOpenOrPartialBookings(string market)
     {
         var start=new DateTimeOffset(2026,11,18,18,30,0,TimeSpan.Zero);var end=start.AddDays(1);

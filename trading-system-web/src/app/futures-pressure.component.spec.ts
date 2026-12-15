@@ -17,7 +17,7 @@ describe('futures pressure', () => {
     return {set, read, fixture};
   }
 
-  for (const market of ['nifty','sensex','bank-nifty']) {
+  for (const market of ['nifty','sensex']) {
     it('follows the selected '+market+' candle without showing another index or expired results', () => {
       const {read,set,fixture}=setup(market,1);
       expect(read()).toContain('Buy 63%');
@@ -38,7 +38,7 @@ describe('futures pressure', () => {
     });
   }
   it('labels standby and does not invent a split during warmup', () => {
-    const {read,fixture}=setup('bank-nifty',1,{provider:'Groww',confidence:'Low',samples:1,buyPercent:null});
+    const {read,fixture}=setup('sensex',1,{provider:'Groww',confidence:'Low',samples:1,buyPercent:null});
     expect(read()).toContain('Sampling');
     expect(read()).not.toContain('Buy');
     fixture.nativeElement.querySelector('button').click();

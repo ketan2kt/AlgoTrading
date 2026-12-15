@@ -12,7 +12,6 @@ public sealed class PaperDataFallbackTests
 
     [Theory]
     [InlineData("NIFTY")]
-    [InlineData("BANKNIFTY")]
     [InlineData("SENSEX")]
     public void SuccessfulButStaleHistoryTriggersFallbackForEveryIndex(string symbol)
     {
@@ -49,7 +48,6 @@ public sealed class PaperDataFallbackTests
 
     [Theory]
     [InlineData("NIFTY", "NSE", 65)]
-    [InlineData("BANKNIFTY", "NSE", 30)]
     [InlineData("SENSEX", "BSE", 20)]
     public void ExactOptionMappingRejectsWrongSideStrikeLotExpiryAndTick(string market, string exchange, int lot)
     {

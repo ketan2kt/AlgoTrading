@@ -246,7 +246,7 @@ public static class HistoricalPortfolioComparison
                     session, coverage)
             });
         }
-        // Split whole trading dates, not individual markets: the three markets
+        // Split whole trading dates, not individual markets: both markets
         // on one date may share the same market shock and must stay together.
         var distinctDates = ordered.Select(value => value.Date).Distinct().ToArray();
         var trainingDateCount = distinctDates.Length < 2 ? distinctDates.Length :

@@ -58,7 +58,7 @@ foreach (var options in scenarios.SelectMany(o => new[] { o with { EntryTiming =
     lines.AppendLine("| Market | Wins | Losses | Unresolved | Closed net |\n|---|---:|---:|---:|---:|");
     foreach (var group in result.Trades.GroupBy(t => t.Market)) lines.AppendLine(CultureInfo.InvariantCulture,
         $"| {group.Key} | {group.Count(t => t.Net > 0)} | {group.Count(t => t.Net < 0)} | {group.Count(t => t.Net is null)} | {group.Sum(t => t.Net ?? 0):N2} |");
-    lines.AppendLine("\n| Market | Signal | Entry | Contract | Outcome | Net after costs |\n|---|---|---|---|---|---:|");
+    lines.AppendLine("\n| Market | Signal | Entry | Contract | Outcome | Net after costs |\n|---|---|---|---|---:|");
     foreach (var t in result.Trades.OrderBy(t => t.Entered))
     {
         var c = histories.Single(h => h.Contract.Key == t.Contract).Contract;
@@ -66,11 +66,11 @@ foreach (var options in scenarios.SelectMany(o => new[] { o with { EntryTiming =
         lines.AppendLine(CultureInfo.InvariantCulture, $"| {t.Market} | {t.SignalDate:yyyy-MM-dd} | {t.Entered:yyyy-MM-dd HH:mm} | {label} | {t.Outcome} | {(t.Net is { } n ? n.ToString("N2", CultureInfo.InvariantCulture) : "Unresolved / excluded")} |");
     }
     lines.AppendLine("\nEvery supplied session, including no-setup and uncovered sessions:\n");
-    lines.AppendLine("| Session | Nifty | Bank Nifty | Sensex |\n|---|---|---|---|");
+    lines.AppendLine("| Session | Nifty | Sensex |\n|---|---|---|---|");
     foreach (var day in result.Scans.GroupBy(s => s.AsOf).OrderBy(g => g.Key))
     {
         string Cell(string market) => day.FirstOrDefault(s => s.Market == market)?.Status ?? "No index data";
-        lines.AppendLine(CultureInfo.InvariantCulture, $"| {day.Key:yyyy-MM-dd} | {Cell("NIFTY")} | {Cell("BANKNIFTY")} | {Cell("SENSEX")} |");
+        lines.AppendLine(CultureInfo.InvariantCulture, $"| {day.Key:yyyy-MM-dd} | {Cell("NIFTY")} | {Cell("SENSEX")} |");
     }
     Console.WriteLine($"{name}: scans={result.Scans.Count}, entries={result.Trades.Count}, closedNet={result.ClosedNet:F2}, seconds={stopwatch.Elapsed.TotalSeconds-started:F3}");
 }

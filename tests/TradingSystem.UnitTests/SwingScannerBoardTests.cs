@@ -42,7 +42,6 @@ public sealed class SwingScannerBoardTests
 
     [Theory]
     [InlineData("NIFTY", true)]
-    [InlineData("BANKNIFTY", true)]
     [InlineData("SENSEX", true)]
     public async Task AllMarketsExposeDatedPendingReferenceLevelsWithoutCreatingEntries(string market, bool bounded)
     {
@@ -76,7 +75,7 @@ public sealed class SwingScannerBoardTests
     public async Task BoundedUniverseAndMissingContractDataAreDisclosed()
     {
         var source = new Source { Count = 70, Missing = true }; using var board = new SwingScannerBoardService(source, new Clock());
-        var result = await board.ReadAsync("BANKNIFTY", default);
+        var result = await board.ReadAsync("NIFTY", default);
         Assert.Empty(result.Rows); Assert.Equal(64, source.Options); Assert.Equal(70, result.UniverseCount);
         Assert.Equal("NoEligibleContract", result.Status);
         Assert.Contains(result.Notes, x => x.Contains("not an exhaustive"));

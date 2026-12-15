@@ -16,7 +16,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
     IGrowwReadOnlyGateway primary, PaperDataSource source, IServiceScopeFactory scopes,
     GrowwQuoteNormalizer normalizer, TimeProvider clock, ILogger<PaperDataContinuityService> logger) : BackgroundService
 {
-    private static readonly string[] Markets = ["NIFTY", "BANKNIFTY", "SENSEX"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!backup.Enabled) return;
@@ -115,7 +115,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
         }
         if (!useBackup)
         {
-            var code = market == "BANKNIFTY" ? "bank-nifty" : market.ToLowerInvariant();
+            var code = market.ToLowerInvariant();
             var contracts = await db.MarketPaperPositions.AsNoTracking().Where(x => x.Market == code && x.Status == "Active")
                 .Select(x => x.ExecutionInstrumentId).Distinct().ToArrayAsync(token);
             // Nifty's original paper ledger is separate from MarketPaperPositions.

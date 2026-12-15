@@ -23,7 +23,7 @@ public sealed class RecorderStorageHealthCheck(ReplayBlobStorage storage) : IHea
 public sealed class RecorderActivationHealthCheck(IOptions<HistoricalFeedCaptureOptions> options,
     ResearchCapturePulse pulse, TimeProvider clock, IHistoricalQuoteArchive archive) : IHealthCheck
 {
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         if (!options.Value.Enabled) return Task.FromResult(HealthCheckResult.Unhealthy("Recorder capture is disabled."));
@@ -39,7 +39,7 @@ public sealed class RecorderActivationHealthCheck(IOptions<HistoricalFeedCapture
             if (time >= new TimeOnly(9, 15, 30) && Markets.Any(market =>
                     !feed.LastReceiptByMarket.TryGetValue(market, out var at) ||
                     at > now || now - at > TimeSpan.FromSeconds(30)))
-                return Task.FromResult(HealthCheckResult.Unhealthy("Fresh feed receipts are required for all three markets."));
+                return Task.FromResult(HealthCheckResult.Unhealthy("Fresh feed receipts are required for both markets."));
             if (time >= new TimeOnly(9, 15, 30))
             {
                 var storage = archive.ReadHealth(DateOnly.FromDateTime(india.DateTime));

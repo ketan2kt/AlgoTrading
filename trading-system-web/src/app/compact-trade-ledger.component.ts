@@ -68,7 +68,7 @@ export class CompactTradeLedgerComponent {
   shortStatus(status:string){
     const key=status.replace(/[\s·_-]/g,'').toLowerCase();
     if(key.startsWith('active'))return key.includes('unavailable')?'Open · no quote':'Open';
-    const labels:Record<string,string>={bankniftyconfirmedtrail:'Trail SL',stoplosshit:'SL',slhit:'SL',
+    const labels:Record<string,string>={stoplosshit:'SL',slhit:'SL',
       underlyingtrendinvalidated:'Trend break',trendreversalexit:'Trend break',failedsetupexit:'Setup exit',targethit:'Target',
       manualexit:'Manual',manualclose:'Manual',sessionclose:'Session end',sessionend:'Session end',
       profitprotection:'Profit lock',profitprotectionexit:'Profit lock',trailingstophit:'Trail SL',stoploss:'SL'};

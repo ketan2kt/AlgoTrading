@@ -10,9 +10,6 @@ describe('chartPriceLineTitles', () => {
   it('uses market-specific index labels', () => {
     expect(chartPriceLineTitles(snapshot('NSE')).entry).toBe('NIFTY TRIGGER');
     expect(chartPriceLineTitles(snapshot('BSE')).entry).toBe('SENSEX TRIGGER');
-    expect(chartPriceLineTitles(snapshot('NSE', 'bank-nifty'))).toEqual({
-      entry: 'BANK NIFTY TRIGGER', stop: 'BANK NIFTY INVALIDATION', target: 'BANK NIFTY OBJECTIVE',
-    });
   });
 
   it('never labels Natural Gas levels as Nifty', () => {

@@ -14,7 +14,7 @@ public sealed class TradingWorkspaceController(ITradingWorkspaceReader reader) :
         [FromServices] IWorkspaceValuationSnapshots valuations,
         [FromServices] IWorkspaceIndexQuoteSink quotes, CancellationToken token)
     {
-        if (market is not ("nifty" or "sensex" or "bank-nifty")) return NotFound();
+        if (market is not ("nifty" or "sensex")) return NotFound();
         Response.Headers.CacheControl = "no-store";
         return Ok((await valuations.GetAsync(market, token)) with { IndexQuote = quotes.Read(market) });
     }
@@ -29,7 +29,7 @@ public sealed class TradingWorkspaceController(ITradingWorkspaceReader reader) :
         string market, [FromQuery] int candleCount = 180,
         CancellationToken cancellationToken = default)
     {
-        if (market is not ("sensex" or "bank-nifty" or "natural-gas")) return NotFound();
+        if (market is not ("sensex" or "natural-gas")) return NotFound();
         return Ok(await reader.GetAsync(market, candleCount, cancellationToken));
     }
 }

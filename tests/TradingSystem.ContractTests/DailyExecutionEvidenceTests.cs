@@ -10,8 +10,8 @@ public sealed class DailyExecutionEvidenceTests
     public void LiveRouteUsesOnlyTheCorrectMarketAndStateAtPaperFill()
     {
         var at = DateTimeOffset.UnixEpoch;
-        var key = DailyLiveRouteHistory.Key("BANK-NIFTY");
-        Assert.Equal(key,DailyLiveRouteHistory.Key("BANKNIFTY"));
+        var key = DailyLiveRouteHistory.Key("sensex");
+        Assert.Equal(key,DailyLiveRouteHistory.Key("SENSEX"));
         DailyLiveRouteHistory.Change[] history =
         [
             new(key,"LiveRouteBaseline:Off",at),
@@ -19,10 +19,10 @@ public sealed class DailyExecutionEvidenceTests
             new(key,"LiveExecutionArmed",at.AddMinutes(2)),
             new(key,"LiveRouteBaseline:BuildDisabled",at.AddMinutes(10))
         ];
-        Assert.Contains("No dated",DailyLiveRouteHistory.Explain("BANKNIFTY",at.AddSeconds(-1),history));
-        Assert.Contains("OFF",DailyLiveRouteHistory.Explain("BANKNIFTY",at.AddMinutes(1),history));
-        Assert.Contains("ON",DailyLiveRouteHistory.Explain("BANKNIFTY",at.AddMinutes(2),history));
-        Assert.Contains("disabled",DailyLiveRouteHistory.Explain("BANKNIFTY",at.AddMinutes(10),history));
+        Assert.Contains("No dated",DailyLiveRouteHistory.Explain("SENSEX",at.AddSeconds(-1),history));
+        Assert.Contains("OFF",DailyLiveRouteHistory.Explain("SENSEX",at.AddMinutes(1),history));
+        Assert.Contains("ON",DailyLiveRouteHistory.Explain("SENSEX",at.AddMinutes(2),history));
+        Assert.Contains("disabled",DailyLiveRouteHistory.Explain("SENSEX",at.AddMinutes(10),history));
     }
 
     [Fact]

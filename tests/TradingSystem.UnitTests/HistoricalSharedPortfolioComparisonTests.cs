@@ -68,31 +68,30 @@ public sealed class HistoricalSharedPortfolioComparisonTests
     }
 
     [Fact]
-    public void ThreeMarketsShareAClockButKeepTheirOwnExchangeAndRiskCapacity()
+    public void BothMarketsShareAClockButKeepTheirOwnExchangeAndRiskCapacity()
     {
         var date = new DateOnly(2026, 11, 3);
         var sessions = new[]
         {
             Session(date, "NIFTY", "NIFTY22000CE", "NSE"),
             Session(date, "SENSEX", "SENSEX73000PE", "BSE"),
-            Session(date, "BANKNIFTY", "BANKNIFTY54000CE", "NSE")
         };
         var parameters = Parameters with { MaximumConcurrentPositions = 3 };
         var result = HistoricalSharedPortfolioComparison.RunEligible(sessions,
-            ["NIFTY", "SENSEX", "BANKNIFTY"],
+            ["NIFTY", "SENSEX"],
             (_, market) => new OneEntryPolicy(market, true),
             (_, market) => new OneEntryPolicy(market, false),
             parameters, parameters);
 
         var day = Assert.Single(result.Days);
-        Assert.Equal(3, day.Baseline.CompletedPositions.Count);
-        Assert.Equal(3, result.BaselineTrades);
-        Assert.Equal(3, day.Baseline.PeakConcurrentPositions);
-        Assert.Equal(22500m, day.Baseline.PeakEntryCapitalExposure);
+        Assert.Equal(2, day.Baseline.CompletedPositions.Count);
+        Assert.Equal(2, result.BaselineTrades);
+        Assert.Equal(2, day.Baseline.PeakConcurrentPositions);
+        Assert.Equal(15000m, day.Baseline.PeakEntryCapitalExposure);
         Assert.Contains(day.Baseline.Trades, value =>
             value.Symbol.StartsWith("SENSEX", StringComparison.Ordinal) &&
             value.ExchangeCode == "BSE");
-        Assert.Equal(2, day.Baseline.Trades.Count(value =>
+        Assert.Equal(1, day.Baseline.Trades.Count(value =>
             value.ExchangeCode == "NSE"));
         Assert.Equal("InsufficientCoverage", result.EvidenceStatus);
     }

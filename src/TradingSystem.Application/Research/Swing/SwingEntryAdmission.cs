@@ -6,17 +6,15 @@ public sealed record SwingEntryReceipt(DateTimeOffset ReferenceAt, decimal Refer
     decimal MaximumQuotedPremium, int EntrySessionOrdinal, decimal? DecisionStopFloor = null);
 
 // Shared advisory admission policy; not an order service. The reference is captured once,
-// never reset to a later expensive quote. Targets use actual entry; Bank's decision stop
-// is an additional floor, never permission to widen its actual-entry hard stop.
+// never reset to a later expensive quote. Targets use actual entry.
 public static class SwingEntryAdmission
 {
-    public static SwingEntryPlan? PlanFor(string market) => market is "BANKNIFTY" or "SENSEX"
+    public static SwingEntryPlan? PlanFor(string market) => market is "SENSEX"
         ? new(3, .02m, new(15, 0),
             "First traded next-session premium, observed by 09:45 IST, plus 2% quoted-price headroom. " +
             "Execution friction and fees are additional costs, not a reset of this market-price reference. " +
             "Keep the same contract for up to three supplied sessions; cancel after a completed daily invalidation. " +
-            "Bank Nifty also preserves the stop floor from the first timely decision quote; a cheaper fill cannot lower it. " +
-            "No order permission; current executable depth still requires verification.", market == "BANKNIFTY") : null;
+            "No order permission; current executable depth still requires verification.", false) : null;
 
     public static decimal MaximumQuotedPremium(SwingEntryPlan plan, decimal referencePremium)
     {

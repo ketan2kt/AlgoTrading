@@ -10,7 +10,6 @@ public sealed class ReplayInputCapturePerformanceTests(ITestOutputHelper output)
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void RepeatedFullSessionReadsAvoidRedundantSerializationAndKeepExactState(string market)
     {
         var at = new DateTimeOffset(2026, 12, 7, 8, 0, 0, TimeSpan.Zero);

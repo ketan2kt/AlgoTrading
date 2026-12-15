@@ -7,7 +7,7 @@ import {SwingMarket,SwingScannerBoard,SwingAutomationView} from './swing-scanner
 describe('automatic Swing Scanner monitor',()=>{
   beforeEach(()=>TestBed.configureTestingModule({imports:[SwingScannerComponent],providers:[provideHttpClient(),provideHttpClientTesting()]}));
   afterEach(()=>{TestBed.inject(HttpTestingController).verify();TestBed.resetTestingModule();});
-  const board=(market:SwingMarket='BANKNIFTY'):SwingScannerBoard=>({market,checkedAt:'2026-11-29T06:30:00Z',asOf:'2026-11-27',status:'PendingReview',setup:'RepeatedSupportReclaim',underlyingInvalidation:60000,
+  const board=(market:SwingMarket='NIFTY'):SwingScannerBoard=>({market,checkedAt:'2026-11-29T06:30:00Z',asOf:'2026-11-27',status:'PendingReview',setup:'RepeatedSupportReclaim',underlyingInvalidation:60000,
     universeCount:30,evaluatedCount:24,notes:['Completed-session prices, not live quotes.'],rows:[{contract:'NSE_FO|123',right:'CE',strike:61000,expiry:'2026-12-29',lotSize:30,entryReference:500,spotForDouble:61500,indicativeStop:350,indicativeTarget:1000,capitalPerLot:15000,status:'Pending review',entryPlan:{maximumPendingSessions:1,maximumPremiumRise:.02,lastEntryTime:'09:45:00',preserveDecisionStop:true}}]});
   function start(){const f=TestBed.createComponent(SwingScannerComponent);f.detectChanges();return f;}
   const view=(b:SwingScannerBoard):SwingAutomationView=>({state:{market:b.market,status:'Scanning',detail:'Automatic discovery',checkedAt:new Date().toISOString(),scan:b,pending:null},positions:[]});
@@ -17,19 +17,19 @@ describe('automatic Swing Scanner monitor',()=>{
     const text=f.nativeElement.textContent;
     for(const value of ['Swing Scanner','61000CE','500.00','350.00','1,000.00','Candidate','27 Nov 2026','29 Dec 2026','Automatic','24 / 30'])expect(text).toContain(value);
     expect(f.nativeElement.querySelectorAll('tbody tr').length).toBe(2);
-    for (const item of ['original decision-stop floor','61,500.00','09:20–09:45','Repeated Support Reclaim']) expect(text).toContain(item);
+    for (const item of ['Indicative','61,500.00','09:20–09:45','Repeated Support Reclaim']) expect(text).toContain(item);
     expect(Array.from(f.nativeElement.querySelectorAll('button')).some((b:any)=>/buy|place order|execute/i.test(b.textContent))).toBe(false);f.destroy();
   });
   const endpoint='/api/research/swing-automation';
-  const all=(bank=view(board()))=>[bank,view({...board('NIFTY'),rows:[],status:'NoSetup'}),view(board('SENSEX'))];
-  it('switches all three markets during a single read without extra calls',()=>{
+  const all=(primary=view(board()))=>[primary,view({...board('SENSEX'),rows:[],status:'NoSetup'})];
+  it('switches both markets during a single read without extra calls',()=>{
     const f=start();const http=TestBed.inject(HttpTestingController);
     const request=http.expectOne(endpoint);
     const select=(text:string)=>Array.from(f.nativeElement.querySelectorAll('nav button')).find((b:any)=>b.textContent===text) as HTMLButtonElement;
-    select('Nifty').click();f.detectChanges();expect(request.cancelled).toBe(false);
+    select('Sensex').click();f.detectChanges();expect(request.cancelled).toBe(false);
     request.flush(all());f.detectChanges();
     expect(f.nativeElement.textContent).toContain('No setup');expect(f.nativeElement.querySelector('table')).toBeNull();
-    for(let i=0;i<10;i++){select('Sensex').click();select('Bank Nifty').click();select('Nifty').click();}
+    for(let i=0;i<10;i++){select('Nifty').click();select('Sensex').click();}
     f.detectChanges();http.expectNone(endpoint);expect(f.nativeElement.querySelector('table')).toBeNull();f.destroy();
   });
   it('makes errors retryable and does not retain a previous result as fresh',()=>{
@@ -48,12 +48,12 @@ describe('automatic Swing Scanner monitor',()=>{
   });
   it('shows persisted positions and live errors without treating paper PnL as broker PnL',()=>{
     const f=start();const http=TestBed.inject(HttpTestingController);const data=view(board());
-    data.positions=[{id:'1',contract:'BANKNIFTY26122961000CE',status:'Active',quantity:60,entry:500,current:520,stop:350,target:1000,
+    data.positions=[{id:'1',contract:'NIFTY26122961000CE',status:'Active',quantity:60,entry:500,current:520,stop:350,target:1000,
       netPnl:1100,costs:100,entered:'2026-11-30T04:00:00Z',exited:null,liveBroker:'Groww',liveStatus:'ProtectionSubmitting',liveError:'Verifying stop'}];
     http.expectOne(endpoint).flush(all(data));f.detectChanges();
     for(const text of ['Paper net P&L','1,100.00','Protection Submitting','Verifying stop','60'])expect(f.nativeElement.textContent).toContain(text);
     expect(f.nativeElement.textContent).toContain('closing this screen does not stop');
-    const history={...data.positions[0],id:'2',contract:'BANKNIFTY2600060000PE',strike:60000,status:'SwingStopLoss',netPnl:-3500,
+    const history={...data.positions[0],id:'2',contract:'NIFTY2600060000PE',strike:60000,status:'SwingStopLoss',netPnl:-3500,
       averageExit:407.5,exited:'2026-12-02T04:30:00Z',liveStatus:'Closed',liveError:null};
     const refresh=()=>{f.nativeElement.querySelector('.refresh').click();f.detectChanges();return http.expectOne(endpoint);};
     refresh().flush(all({...data,positions:[history,...data.positions]}));f.detectChanges();

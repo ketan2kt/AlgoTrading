@@ -17,7 +17,6 @@ public sealed class UpstoxReplayBackupTests
     [Theory]
     [InlineData("NIFTY", "NSE")]
     [InlineData("SENSEX", "BSE")]
-    [InlineData("BANKNIFTY", "NSE")]
     public void IndexSnapshotRetainsObservationClockWithoutInventingTradeOrDepth(string market, string exchange)
     {
         using var document = JsonDocument.Parse(JsonSerializer.Serialize(new { timestamp = At.AddSeconds(-1), last_price = 24000m }));

@@ -7,7 +7,6 @@ public sealed class IntradayExpansionPairOptionsTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("banknifty")]
     [InlineData("NIFTY")]
     public void AllNewEntriesAreHeldWithoutDisablingManagement(string market)
     {

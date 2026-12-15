@@ -4,7 +4,7 @@
   @if (report().profitReview; as review) {
     <div class="markets">
       @for (m of review.markets; track m.market) {
-        <article><h4>{{m.market === 'BANKNIFTY' ? 'Bank Nifty' : m.market === 'SENSEX' ? 'Sensex' : 'Nifty'}}</h4>
+        <article><h4>{{m.market === 'SENSEX' ? 'Sensex' : 'Nifty'}}</h4>
           <strong class="net" [class.positive]="m.netPnl>0" [class.negative]="m.netPnl<0">₹{{m.netPnl|number:'1.2-2'}}</strong>
           <p>{{m.closedTrades}} closed · {{m.openTrades}} open · ₹{{m.costs|number:'1.2-2'}} charges</p>
           <dl><dt>Observed gross peaks</dt><dd>{{m.observedPeakSubtotal === null ? '—' : '₹'+(m.observedPeakSubtotal|number:'1.2-2')}}</dd>

@@ -9,7 +9,7 @@ namespace TradingSystem.Infrastructure.Diagnostics;
 
 internal sealed class EfLiveProtectionMonitor(TradingDbContext db,TimeProvider clock):ILiveProtectionMonitor
 {
-    private static readonly string[] Markets=["NIFTY","SENSEX","BANK-NIFTY","BANKNIFTY"];
+    private static readonly string[] Markets=["NIFTY","SENSEX"];
     private static readonly string[] StopKeys=["verifiedStop","reservedStop"];
     private const string ReviewAction="ProtectionReminderReviewed";
     public async Task<bool> ReviewAsync(Guid intentId,string version,string actor,CancellationToken token)

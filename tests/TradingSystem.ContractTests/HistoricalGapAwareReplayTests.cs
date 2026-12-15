@@ -28,7 +28,6 @@ public sealed class HistoricalGapAwareReplayTests(ITestOutputHelper output)
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void CombinedSourceReplayReadsArchiveOnceAndMatchesSeparateRuns(string market)
     {
         var quotes = Enumerable.Range(0, 121).Select(second =>
@@ -99,7 +98,6 @@ public sealed class HistoricalGapAwareReplayTests(ITestOutputHelper output)
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public async Task FullDayDualSourceArchiveHasIdenticalResultsWithOneDecode(string market)
     {
         var directory = Directory.CreateTempSubdirectory("replay-dual-source-load-").FullName;
@@ -151,7 +149,6 @@ public sealed class HistoricalGapAwareReplayTests(ITestOutputHelper output)
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public async Task SimultaneousRecoveryKeepsBothSourcesAndPrefersPrimary(string market)
     {
         var directory = Directory.CreateTempSubdirectory("replay-source-collision-").FullName;
@@ -184,7 +181,6 @@ public sealed class HistoricalGapAwareReplayTests(ITestOutputHelper output)
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void UpstoxBridgesModeledOutageWithoutChangingVerifiedPnl(string market)
     {
         var end = Start.AddMinutes(2);
@@ -415,7 +411,7 @@ public sealed class HistoricalGapAwareReplayTests(ITestOutputHelper output)
         var archive = new ReplayArchive(initial);
         var builds = new TestBuilds();
         var service = new HistoricalGapAwareReplayService(archive, builds);
-        var settings = new HistoricalNormalPolicyConfiguration(60, 4, 2, new(9, 30), 5, 5, 10m, new(),
+        var settings = new HistoricalNormalPolicyConfiguration(60, 4, 2, new(9, 30), 5, new(),
             new(true, 1.5m, 500m, 100m, 100m, 10m, 1m, 8, 100_000m, 1_000_000m, 100_000m,
                 new(9, 15), new(15, 0), new(15, 15), 5, 5, true, .35m, 1m, .6m),
             new(new(15, 15), true, true, true, true, .6m, true, .55m, 3, true, .8m, 5, 5, 60),
@@ -477,7 +473,6 @@ public sealed class HistoricalGapAwareReplayTests(ITestOutputHelper output)
     [Theory]
     [InlineData("NIFTY", "NSE")]
     [InlineData("SENSEX", "BSE")]
-    [InlineData("BANKNIFTY", "NSE")]
     public async Task November11ArchiveReportsMarketSpecificGaps(string market, string exchange)
     {
         var root = Environment.GetEnvironmentVariable("SARTHI_GAP_REPLAY_FIXTURE");

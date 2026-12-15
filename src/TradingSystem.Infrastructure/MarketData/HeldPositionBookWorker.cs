@@ -9,7 +9,7 @@ namespace TradingSystem.Infrastructure.MarketData;
 internal sealed class HeldPositionBookWorker(ProtectionQuoteCache cache, IGrowwReadOnlyGateway groww,
     UpstoxPaperDataClient upstox, PaperDataSource sources, TimeProvider clock, ILogger<HeldPositionBookWorker> logger) : BackgroundService
 {
-    private static readonly string[] Markets = ["nifty", "sensex", "bank-nifty"];
+    private static readonly string[] Markets = ["nifty", "sensex"];
     protected override Task ExecuteAsync(CancellationToken token) =>
         Task.WhenAll(Markets.Select(m => RunMarketAsync(m, token)));
 

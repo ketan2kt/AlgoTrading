@@ -19,17 +19,13 @@ using Xunit.Abstractions;
 
 namespace TradingSystem.IntegrationTests;
 
-public sealed class FastPositionProtectionTests(ITestOutputHelper output)
+public sealed class FastPositionProtectionTests
 {
     [DockerFact]
-    public async Task BlockedSensexEntryDoesNotStopBankNiftyOrNiftyAndRecoversSafely()
-        => await VerifyEntryIsolationAsync(1, "sensex", "bank-nifty");
+    public async Task BlockedSensexEntryDoesNotStopNiftyAndRecoversSafely()
+        => await VerifyEntryIsolationAsync(1, "sensex");
 
-    [DockerFact]
-    public async Task BlockedBankNiftyEntryDoesNotStopSensexOrNiftyAndRecoversSafely()
-        => await VerifyEntryIsolationAsync(2, "bank-nifty", "sensex");
-
-    private static async Task VerifyEntryIsolationAsync(int blockedCall, string blocked, string other)
+    private static async Task VerifyEntryIsolationAsync(int blockedCall, string blocked)
     {
         await using var f = await Fixture.CreateAsync();
         f.Lots.BlockedCall = blockedCall;
@@ -42,7 +38,7 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
             while (true)
             {
                 var recorded = await f.RecordedRegularMarketsAsync();
-                if (recorded.Contains(other) && recorded.Contains("nifty"))
+                if (recorded.Contains("nifty"))
                 {
                     Assert.DoesNotContain(blocked, recorded);
                     break;
@@ -86,14 +82,12 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
         }
         public Task<TradingLotConfiguration> SetAsync(int niftyLots, int sensexLots, string actor, CancellationToken token)
             => throw new NotSupportedException();
-        public Task<TradingLotConfiguration> SetAsync(int niftyLots, int sensexLots, int bankNiftyLots, string actor, CancellationToken token)
-            => throw new NotSupportedException();
     }
     [DockerFact]
-    public async Task DisplayValuationTracksCachedQuotesForAllThreeWithoutMutatingTradingPositions()
+    public async Task DisplayValuationTracksCachedQuotesForBothMarketsWithoutMutatingTradingPositions()
     {
         await using var f = await Fixture.CreateAsync();
-        foreach (var market in new[] { "nifty", "sensex", "bank-nifty" })
+        foreach (var market in new[] { "nifty", "sensex" })
         {
             var (position, option) = await f.AddMarketAsync(market);
             await using (var scope = f.Services.CreateAsyncScope())
@@ -155,44 +149,6 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
         Assert.Empty(await db.PaperTradeResults.ToArrayAsync()); // Presentation did not fabricate a result.
     }
     [DockerFact]
-    public async Task Dec4BankRunnerClosesOnSavedUpstoxCrossingWhileSlowAnalysisCannotResurrectIt()
-    {
-        await using var f = await Fixture.CreateAsync();
-        var (position, option) = await f.AddMarketAsync("bank-nifty", actual: true);
-        await using var stale = f.Services.CreateAsyncScope();
-        var staleDb = stale.ServiceProvider.GetRequiredService<TradingDbContext>();
-        var analysed = await staleDb.MarketPaperPositions.SingleAsync(x => x.Id == position.Id);
-        f.Observe(option, 1383.85m, 1377.4m);
-        await f.Markets.ProtectCommittedStopsAsync("bank-nifty", default);
-        await using (var scope = f.Services.CreateAsyncScope())
-            Assert.Equal("Active", (await scope.ServiceProvider.GetRequiredService<TradingDbContext>().MarketPaperPositions.SingleAsync()).Status);
-        // Actual saved Upstox observation at10:03:04.252527, not an invented fill
-        // at the1363.50 stop or16050 sampled peak. Full manager's fill was1227.45.
-        f.Clock.Now = new(2026, 12, 4, 4, 33, 4, TimeSpan.Zero);
-        f.Observe(option, 1288.55m, 1283.90m);
-        await f.Markets.ProtectCommittedStopsAsync("bank-nifty", default);
-        await f.Markets.ProtectCommittedStopsAsync("bank-nifty", default);
-        await using (var scope = f.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-            var closed = await db.MarketPaperPositions.SingleAsync();
-            Assert.Equal("StopLossHit", closed.Status);
-            Assert.Equal(1363.50m, closed.StopLoss);
-            Assert.Equal(1179m, closed.InitialStopLoss);
-            Assert.Equal(60, closed.PartialExitQuantity);
-            Assert.Equal(1288.55m, closed.CurrentPrice);
-            Assert.Equal(0, closed.RemainingQuantity);
-            Assert.Equal(1, await db.SystemEvents.CountAsync(x => x.EventType == "FastProtection.bank-nifty"));
-            Assert.Equal(4489.50m - closed.CostsPaid, closed.RealisedPnl);
-            Assert.True(closed.RealisedPnl > 3900);
-            output.WriteLine($"Dec4 fixed-entry/partial/stop response scenario: actual net-1567.84 -> {closed.RealisedPnl:F2}; modeled difference {closed.RealisedPnl + 1567.84m:F2}; costs {closed.CostsPaid:F2}. Uses recorded1288.55LTP, not stop-price fill.");
-        }
-        analysed.Mark(1400, 1363.50m, f.Clock.Now);
-        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => staleDb.SaveChangesAsync());
-        await f.VerifyNoReplayWritesAsync();
-    }
-
-    [DockerFact]
     public async Task SensexStopLaneDoesNotBookTargetsOrPartialsAndKeepsItsLtpConvention()
     {
         await using var f = await Fixture.CreateAsync();
@@ -212,31 +168,6 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
         Assert.Equal("StopLossHit", closed.Status);
         Assert.Empty(await db.LiveExecutionIntents.ToArrayAsync());
         await f.VerifyNoReplayWritesAsync();
-    }
-
-    [DockerFact]
-    public async Task BankOnlyEnforcesAnAlreadyCommittedPositiveFloorNeverArmsAnEarlierRule()
-    {
-        await using var f = await Fixture.CreateAsync();
-        var (position, option) = await f.AddMarketAsync("bank-nifty");
-        f.Observe(option, 102, 101);
-        await f.Markets.ProtectCommittedStopsAsync("bank-nifty", default);
-        await using (var scope = f.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-            var saved = await db.MarketPaperPositions.SingleAsync(x => x.Id == position.Id);
-            Assert.Null(saved.BankNiftyTrailFloorNet);
-            Assert.Equal("Active", saved.Status);
-            saved.RatchetBankNiftyTrailFloor(500);
-            await db.SaveChangesAsync();
-        }
-        await f.Markets.ProtectCommittedStopsAsync("bank-nifty", default);
-        await using var finalScope = f.Services.CreateAsyncScope();
-        var closed = await finalScope.ServiceProvider.GetRequiredService<TradingDbContext>().MarketPaperPositions.SingleAsync();
-        Assert.Equal(BankNiftyConfirmedTrail.ExitReason, closed.Status);
-        Assert.Equal(101, closed.CurrentPrice);
-        Assert.Equal(90, closed.StopLoss);
-        Assert.Equal(500, closed.BankNiftyTrailFloorNet);
     }
 
     [DockerFact]
@@ -305,14 +236,14 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
     }
 
     [DockerFact]
-    public async Task EvidenceMaintenanceCannotHoldUpTheCommittedBankStop()
+    public async Task EvidenceMaintenanceCannotHoldUpTheCommittedSensexStop()
     {
         await using var f = await Fixture.CreateAsync();
-        var (_, option) = await f.AddMarketAsync("bank-nifty");
+        var (_, option) = await f.AddMarketAsync("sensex");
         f.Observe(option, 89, 88);
         var gate = (SemaphoreSlim)typeof(TradingEngineEvidenceRecorder).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Evidence)!;
         await gate.WaitAsync();
-        var pending = f.Markets.ProtectCommittedStopsAsync("bank-nifty", default);
+        var pending = f.Markets.ProtectCommittedStopsAsync("sensex", default);
         try
         {
             var limit = DateTime.UtcNow.AddSeconds(5);
@@ -408,8 +339,8 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
         public async Task VerifyRegularIntegrityAsync()
         {
             var recorded = await RecordedRegularMarketsAsync();
-            Assert.Equal(3, recorded.Count);
-            Assert.Contains("bank-nifty", recorded);
+            Assert.Equal(2, recorded.Count);
+            Assert.DoesNotContain("bank-nifty", recorded);
             Assert.Contains("nifty", recorded);
             Assert.Contains("sensex", recorded);
             await VerifyNoReplayWritesAsync();
@@ -435,11 +366,11 @@ public sealed class FastPositionProtectionTests(ITestOutputHelper output)
         public async Task<(MarketPaperPosition, Instrument)> AddMarketAsync(string market, bool actual = false)
         {
             var exchange = market == "sensex" ? "BSE" : "NSE";
-            var option = new Instrument(Guid.NewGuid(), exchange, market == "sensex" ? "SENSEX26DEC84000CE" : market == "nifty" ? "NIFTY26DEC26000CE" : "BANKNIFTY26DEC63200CE", InstrumentSegment.FuturesAndOptions, InstrumentType.CallOption, Clock.Now);
+            var option = new Instrument(Guid.NewGuid(), exchange, market == "sensex" ? "SENSEX26DEC84000CE" : market == "nifty" ? "NIFTY26DEC26000CE" : throw new ArgumentOutOfRangeException(nameof(market)), InstrumentSegment.FuturesAndOptions, InstrumentType.CallOption, Clock.Now);
             option.UpdateBrokerMetadata("1", option.TradingSymbol, new(2026, 12, 29), 63200, 30, .05m);
             var opened = new DateTimeOffset(2026, 12, 4, 3, 55, 26, TimeSpan.Zero).AddMinutes(30);
             var position = new MarketPaperPosition(Guid.NewGuid(), market, Guid.NewGuid(), option.Id,
-                market == "bank-nifty" ? BankNiftyFailedSetupCooldownPolicy.Strategy : "Index momentum breakout", Direction.Buy,
+                "Index momentum breakout", Direction.Buy,
                 150, actual ? 1310 : 100, actual ? 1179 : 90, actual ? 1441 : 120, opened);
             if (actual) { var peak = new DateTimeOffset(2026, 12, 4, 4, 32, 20, TimeSpan.Zero); position.Mark(1417, 1363.50m, peak); position.TakePartial(1417, 60, 245.88m, peak); }
             await using var scope = Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();

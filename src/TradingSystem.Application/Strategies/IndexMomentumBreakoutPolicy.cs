@@ -21,34 +21,7 @@ public sealed record IndexMomentumDecision(
 public static class IndexMomentumBreakoutPolicy
 {
     public const decimal MinimumImpulseAtr = .45m;
-    public const string BankVersion = "bank-momentum-session-ema-v3/" + SharedMarketContextPolicy.Version +
-        "/completed-retest-v1/" + BankNiftyEntryFreshnessPolicy.Version + "/" + BankNiftyFailedAuctionPolicy.Version;
-    public static IndexMomentumDecision Evaluate(IReadOnlyList<Candle> candles) => EvaluateCore(candles, false);
-    public static IndexMomentumDecision EvaluateBankNifty(IReadOnlyList<Candle> candles)
-        => EvaluateBankNifty(candles,out _);
-
-    public static IndexMomentumDecision EvaluateBankNifty(IReadOnlyList<Candle> candles,out bool claimed)
-    {
-        var candidate = EvaluateCore(candles, true);
-        claimed=candidate.Direction is not null;
-        if (candidate.Direction is not { } direction) return candidate;
-        var bars = candles.Select(c => new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
-        var interval = candles[^1].IntervalSeconds;
-        if (BankNiftyFailedAuctionPolicy.Rejection(bars, direction, interval) is { } rejection)
-            return candidate with { Direction = null, Reasons = [.. candidate.Reasons, rejection] };
-        var context = SharedMarketContextPolicy.Analyze(bars, interval);
-        var freshness = BankNiftyEntryFreshnessPolicy.Evaluate(context,bars,direction,interval);
-        if (!freshness.Permitted)
-            return candidate with { Direction = null, Reasons = [..candidate.Reasons,..context.Evidence,..freshness.Reasons] };
-        var admission = SharedMarketContextPolicy.Select(context,
-            bars, direction, EntryStrategyFamily.Breakout, interval);
-        var retest = !admission.Permitted && SharedMarketContextPolicy.HasCompletedBreakoutRetest(bars,direction,interval);
-        return candidate with { Direction = admission.Permitted || retest ? direction : null,
-            Reasons = [.. candidate.Reasons, .. retest ? context.Evidence : admission.Reasons,
-                .. retest ? new[] { "A completed five-minute breakout held its level through a retest; two closed one-minute candles confirm resumption. Existing entry and risk gates still apply." } : []] };
-    }
-
-    private static IndexMomentumDecision EvaluateCore(IReadOnlyList<Candle> candles, bool useSessionEma)
+    public static IndexMomentumDecision Evaluate(IReadOnlyList<Candle> candles)
     {
         ArgumentNullException.ThrowIfNull(candles);
         if (candles.Count < 12)
@@ -61,10 +34,7 @@ public static class IndexMomentumBreakoutPolicy
         if (atr <= 0 || latest.Close <= 0)
             return new(null, 0m, ["ATR or closing price is unavailable."]);
 
-        // Bank Nifty receives the complete current session. Seeding EMA21
-        // from only 21 closes would turn it into a rolling SMA21, while EMA9
-        // still receives recursive updates. Keep Sensex's existing path separate.
-        var closes = (useSessionEma ? candles : recent).Select(value => value.Close).ToArray();
+        var closes = recent.Select(value => value.Close).ToArray();
         var fast = TechnicalIndicators.ExponentialMovingAverage(closes, 9);
         var slow = TechnicalIndicators.ExponentialMovingAverage(closes, Math.Min(21, closes.Length));
         var body = Math.Abs(latest.Close - latest.Open);

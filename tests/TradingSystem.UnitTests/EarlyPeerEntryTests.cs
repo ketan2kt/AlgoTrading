@@ -34,9 +34,9 @@ public sealed class EarlyPeerEntryTests
         Assert.Null(EarlyPeerEntryPolicy.SensexSide(Chart(side == Direction.Buy),End,state));
         Assert.Equal(side,EarlyPeerEntryPolicy.SensexSide(bars,End,state));
         Assert.Null(EarlyPeerEntryPolicy.SensexSide(bars,End,state with { State = IntradayMarketStateV2.NoisyChop }));
-        Assert.True(EarlyPeerEntryPolicy.SensexPeers(bars,bars,bars,End,side));
-        Assert.False(EarlyPeerEntryPolicy.SensexPeers(bars,Chart(side != Direction.Buy),bars,End,side));
-        Assert.False(EarlyPeerEntryPolicy.SensexPeers(bars,bars[..^1],bars,End,side));
+        Assert.True(EarlyPeerEntryPolicy.SensexPeers(bars,bars,End,side));
+        Assert.False(EarlyPeerEntryPolicy.SensexPeers(Chart(side != Direction.Buy),bars,End,side));
+        Assert.False(EarlyPeerEntryPolicy.SensexPeers(bars[..^1],bars,End,side));
         var empty = new SensexEntrySelection(new(null,0,"idle",[]),false,false,null,null) { Unclaimed=true };
         SensexEntrySelection Offer(decimal? net) => EarlyPeerEntryPolicy.OfferSensex(empty,bars,side,net,Ready);
         Assert.Same(empty,Offer(null));
@@ -52,28 +52,4 @@ public sealed class EarlyPeerEntryTests
         Assert.Same(selected,EarlyPeerEntryPolicy.OfferSensex(selected,bars,side,100,Ready));
     }
 
-    [Fact]
-    public void BankDivergenceRequiresFreshBreadthAndNoExistingSignal()
-    {
-        var bars = Chart();
-        var peers = Chart(true);
-        Assert.True(EarlyPeerEntryPolicy.BankSetup(bars,End));
-        Assert.False(EarlyPeerEntryPolicy.BankSetup(peers,End));
-        Assert.True(EarlyPeerEntryPolicy.BankPeers(peers,peers,End,3));
-        Assert.False(EarlyPeerEntryPolicy.BankPeers(peers,peers,End,null));
-        Assert.False(EarlyPeerEntryPolicy.BankPeers(peers,peers,End,2));
-        Assert.False(EarlyPeerEntryPolicy.BankPeers(peers,bars,End,5));
-        var idle = new IndexMomentumDecision(null,0,[]);
-        var call = new IndexMomentumDecision(Direction.Buy,.7m,[]);
-        Assert.Same(call,EarlyPeerEntryPolicy.OfferBank(call,true,bars,4,Ready));
-        Assert.Same(idle,EarlyPeerEntryPolicy.OfferBank(idle,false,bars,4,Ready));
-        Assert.Same(idle,EarlyPeerEntryPolicy.OfferBank(idle,true,bars,4,_=>new(false,"blocked",[])));
-        var candidate = EarlyPeerEntryPolicy.OfferBank(idle,true,bars,4,Ready);
-        Assert.Equal(Direction.Sell,candidate.Direction);
-        Assert.Equal(EarlyPeerEntryPolicy.BankRoute,candidate.EntryRoute);
-        Assert.Equal(MarketOptionPositionPolicy.ExitPlan("bank-nifty",BankNiftyFailedSetupCooldownPolicy.Strategy),
-            candidate.Opportunity!.Management);
-        peers[15] = peers[14];
-        Assert.False(EarlyPeerEntryPolicy.BankPeers(peers,peers,End,5));
-    }
 }

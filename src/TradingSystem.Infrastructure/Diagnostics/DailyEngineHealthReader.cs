@@ -51,7 +51,7 @@ internal static class DailyEngineHealthReader
                 b.Count, b.FirstAtUtc, b.LastAtUtc, "Engine", b.MaxElapsedMs));
         }
 
-        // Some blocks (notably Sensex/Bank Nifty quote expiry) exist only in audits.
+        // Some blocks (notably Sensex quote expiry) exist only in audits.
         // EntryStage is the mirror of a strategy evaluation, not a second failure.
         var engineCodes = issues.Where(i => i.Engine == "regular").Select(i => i.Code).ToHashSet();
         var audits = decisions.Where(d => d.Market.Replace("-", "", StringComparison.Ordinal)

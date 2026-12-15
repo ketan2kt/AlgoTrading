@@ -368,7 +368,7 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
       close: value.close,
     }));
     this.series.setData(candles);
-    const market = this.snapshot.marketCode?.toLowerCase() ?? (this.snapshot.instrument.includes('BANK') ? 'bank-nifty' : this.snapshot.exchange === 'BSE' ? 'sensex' : 'nifty');
+    const market = this.snapshot.marketCode?.toLowerCase() ?? (this.snapshot.exchange === 'BSE' ? 'sensex' : 'nifty');
     const mark = 'desk:chart-request:' + market;
     const candleDirectionByTime = new Map(
       displayCandles.map((value) => [

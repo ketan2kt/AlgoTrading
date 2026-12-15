@@ -6,7 +6,7 @@ describe('daily pressure shadow', () => {
   it('keeps skips, timing estimates, gaps and insufficient observations separate', () => {
     const fixture=TestBed.createComponent(DailyPressureReviewComponent);
     const stamp='2026-12-11T04:00:00Z';
-    const row:PressureReview={market:'bank-nifty',scans:12,ratedScans:8,backupScans:2,
+    const row:PressureReview={market:'nifty',scans:12,ratedScans:8,backupScans:2,
       closedTrades:2,ratedTrades:2,actualNet:-115,omissionNet:0,actualDrawdown:215,omissionDrawdown:0,
       earlyEntries:1,earlyEntryNet:-215,deferredBreaks:3,
       feedChecks:12,upstoxReady:7,growwReady:6,growwRescues:2,
@@ -14,7 +14,7 @@ describe('daily pressure shadow', () => {
         action:'Wait',reason:'AbsorbedAtExtreme',net:100}],
       turns:[{atUtc:stamp,side:'CE',status:'Estimated',earlierNet:46,laterNet:76,units:30,
         overlapSymbol:'62000CE',overlapNet:-215},{atUtc:'2026-12-11T04:10:00Z',side:'PE',status:'Missing marks'}]};
-    fixture.componentRef.setInput('rows',[row,{...row,market:'nifty',omissionNet:null,entries:[],turns:[]},
+    fixture.componentRef.setInput('rows',[row,
       {...row,market:'sensex',omissionNet:null,entries:[],turns:[],ratedScans:0,ratedTrades:0,
         upstoxReady:0,growwReady:0,growwRescues:0,lateScans:4,feedDetails:[
           {provider:'Upstox',state:'IncompleteMinute',count:12},
@@ -33,7 +33,7 @@ describe('daily pressure shadow', () => {
     expect(body).toContain('Upstox · Incomplete Minute: 12');
     expect(body).toContain('Groww · No Volume: 12');
     expect(body).not.toContain('Observation only');
-    for (const text of ['Bank Nifty','Nifty','Sensex','09:30:00','Would skip','Absorbed At Extreme',
+    for (const text of ['Nifty','Sensex','09:30:00','Would skip','Absorbed At Extreme',
       '₹115.00','No rated closed trades','₹-30.00','overlaps 62000CE','Missing marks'])
       expect(body).toContain(text);
   });

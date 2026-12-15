@@ -161,11 +161,11 @@ public static class HistoricalSharedPortfolioComparison
         Func<DateOnly, string, IHistoricalReplayPortfolioPolicy> proposalFactory, HistoricalReplayParameters execution,
         Action<string>? progress, CancellationToken cancellationToken = default)
     {
-        if (!execution.ObservedPaperExecution || sessions.Count != 3 || sessions.Select(x => x.Date).Distinct().Count() != 1 ||
-            sessions.Select(x => x.IndexSymbol).Distinct(StringComparer.Ordinal).Count() != 3 ||
-            sessions.Any(x => x.IndexSymbol is not ("NIFTY" or "BANKNIFTY" or "SENSEX") || x.ObservedInputFrames.Count == 0 ||
+        if (!execution.ObservedPaperExecution || sessions.Count != 2 || sessions.Select(x => x.Date).Distinct().Count() != 1 ||
+            sessions.Select(x => x.IndexSymbol).Distinct(StringComparer.Ordinal).Count() != 2 ||
+            sessions.Any(x => x.IndexSymbol is not ("NIFTY" or "SENSEX") || x.ObservedInputFrames.Count == 0 ||
                 !ReplayObservedInputReader.Audit(x.ObservedInputFrames, cancellationToken).SealedRecordedInputsIntact))
-            throw new InvalidDataException("Original-policy verification needs intact, sealed captured-input journals for all three markets.");
+            throw new InvalidDataException("Original-policy verification needs intact, sealed captured-input journals for both markets.");
         return RunCore(new(sessions, []), baselineFactory, proposalFactory, execution, execution, true, progress, cancellationToken);
     }
 

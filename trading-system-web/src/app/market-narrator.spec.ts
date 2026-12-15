@@ -123,7 +123,6 @@ describe('market narrator', () => {
   it.each([
     ['nifty', 'NIFTY26OCT25000CE', 'CallOption', 25000, 'bullish call-side', 'N · 25000 CE'],
     ['sensex', 'SENSEX26OCT73500PE', 'PutOption', 73500, 'bearish put-side', 'S · 73500 PE'],
-    ['bank-nifty', 'BANKNIFTY26NOV61200PE', 'PutOption', 61200, 'bearish put-side', 'BN · 61200 PE'],
   ] as const)('shows compact alerts for %s without changing voice bias', (market, contract, type, strike, expectedBias, label) => {
     const bars = [candle('2026-10-12T03:45:00Z', 99, 100, 98, 99)];
     const trade = { signalId: 'option-side', strategy: 'test', direction: 'Buy', signalTimeUtc: bars[0].openTimeUtc,

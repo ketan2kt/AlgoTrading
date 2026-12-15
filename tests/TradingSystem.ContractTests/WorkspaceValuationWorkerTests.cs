@@ -21,11 +21,10 @@ public sealed class WorkspaceValuationWorkerTests
         try
         {
             await publisher.Arrived["nifty"].Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await publisher.Arrived["sensex"].Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.False(publisher.Arrived["bank-nifty"].Task.IsCompleted);
-            await publisher.Arrived["bank-nifty"].Task.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.False(publisher.Arrived["sensex"].Task.IsCompleted);
+            await publisher.Arrived["sensex"].Task.WaitAsync(TimeSpan.FromSeconds(8));
             Assert.Equal(0,publisher.FullChartCalls);
-            Assert.True(reader.BankAttempts>=2);
+            Assert.True(reader.SensexAttempts>=2);
         }
         finally { await worker.StopAsync(default); }
     }
@@ -33,10 +32,10 @@ public sealed class WorkspaceValuationWorkerTests
     { public override DateTimeOffset GetUtcNow()=>new(2026,12,4,6,0,0,TimeSpan.Zero); }
     private sealed class Reader(Clock clock):IWorkspaceValuationReader
     {
-        public int BankAttempts;
+        public int SensexAttempts;
         public async Task<WorkspaceValuationSnapshot> GetAsync(string market,CancellationToken token)
         {
-            if(market=="bank-nifty" && Interlocked.Increment(ref BankAttempts)==1)
+            if(market=="sensex" && Interlocked.Increment(ref SensexAttempts)==1)
                 await Task.Delay(Timeout.Infinite,token);
             return new(market,clock.GetUtcNow(),clock.GetUtcNow(),[]);
         }
@@ -45,7 +44,7 @@ public sealed class WorkspaceValuationWorkerTests
     {
         public int FullChartCalls;
         public readonly ConcurrentDictionary<string,TaskCompletionSource> Arrived=new(
-            new[]{"nifty","sensex","bank-nifty"}.Select(m=>new KeyValuePair<string,TaskCompletionSource>(m,new(TaskCreationOptions.RunContinuationsAsynchronously))));
+            new[]{"nifty","sensex"}.Select(m=>new KeyValuePair<string,TaskCompletionSource>(m,new(TaskCreationOptions.RunContinuationsAsynchronously))));
         public Task PublishValuationAsync(WorkspaceValuationSnapshot value,CancellationToken token)
         { Arrived[value.Market].TrySetResult();return Task.CompletedTask; }
         public Task PublishAsync(string market,TradingWorkspaceSnapshot snapshot,CancellationToken token)

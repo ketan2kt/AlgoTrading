@@ -38,8 +38,6 @@ public sealed class MorningOpeningContextPolicyTests
                 Assert.Equal("MorningOpeningContextRejected", NiftyPreQuoteEntryGatePolicy.Evaluate(
                     time, bars, [], direction, structure, frames, 60, 10m,
                     bars.Take(15).Max(b => b.High), bars.Take(15).Min(b => b.Low), strategy: strategy).RejectionOutcome);
-                Assert.Equal("MorningOpeningContextRejected", BankIndexPreQuoteGatePolicy.Evaluate(
-                    bars, [], direction, 10m, bars.Take(3).Max(b => b.High), bars.Take(3).Min(b => b.Low)).RejectionOutcome);
             }
         }
     }

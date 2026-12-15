@@ -24,8 +24,6 @@ public sealed class FuturesPressureEntryTests
     [Theory]
     [InlineData("nifty",Direction.Buy)]
     [InlineData("nifty",Direction.Sell)]
-    [InlineData("bank-nifty",Direction.Buy)]
-    [InlineData("bank-nifty",Direction.Sell)]
     [InlineData("sensex",Direction.Buy)]
     [InlineData("sensex",Direction.Sell)]
     public void AdvanceRequiresHeldStructureAndQualifiedLocalTurn(string market, Direction side)
@@ -66,22 +64,13 @@ public sealed class FuturesPressureEntryTests
     [Theory]
     [InlineData(Direction.Buy)]
     [InlineData(Direction.Sell)]
-    public void BankAndSensexUseTheSameAdmissionAndDoNotReplaceSelectedRoutes(Direction side)
+    public void SensexUsesPressureAdmissionAndDoNotReplaceSelectedRoutes(Direction side)
     {
         var bars = Bars(side);
-        var bankFrame = Frame("bank-nifty",side);
+        var otherFrame = Frame("nifty",side);
         var sensexFrame = Frame("sensex",side);
         var ok = new EntryOpportunityReadiness(true,"Ready",[]);
         var denied = new EntryOpportunityReadiness(false,"Rejected",[]);
-        var candles = bars.Select(b=>new Candle(Guid.NewGuid(),Guid.Empty,b.OpenTimeUtc,60,
-            b.Open,b.High,b.Low,b.Close,0,"Unit",null)).ToArray();
-        var bank = BankNiftyEntrySelectionPolicy.Evaluate(candles,out var unclaimed);
-        Assert.True(unclaimed);
-        Assert.Same(bank,BankNiftyEntrySelectionPolicy.OfferPressure(bank,true,bars,bankFrame,_=>denied));
-        var promoted = BankNiftyEntrySelectionPolicy.OfferPressure(bank,true,bars,bankFrame,_=>ok);
-        Assert.Equal(side,promoted.Direction);
-        Assert.Equal(bankFrame,promoted.Opportunity?.PressureTrigger);
-        Assert.Same(promoted,BankNiftyEntrySelectionPolicy.OfferPressure(promoted,true,bars,bankFrame,_=>ok));
         var state = new MarketStateAssessmentV2(IntradayMarketStateV2.Unavailable,null,0,0,0,0,0,0,0,[]);
         var sensex = SensexEntrySelectionPolicy.Evaluate(new(null,.5m,"Index momentum breakout",[]),bars,
             new(SensexSetupPhase.Unavailable,null,0,0,0,[]),null,state,0,0,0,false);
@@ -96,7 +85,7 @@ public sealed class FuturesPressureEntryTests
         Assert.Same(accepted,SensexEntrySelectionPolicy.OfferPressure(accepted,bars,0,state,sensexFrame,_=>ok));
         Assert.True(FuturesPressureEntryPolicy.StillConfirmed(accepted.Opportunity,sensexFrame,End.AddSeconds(5)));
         Assert.False(FuturesPressureEntryPolicy.StillConfirmed(accepted.Opportunity,null,End.AddSeconds(5)));
-        Assert.False(FuturesPressureEntryPolicy.StillConfirmed(accepted.Opportunity,bankFrame,End.AddSeconds(5)));
+        Assert.False(FuturesPressureEntryPolicy.StillConfirmed(accepted.Opportunity,otherFrame,End.AddSeconds(5)));
         Assert.False(FuturesPressureEntryPolicy.StillConfirmed(accepted.Opportunity,sensexFrame,End.AddSeconds(13)));
     }
 
@@ -142,8 +131,6 @@ public sealed class FuturesPressureEntryTests
     [Theory]
     [InlineData("nifty",Direction.Buy)]
     [InlineData("nifty",Direction.Sell)]
-    [InlineData("bank-nifty",Direction.Buy)]
-    [InlineData("bank-nifty",Direction.Sell)]
     [InlineData("sensex",Direction.Buy)]
     [InlineData("sensex",Direction.Sell)]
     public void FailedBreakNeedsPressureAndPriceEvidence(string market, Direction side)

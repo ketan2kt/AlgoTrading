@@ -92,8 +92,9 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
     }
     public Task<GrowwOptionChain> GetOptionChainAsync(GrowwOptionChainRequest request, CancellationToken token) =>
         ReadAsync(Market(request.Underlying), primaryToken => primary.GetOptionChainAsync(request, primaryToken), () => backup.GetChainAsync(request, token), token);
-    internal static string? Market(string symbol) => symbol.Contains("BANKNIFTY", StringComparison.Ordinal) ? "BANKNIFTY" :
-        symbol.Contains("SENSEX", StringComparison.Ordinal) ? "SENSEX" : symbol.Contains("NIFTY", StringComparison.Ordinal) ? "NIFTY" : null;
+    internal static string? Market(string symbol) =>
+        symbol.StartsWith("SENSEX", StringComparison.Ordinal) || symbol.StartsWith("BSE-SENSEX-", StringComparison.Ordinal) ? "SENSEX" :
+        symbol.StartsWith("NIFTY", StringComparison.Ordinal) || symbol.StartsWith("NSE-NIFTY-", StringComparison.Ordinal) ? "NIFTY" : null;
     public Task<GrowwUserProfile> GetUserProfileAsync(CancellationToken token) => primary.GetUserProfileAsync(token);
     public Task<IReadOnlyList<GrowwPosition>> GetPositionsAsync(string segment, CancellationToken token) => primary.GetPositionsAsync(segment, token);
     public Task<IReadOnlyList<GrowwInstrumentRecord>> GetInstrumentMasterAsync(CancellationToken token) => primary.GetInstrumentMasterAsync(token);

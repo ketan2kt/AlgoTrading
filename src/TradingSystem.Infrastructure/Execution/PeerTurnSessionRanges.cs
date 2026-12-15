@@ -15,8 +15,8 @@ namespace TradingSystem.Infrastructure.Execution;
 internal sealed partial class PeerTurnSessionRanges(IServiceScopeFactory scopes,
     IHostApplicationLifetime lifetime, TimeProvider clock, ILogger<PeerTurnSessionRanges> logger)
 {
-    internal sealed record Reference(DateTimeOffset Open, Guid Nifty, Guid Bank, Guid Sensex,
-        decimal NiftyRange,decimal BankRange,decimal SensexRange);
+    internal sealed record Reference(DateTimeOffset Open, Guid Nifty, Guid Sensex,
+        decimal NiftyRange,decimal SensexRange);
     private readonly object sync = new();
     private Task<Reference?>? pending;
     private DateTimeOffset attempted, key;
@@ -43,10 +43,10 @@ internal sealed partial class PeerTurnSessionRanges(IServiceScopeFactory scopes,
             await using var scope=scopes.CreateAsyncScope();
             var db=scope.ServiceProvider.GetRequiredService<TradingDbContext>();
             var instruments=await db.Instruments.AsNoTracking().Where(x=>x.Type==InstrumentType.Index && x.IsActive &&
-                (x.Exchange=="NSE" && (x.TradingSymbol=="NIFTY" || x.TradingSymbol=="BANKNIFTY") ||
+                (x.Exchange=="NSE" && (x.TradingSymbol=="NIFTY") ||
                  x.Exchange=="BSE" && x.TradingSymbol=="SENSEX")).ToDictionaryAsync(x=>x.TradingSymbol,token);
-            if(instruments.Count!=3)return null;
-            var symbols=new[]{"NIFTY","BANKNIFTY","SENSEX"};
+            if(instruments.Count!=2)return null;
+            var symbols=new[]{"NIFTY","SENSEX"};
             var ids=symbols.Select(s=>instruments[s].Id).ToArray();
             var start=open.AddDays(-48);
             var stored=await db.Candles.AsNoTracking().RegularEntryHours().Where(c=>ids.Contains(c.InstrumentId) &&
@@ -56,7 +56,7 @@ internal sealed partial class PeerTurnSessionRanges(IServiceScopeFactory scopes,
                     Range=g.Max(c=>c.High)-g.Min(c=>c.Low)}).ToArrayAsync(token);
             var daily=ids.Select(id=>stored.Where(x=>x.InstrumentId==id && x.Range>0).OrderBy(x=>x.Source,StringComparer.Ordinal)
                 .GroupBy(x=>DateOnly.FromDateTime(x.Day)).ToDictionary(g=>g.Key,g=>g.First().Range)).ToArray();
-            DateOnly[] Common()=>daily[0].Keys.Intersect(daily[1].Keys).Intersect(daily[2].Keys).OrderDescending().Take(20).ToArray();
+            DateOnly[] Common()=>daily[0].Keys.Intersect(daily[1].Keys).OrderDescending().Take(20).ToArray();
             var dates=Common();
             if(dates.Length<20 || open.UtcDateTime.Date-dates[0].ToDateTime(TimeOnly.MinValue)>TimeSpan.FromDays(7))
             {
@@ -68,7 +68,7 @@ internal sealed partial class PeerTurnSessionRanges(IServiceScopeFactory scopes,
                 {
                     var until=open.AddDays(-7*week).AddMinutes(-1);
                     var from=open.AddDays(-7*(week+1));
-                    for(int j=0;j<3;j++)
+                    for(int j=0;j<symbols.Length;j++)
                     {
                         var inst=instruments[symbols[j]];
                         if(string.IsNullOrWhiteSpace(inst.GrowwSymbol))return null;
@@ -95,7 +95,7 @@ internal sealed partial class PeerTurnSessionRanges(IServiceScopeFactory scopes,
             }
             if(dates.Length<20 || open.UtcDateTime.Date-dates[0].ToDateTime(TimeOnly.MinValue)>TimeSpan.FromDays(7))return null;
             decimal Median(int j){var z=dates.Select(d=>daily[j][d]).Order().ToArray();return (z[9]+z[10])/2;}
-            return new(open,ids[0],ids[1],ids[2],Median(0),Median(1),Median(2));
+            return new(open,ids[0],ids[1],Median(0),Median(1));
         }
         catch(Exception e) when (!stopping.IsCancellationRequested)
         {Unavailable(logger,e.GetType().Name);return null;}

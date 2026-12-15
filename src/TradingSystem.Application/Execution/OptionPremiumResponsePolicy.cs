@@ -51,7 +51,6 @@ public static class OptionPremiumResponsePolicy
         var minutes = market switch
         {
             "nifty" when type == InstrumentType.PutOption => 5,
-            "bank-nifty" => 5,
             "sensex" => 10,
             _ => 0
         };

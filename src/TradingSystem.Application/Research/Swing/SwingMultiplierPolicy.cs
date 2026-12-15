@@ -64,17 +64,14 @@ public static class SwingMultiplierPolicy
 
     public static SwingEntryPlan Plan(string market) => new(1, .02m, new(9, 45),
         "Next session 09:20–09:45 IST only. The index must hold the tested level. No bid for an extended premium.",
-        market == "BANKNIFTY");
+        false);
 
     public static SwingScannerRow[] Rank(SwingSignal signal, IEnumerable<SwingContractSnapshot> snapshots)
     {
         var ranked = new List<(decimal Move, long Volume, SwingScannerRow Row)>();
         if (signal.NearbyBarrier is not { } bound) return [];
         var distance = Math.Abs(bound - signal.Spot);
-        // Retain at least half of the rebound on Nifty and Sensex. Bank uses
-        // the tested level itself, without moving its original decision stop.
-        var boundary = signal.Market == "BANKNIFTY" ? signal.Invalidation :
-            (signal.Spot + signal.Invalidation) / 2m;
+        var boundary = (signal.Spot + signal.Invalidation) / 2m;
         foreach (var (contract, day) in snapshots)
         {
             if (!Eligible(signal, contract) || day.Date != signal.Date) continue;

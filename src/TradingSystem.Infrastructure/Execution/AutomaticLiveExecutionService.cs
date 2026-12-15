@@ -1063,7 +1063,7 @@ internal sealed partial class AutomaticLiveExecutionService(
     private async Task<LiveExecutionIntent?> DiscoverMarketPositionAsync(TradingDbContext db,
         string market, DateTimeOffset armedAtUtc, CancellationToken cancellationToken, bool swing = false)
     {
-        if (market.ToUpperInvariant() is not ("NIFTY" or "SENSEX" or "BANK-NIFTY")) return null;
+        if (market.ToUpperInvariant() is not ("NIFTY" or "SENSEX")) return null;
         if (!options.Value.AllowedMarkets.Contains(market.ToUpperInvariant(),
                 StringComparer.OrdinalIgnoreCase)) return null;
         var cutoff = timeProvider.GetUtcNow().AddSeconds(-options.Value.SignalMaximumAgeSeconds);
@@ -1128,7 +1128,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             }
             var instrument = await db.Instruments.AsNoTracking().SingleOrDefaultAsync(value =>
                 value.Id == source.ExecutionInstrumentId && value.IsActive, cancellationToken);
-            var expectedExchange = market is "nifty" or "bank-nifty" ? "NSE" : "BSE";
+            var expectedExchange = market is "nifty" ? "NSE" : "BSE";
             var routingIssue = ContractRoutingIssue(instrument, expectedExchange, source.Quantity);
             if (routingIssue is not null || instrument is null)
             {

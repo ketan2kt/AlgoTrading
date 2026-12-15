@@ -106,7 +106,6 @@ public sealed class OperationalAutomationContractTests
 
     [Theory]
     [InlineData("nifty", "22001")]
-    [InlineData("bank-nifty", "53300")]
     [InlineData("sensex", "Timeout")]
     public void SuccessfulTradesNeverClearTechnicalFindings(string market, string code)
     {

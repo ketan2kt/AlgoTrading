@@ -53,8 +53,6 @@ public sealed partial class UpstoxIndexStreamingTests
             i == 3 && direction == Direction.Sell ? 98 : 99, 100)).ToArray();
 
     [Theory]
-    [InlineData("bank-nifty", BankNiftyEntrySelectionPolicy.RepeatedPeerTurn, 2, Direction.Buy)]
-    [InlineData("bank-nifty", BankNiftyEntrySelectionPolicy.RepeatedPeerTurn, 2, Direction.Sell)]
     [InlineData("nifty", NiftyPeerTurnEntryPolicy.Id, 3, Direction.Buy)]
     [InlineData("nifty", NiftyPeerTurnEntryPolicy.Id, 3, Direction.Sell)]
     public void OnlyMatchingFailedBreakAndVolumeSpikeCanReject(string market, string route, int cutoff, Direction side)
@@ -107,7 +105,7 @@ public sealed partial class UpstoxIndexStreamingTests
             }
         }
         PeerTurnVolumeCache.Reading? Nifty() => cache.Read("nifty", NiftyPeerTurnEntryPolicy.Id, bars, Direction.Buy);
-        Assert.True(cache.Read("bank-nifty", BankNiftyEntrySelectionPolicy.RepeatedPeerTurn, bars, Direction.Buy)?.Rejected);
+        Assert.Null(cache.Read("bank-nifty", NiftyPeerTurnEntryPolicy.Id, bars, Direction.Buy));
         FeedMinute(cache, key, At, 100, At);
         FeedMinute(cache, key, At.AddMinutes(-1), 100, At.AddSeconds(-5));
         FeedMinute(cache, key, At.AddMinutes(-1), 100, At, "1d");
@@ -143,31 +141,6 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.Equal(key,MultiMarketPaperTradingService.PeerSessionKey("sensex",At.AddHours(2)));
         Assert.NotEqual(key,MultiMarketPaperTradingService.PeerSessionKey("sensex",At.AddDays(1)));
         Assert.NotEqual(key,MultiMarketPaperTradingService.PeerSessionKey("bank-nifty",At));
-    }
-
-    [Fact]
-    public void BankBreadthUsesCompletedOneMinuteClosesAndRejectsGapsOrRevisions()
-    {
-        var clock = new Clock();
-        var leaders = new PeerTurnVolumeCache(clock);
-        void Report(int bank, int minute, double close)
-        {
-            var open = At.AddMinutes(-minute);
-            clock.Now = open.AddMinutes(1);
-            var data = LeaderFrame(PeerTurnVolumeCache.Keys[bank],open,100,clock.Now,"I1",close);
-            UpstoxIndexStreamCodec.ObserveFutures(data,clock.Now,
-                new Dictionary<string,FuturesDisplayContract>(),null,leaders:leaders);
-        }
-        for (var minute = 12; minute >= 1; minute--)
-            for (var i = 0; i < 5; i++)
-                if (minute != 1 || i != 4) Report(i,minute,minute==1 && i<3 ? 99 : 100);
-        Assert.Null(leaders.FallingBanks(At));
-        Report(4,1,101);
-        Assert.Equal(3,leaders.FallingBanks(At));
-        Assert.Null(leaders.FallingBanks(At.AddMinutes(1)));
-        Report(0,1,101);
-        Report(0,1,99);
-        Assert.Null(leaders.FallingBanks(At));
     }
 
     private static byte[] LeaderFrame(string key, DateTimeOffset open, int volume,

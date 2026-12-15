@@ -24,41 +24,6 @@ public sealed class LocalEntryAcceptanceTests
         }).ToArray();
     }
 
-    private static IndexMomentumDecision Bank(StrategyPriceBar[] bars) =>
-        BankNiftyEntrySelectionPolicy.Evaluate(bars.Select(b => new Candle(Guid.NewGuid(), Guid.Empty,
-            b.OpenTimeUtc, 60, b.Open, b.High, b.Low, b.Close, 0, "Fixture")).ToArray());
-
-    [Theory]
-    [InlineData("bankOpen")]
-    [InlineData("bankNoon")]
-    [InlineData("bankAfternoon")]
-    public void BalancedLocalTurnNeedsIndependentProgress(string key)
-    {
-        foreach (var mirror in new[] { false, true })
-        {
-            var bars = Chart(key, mirror);
-            var first = key == "bankNoon" ? bars[..^4] : bars;
-            var side = mirror ? Direction.Buy : Direction.Sell;
-            Assert.Equal(side, EarlyContinuationEntryPolicy.Evaluate(first).Direction);
-            Assert.Equal(SharedMarketRegime.BalancedRange, SharedMarketContextPolicy.Analyze(first).Regime);
-            var result = Bank(first);
-            Assert.Null(result.Direction);
-            Assert.Contains(result.Reasons, reason => reason.Contains("BalancedPullbackUnconfirmed"));
-            if (key != "bankNoon") continue;
-            for (var end = first.Length + 1; end <= bars.Length; end++)
-                Assert.NotEqual(side, Bank(bars[..end]).Direction);
-            Assert.Contains(Bank(bars).Reasons, r => r.Contains("momentum-breakout: BalancedPullbackUnconfirmed"));
-        }
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void DecisiveLocalBreakReleasesAnEarlierWeakTurn(bool mirror)
-    {
-        var bars = Chart("bankFreshBreak", mirror);
-        Assert.Equal(mirror ? Direction.Sell : Direction.Buy, Bank(bars).Direction);
-    }
 
     private static EntryOpportunityChoice<string> Select(StrategyPriceBar[] bars, string market,
         string strategy, Direction direction)

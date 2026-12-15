@@ -20,7 +20,6 @@ public sealed class TradingWorkspaceIsolationTests
     [Theory]
     [InlineData("nifty", 1800, 650, 6)]
     [InlineData("sensex", 800, 450, 4)]
-    [InlineData("bank-nifty", 800, 450, 4)]
     public void SessionTotalsIncludeBothHeroZeroLegsAndPartialsExactlyOnce(
         string market, decimal realised, decimal unrealised, int trades)
     {
@@ -82,17 +81,6 @@ public sealed class TradingWorkspaceIsolationTests
         Assert.Equal(expected, EfTradingWorkspaceReader.IncludeNiftyMarketPosition(strategy));
     }
 
-    [Fact]
-    public void MonthlyBankOptionsRemainSelectableBeyondTenDays()
-    {
-        Assert.Equal(45, MultiMarketPaperTradingService.OptionExpiryHorizonDays(
-            TradingMarketCatalog.BankNifty));
-        Assert.Equal(10, MultiMarketPaperTradingService.OptionExpiryHorizonDays(
-            TradingMarketCatalog.Sensex));
-        Assert.Equal(new DateOnly(2026, 10, 30),
-            MultiMarketPaperTradingService.BankRegularOptionStartDate(
-                new DateOnly(2026, 10, 29)));
-    }
 
     [Fact]
     public void SensexRegularEntriesUseNextContractOnExpiryDay()
@@ -113,7 +101,6 @@ public sealed class TradingWorkspaceIsolationTests
     [InlineData("all")]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void OperationalReportsAcceptEveryActiveWorkspace(string market)
     {
         Assert.True(EfOperationalAutomationReportReader.IsSupportedMarket(market));
@@ -123,7 +110,7 @@ public sealed class TradingWorkspaceIsolationTests
     [Fact]
     public void OnlySupportedMarketsAreAvailable()
     {
-        Assert.Equal(["nifty", "sensex", "bank-nifty", "natural-gas"], TradingMarketCatalog.All.Select(market => market.Code));
+        Assert.Equal(["nifty", "sensex", "natural-gas"], TradingMarketCatalog.All.Select(market => market.Code));
         Assert.False(EfOperationalAutomationReportReader.IsSupportedMarket("unsupported"));
         Assert.Throws<ArgumentOutOfRangeException>(() => TradingMarketCatalog.Get("unsupported"));
     }
@@ -267,7 +254,6 @@ public sealed class TradingWorkspaceIsolationTests
 
     [Theory]
     [InlineData("sensex", "Sensex")]
-    [InlineData("bank-nifty", "Bank Nifty")]
     [InlineData("natural-gas", "Natural Gas Mini Futures")]
     public void UnavailableNonNiftyMarketNeverInheritsNiftyAutomation(
         string market,

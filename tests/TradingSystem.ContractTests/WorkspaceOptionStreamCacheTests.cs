@@ -7,7 +7,6 @@ public sealed class WorkspaceOptionStreamCacheTests
 {
     [Theory]
     [InlineData("nifty", "NSE", "NIFTY26DEC26000CE", "123")]
-    [InlineData("bank-nifty", "NSE", "BANKNIFTY26DEC63200CE", "456")]
     [InlineData("sensex", "BSE", "SENSEX26DEC84000CE", "789")]
     public void LiveMarksRequireTheExactActiveContractAndOriginalFreshTradeClock(string market, string exchange, string symbol, string token)
     {
@@ -32,11 +31,9 @@ public sealed class WorkspaceOptionStreamCacheTests
     {
         var cache = new WorkspaceOptionStreamCache();
         var nifty = new GrowwQuoteRequest("NSE", "FNO", "NIFTYCE");
-        var bank = new GrowwQuoteRequest("NSE", "FNO", "BANKCE");
         var sensex = new GrowwQuoteRequest("BSE", "FNO", "SENSEXCE");
         cache.SetActive("nifty", [("NSE_FO|1", nifty)]);
-        cache.SetActive("bank-nifty", [("NSE_FO|2", bank)]);
-        cache.SetActive("sensex", [("BSE_FO|3", sensex)]);
+        cache.SetActive("sensex", [("BSE_FO|3", sensex), ("NSE_FO|2", new GrowwQuoteRequest("NSE", "FNO", "NIFTYPE"))]);
         Assert.Equal(3, cache.Active().Count);
         cache.SetActive("nifty", []);
         Assert.Equal(2, cache.Active().Count);
@@ -47,7 +44,6 @@ public sealed class WorkspaceOptionStreamCacheTests
 
     [Theory]
     [InlineData("nifty", "NSE", "NIFTYCE")]
-    [InlineData("bank-nifty", "NSE", "BANKCE")]
     [InlineData("sensex", "BSE", "SENSEXCE")]
     public void FreshStreamReachesValuationAndExpiredStreamNeverBecomesAFakePrice(string market, string exchange, string symbol)
     {
@@ -68,9 +64,9 @@ public sealed class WorkspaceOptionStreamCacheTests
     public void PollingBookStillWorksWhenStreamStopsAndOldPacketsCannotOverwriteIt()
     {
         var now = new DateTimeOffset(2026, 12, 8, 4, 0, 0, TimeSpan.Zero);
-        var request = new GrowwQuoteRequest("NSE", "FNO", "BANKCE");
+        var request = new GrowwQuoteRequest("NSE", "FNO", "NIFTYCE");
         var stream = new WorkspaceOptionStreamCache(); var books = new ProtectionQuoteCache();
-        stream.SetActive("bank-nifty", [("NSE_FO|123", request)]);
+        stream.SetActive("nifty", [("NSE_FO|123", request)]);
         stream.Observe(request, 100m, now, now);
         var at = now.AddSeconds(5);
         var book = new GrowwQuote(110m, at.ToUnixTimeMilliseconds(), 109m, 10, 111m, 10, null, null, null) { Source = "Groww" };

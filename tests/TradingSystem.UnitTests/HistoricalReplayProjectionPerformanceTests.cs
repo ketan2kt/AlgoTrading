@@ -13,7 +13,6 @@ public sealed class HistoricalReplayProjectionPerformanceTests(ITestOutputHelper
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void CachedFramesMatchColdFramesAcrossFullDayAndTimeRewinds(string market)
     {
         var symbol = market + "CE";

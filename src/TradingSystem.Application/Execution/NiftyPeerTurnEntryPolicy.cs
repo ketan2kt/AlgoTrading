@@ -54,29 +54,28 @@ public static class NiftyPeerTurnEntryPolicy
     }
 
     public static StrategySignal? Confirm(StrategyEvaluationContext context, Turn turn,
-        decimal bankPivot, decimal bankNow, decimal bankRange, decimal sensexPivot, decimal sensexNow, decimal sensexRange)
+        decimal sensexPivot, decimal sensexNow, decimal sensexRange)
     {
         if (!context.DataTradingPermitted || !context.RegimeTradingPermitted || context.CandleIntervalSeconds != 60 ||
             context.CurrentPrice != turn.Price || context.TradesByStrategyToday.GetValueOrDefault(Id) >= 3 ||
-            Math.Min(bankPivot,bankNow) <= 0 || Math.Min(sensexPivot,sensexNow) <= 0 ||
-            Math.Min(bankRange,sensexRange) <= 0 || turn.TypicalRange <= 0) return null;
+            Math.Min(sensexPivot,sensexNow) <= 0 ||
+            sensexRange <= 0 || turn.TypicalRange <= 0) return null;
         var side = turn.Direction == Direction.Buy ? 1 : -1;
-        if (!PeersConfirm(turn.Direction,bankPivot,bankNow,bankRange,sensexPivot,sensexNow,sensexRange,out var participation)) return null;
+        if (!PeerConfirms(turn.Direction,sensexPivot,sensexNow,sensexRange,out var participation)) return null;
         var target = turn.Pivot+side*.35m*turn.TypicalRange;
         var risk = side*(turn.Price-turn.Pivot);
         if (risk <= 0 || side*(target-turn.Price) <= 0) return null;
         return new(Guid.NewGuid(), Id, "1", context.InstrumentId, turn.Direction, SignalEntryType.Market,
             turn.Price, turn.Pivot, target, side*(target-turn.Price)/risk, context.RegimeConfidence, context.Regime,
-            [FormattableString.Invariant($"First confirmed turn from minute {turn.PivotMinute}; both peer marks aligned, mean participation {participation:F4}.")],
+            [FormattableString.Invariant($"First confirmed turn from minute {turn.PivotMinute}; Sensex aligned, participation {participation:F4}.")],
             ["The turn's originating pivot no longer holds."],context.ObservedAtUtc,context.ObservedAtUtc.AddMinutes(1));
     }
 
-    public static bool PeersConfirm(Direction direction, decimal pivotA, decimal nowA, decimal rangeA,
-        decimal pivotB, decimal nowB, decimal rangeB, out decimal participation)
+    public static bool PeerConfirms(Direction direction, decimal pivot, decimal now, decimal range, out decimal participation)
     {
         participation = 0;
-        if (Math.Min(pivotA,nowA)<=0 || Math.Min(pivotB,nowB)<=0 || Math.Min(rangeA,rangeB)<=0) return false;
-        participation=(direction==Direction.Buy?1:-1)*((nowA-pivotA)/rangeA+(nowB-pivotB)/rangeB)/2;
+        if (Math.Min(pivot,now)<=0 || range<=0) return false;
+        participation=(direction==Direction.Buy?1:-1)*((now-pivot)/range);
         return (float)participation >= .099802166f;
     }
 }

@@ -8,8 +8,8 @@
       <strong class="desk-mode-pill">{{ status.mode }}</strong>
       <span class="desk-availability" title="Live execution availability; each market retains its own execution switch.">{{ status.status === 'Unavailable' ? 'System unavailable' : status.liveTradingAvailable ? 'Live available' : 'Live unavailable' }}</span>
       @if (portfolioSummary(); as portfolio) {
-        <div class="desk-total-pnl" title="Today's net paper P&L from fully closed trades across Nifty, Sensex and Bank Nifty, including Hero Zero. Excludes open trades and their partial bookings. Not broker-account P&L.">
-          <span>All 3 · Closed net P&amp;L</span>
+        <div class="desk-total-pnl" title="Today's net paper P&L from fully closed trades across Nifty and Sensex, including Hero Zero. Excludes open trades and their partial bookings. Not broker-account P&L.">
+          <span>Both · Closed net P&amp;L</span>
           <strong [class.good]="portfolio.total !== null && portfolio.total > 0" [class.bad]="portfolio.total !== null && portfolio.total < 0">{{portfolio.total !== null ? '₹' + (portfolio.total | number:'1.2-2') : '—'}}</strong>
           @if (!portfolio.complete) { <small>{{portfolio.count}}/3 loaded</small> }
           @else if (portfolio.stale) { <small>Last saved total</small> }
@@ -101,8 +101,8 @@
         </div>
         @if (selectedMarket !== 'natural-gas') {
           @if (portfolioSummary(); as portfolio) {
-            <div class="terminal-total" title="All three · fully closed net paper P&L, including Hero Zero. Excludes open positions and their partial bookings.">
-              <small>Closed net · all 3</small>
+            <div class="terminal-total" title="Both indexes · fully closed net paper P&L, including Hero Zero. Excludes open positions and their partial bookings.">
+              <small>Closed net · Both</small>
               <strong [class.good]="portfolio.total !== null && portfolio.total > 0" [class.bad]="portfolio.total !== null && portfolio.total < 0">{{portfolio.total !== null ? '₹' + (portfolio.total | number:'1.2-2') : '—'}}</strong>
               @if (!portfolio.complete) { <small>{{portfolio.count}}/3 loaded</small> }
               @else if (portfolio.stale) { <small class="terminal-total-age">Last saved</small> }
@@ -287,7 +287,7 @@
             <form class="pnl-report-filter" (ngSubmit)="searchPnl()">
               <label>From<input name="pnlFrom" type="date" [(ngModel)]="pnlFrom" required /></label>
               <label>To<input name="pnlTo" type="date" [(ngModel)]="pnlTo" required /></label>
-              <label>Market<select name="pnlMarket" [(ngModel)]="pnlMarket"><option value="all">All</option><option value="nifty">Nifty</option><option value="sensex">Sensex</option><option value="bank-nifty">Bank Nifty</option></select></label>
+              <label>Market<select name="pnlMarket" [(ngModel)]="pnlMarket"><option value="all">All</option><option value="nifty">Nifty</option><option value="sensex">Sensex</option></select></label>
               <button type="submit" [disabled]="pnlReportLoading">{{pnlReportLoading ? 'Searching…' : 'Search'}}</button>
             </form>
             @if (pnlReportError) { <p class="form-error">{{pnlReportError}}</p> }
@@ -373,7 +373,7 @@
         </section>
 
         @if (selectedMarket !== 'natural-gas') {
-          <section class="terminal-positions" aria-label="Active trades across all three indexes">
+          <section class="terminal-positions" aria-label="Active trades across both indexes">
             @for (market of deskMarketTabs; track market.code) {
               @let positions = marketOpenPositions(market.code);
               <div class="terminal-position-market" [class.has-positions]="positions.length > 0">
@@ -800,7 +800,7 @@
             @else if (dailyAnalysis; as a) {
               <div class="daily-analysis-body">
                 <div class="daily-analysis-summary daily-analysis-summary--compact">
-                  <article><span>Net P&amp;L · all 3</span><strong [class.good]="a.summary.netRealisedPnl>0" [class.bad]="a.summary.netRealisedPnl<0">₹{{a.summary.netRealisedPnl|number:'1.2-2'}}</strong><small>Includes Hero Zero · after ₹{{a.summary.costs|number:'1.2-2'}} charges</small></article>
+                  <article><span>Net P&amp;L · Both</span><strong [class.good]="a.summary.netRealisedPnl>0" [class.bad]="a.summary.netRealisedPnl<0">₹{{a.summary.netRealisedPnl|number:'1.2-2'}}</strong><small>Includes Hero Zero · after ₹{{a.summary.costs|number:'1.2-2'}} charges</small></article>
                   <article><span>Closed trades</span><strong>{{a.summary.completedTradeCount}}</strong><small>{{a.summary.wins}} wins · {{a.summary.losses}} losses · {{a.summary.openTradeCount}} open</small></article>
                   <app-daily-capital-summary [summary]="a.capitalSummary" [compact]="true" />
                 </div>

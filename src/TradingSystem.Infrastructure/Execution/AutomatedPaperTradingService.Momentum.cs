@@ -26,24 +26,21 @@ internal sealed partial class AutomatedPaperTradingService
         var token = timeout.Token;
         try
         {
-            var bankSource = paperDataSource?.GetSource("BANKNIFTY") ?? "Groww";
             var sensexSource = paperDataSource?.GetSource("SENSEX") ?? "Groww";
             DateTimeOffset[] times = [ranges.Open, end.AddMinutes(-16), end.AddMinutes(-6),
                 end.AddMinutes(-5), end.AddMinutes(-1)];
             var peers = await db.Candles.AsNoTracking().Where(c => c.IntervalSeconds == 60 &&
-                times.Contains(c.OpenTimeUtc) && (c.InstrumentId == ranges.Bank && c.Source == bankSource ||
-                c.InstrumentId == ranges.Sensex && c.Source == sensexSource))
+                times.Contains(c.OpenTimeUtc) && (c.InstrumentId == ranges.Sensex && c.Source == sensexSource))
                 .Select(c => new { c.InstrumentId, c.OpenTimeUtc, c.Open, c.Close }).ToArrayAsync(token);
-            if (peers.Select(p => (p.InstrumentId, p.OpenTimeUtc)).Distinct().Count() != 10 || peers.Length != 10)
+            if (peers.Select(p => (p.InstrumentId, p.OpenTimeUtc)).Distinct().Count() != 5 || peers.Length != 5)
                 return Missing("Incomplete synchronized peer candles");
             NiftyMomentumPolicy.Peer Peer(Guid id, decimal range)
             {
                 var p = peers.Where(x => x.InstrumentId == id).OrderBy(x => x.OpenTimeUtc).ToArray();
                 return new(p[0].Open, p[2].Close, p[1].Close, p[4].Close, p[3].Open, range);
             }
-            var bank = Peer(ranges.Bank, ranges.BankRange);
             var sensex = Peer(ranges.Sensex, ranges.SensexRange);
-            if (!NiftyMomentumPolicy.NeedsPair(bars, basis, bank, sensex, positions.Onsets, positions.Pullbacks))
+            if (!NiftyMomentumPolicy.NeedsPair(bars, basis, sensex, positions.Onsets, positions.Pullbacks))
                 return null;
             var tradeDate = DateOnly.FromDateTime(end.UtcDateTime);
             var through = tradeDate.AddDays(Math.Min(8, options.Value.MaximumOptionDaysToExpiry));
@@ -74,7 +71,7 @@ internal sealed partial class AutomatedPaperTradingService
                 return Missing("Missing or late matching premiums");
             var prices = new NiftyMomentumPolicy.Pair(ce.Close, pe.Close, ce.Before, pe.Before,
                 expiry.DayNumber - tradeDate.DayNumber);
-            var signal = NiftyMomentumPolicy.Evaluate(context, bars, basis, bank, sensex, prices,
+            var signal = NiftyMomentumPolicy.Evaluate(context, bars, basis, sensex, prices,
                 positions.Onsets, positions.Pullbacks);
             cycleInputs["niftyMomentum"] = new { route = signal?.StrategyId, strike, expiry, prices, source };
             return signal is null ? null : new(signal, signal.Direction == Direction.Buy ? call.Id : put.Id);

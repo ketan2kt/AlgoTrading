@@ -26,7 +26,6 @@ public sealed class HistoricalReplayControlsTests
     [Theory]
     [InlineData("NIFTY", "nifty")]
     [InlineData("SENSEX", "sensex")]
-    [InlineData("BANKNIFTY", "bank-nifty")]
     public void ManualExitOccursAtNextQuoteNotAtRequestOrPriorMark(string prefix, string market)
     {
         var symbol = prefix + "-CE";
@@ -51,7 +50,6 @@ public sealed class HistoricalReplayControlsTests
 
     [Theory]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void NiftyOnlyKillGateDoesNotInventAnAdditionalMarketRestriction(string market)
     {
         var symbol = market + "-CE";

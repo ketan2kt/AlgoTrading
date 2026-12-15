@@ -9,47 +9,47 @@ const view=(realised:number,open:number):TradingWorkspaceSnapshot=>({
   paperAutomation:{realisedPnl:realised,unrealisedPnl:open,observedAtUtc:new Date(now).toISOString()}
 } as unknown as TradingWorkspaceSnapshot);
 
-describe('three-market desk summary',()=>{
+describe('two-market desk summary',()=>{
   it('exposes the same closed totals per market without mixing sessions or open profit',()=>{
     const desk=new CompletedDeskPortfolio();
     desk.update('nifty',view(1200,9000));desk.update('sensex',view(-100,500));
     expect(desk.readMarket('nifty',now)).toBe(1200);
     expect(desk.readMarket('sensex',now)).toBe(-100);
-    expect(desk.readMarket('bank-nifty',now)).toBeNull();
+    expect(desk.readMarket('retired',now)).toBeNull();
     expect(desk.readMarket('nifty',now+86400000)).toBeNull();
   });
   it('uses only saved completed net, ignoring open profit and partial realised amounts',()=>{
     const desk=new CompletedDeskPortfolio();
-    desk.update('nifty',view(1000,200));desk.update('sensex',view(-400,100));desk.update('bank-nifty',view(500,-50));
+    desk.update('nifty',view(1000,200));desk.update('sensex',view(-400,100));
     desk.update('unsupported',view(999,999));
-    expect(desk.read(now)).toMatchObject({total:1100,complete:true,stale:false});
+    expect(desk.read(now)).toMatchObject({total:600,complete:true,stale:false});
     const running=view(-400,90000);running.paperAutomation.realisedPnl=8000;
     desk.update('sensex',running);
-    expect(desk.read(now).total).toBe(1100);
+    expect(desk.read(now).total).toBe(600);
     desk.update('sensex',view(600,0));
-    expect(desk.read(now).total).toBe(2100);
+    expect(desk.read(now).total).toBe(1600);
   });
   it('never labels a partial or mixed-day subtotal as the overall result',()=>{
-    const desk=new CompletedDeskPortfolio();desk.update('nifty',view(1000,200));desk.update('sensex',view(-400,100));
-    expect(desk.read(now)).toMatchObject({total:null,count:2,complete:false});
-    desk.update('bank-nifty',{...view(500,0),observedAtUtc:'2026-11-04T06:00:00Z'});
+    const desk=new CompletedDeskPortfolio();desk.update('nifty',view(1000,200));
+    expect(desk.read(now)).toMatchObject({total:null,count:1,complete:false});
+    desk.update('sensex',{...view(500,0),observedAtUtc:'2026-11-04T06:00:00Z'});
     expect(desk.read(now).total).toBeNull();
-    desk.update('bank-nifty',{...view(500,0),observedAtUtc:'2026-11-05T05:57:00Z'});
-    expect(desk.read(now)).toMatchObject({total:1100,stale:true});
+    desk.update('sensex',{...view(500,0),observedAtUtc:'2026-11-05T05:57:00Z'});
+    expect(desk.read(now)).toMatchObject({total:1500,stale:true});
     expect(desk.read(now+86400000).total).toBeNull();
     desk.clear();expect(desk.read(now).count).toBe(0);
   });
   it('retains the number through stale feeds, temporary empty snapshots and modest clock skew',()=>{
     const desk=new CompletedDeskPortfolio();
-    for(const market of ['nifty','sensex','bank-nifty']) desk.update(market,{...view(100,0),isFresh:false,observedAtUtc:new Date(now+2000).toISOString()});
-    expect(desk.read(now).total).toBe(300);
+    for(const market of ['nifty','sensex']) desk.update(market,{...view(100,0),isFresh:false,observedAtUtc:new Date(now+2000).toISOString()});
+    expect(desk.read(now).total).toBe(200);
     desk.update('sensex',{...view(0,0),completedTradePnl:null});
     desk.update('nifty',{...view(-900,0),observedAtUtc:new Date(now-10000).toISOString()});
-    expect(desk.read(now+200000)).toMatchObject({total:300,stale:true});
+    expect(desk.read(now+200000)).toMatchObject({total:200,stale:true});
   });
   it('accepts a real zero-trade day and rejects invalid totals without erasing prior values',()=>{
     const desk=new CompletedDeskPortfolio();
-    for(const market of ['nifty','sensex','bank-nifty']) desk.update(market,{...view(0,0),completedTradePnl:{tradingDate:'2026-11-05',netPnl:0,tradeCount:0}});
+    for(const market of ['nifty','sensex']) desk.update(market,{...view(0,0),completedTradePnl:{tradingDate:'2026-11-05',netPnl:0,tradeCount:0}});
     expect(desk.read(now).total).toBe(0);
     desk.update('nifty',{...view(0,0),completedTradePnl:{tradingDate:'2026-11-05',netPnl:NaN,tradeCount:0}});
     expect(desk.read(now).total).toBe(0);

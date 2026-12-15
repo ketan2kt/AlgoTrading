@@ -8,7 +8,7 @@ namespace TradingSystem.Application.Execution;
 public static class RegularOptionContractSelector
 {
     public const string Version = "regular-contract-selection-v1";
-    public static IReadOnlyList<string> Markets { get; } = Array.AsReadOnly<string>(["NIFTY", "SENSEX", "BANKNIFTY"]);
+    public static IReadOnlyList<string> Markets { get; } = Array.AsReadOnly<string>(["NIFTY", "SENSEX"]);
 
     public static IReadOnlyList<NiftyOptionContractCandidate> Eligible(
         IReadOnlyCollection<NiftyOptionContractCandidate> contracts, string market,
@@ -28,7 +28,6 @@ public static class RegularOptionContractSelector
             // Preserve the production search horizon when rolling same-day Sensex.
             "SENSEX" => contracts.Any(c => c.Type == type && c.ExpiryDate == date &&
                 c.TradingSymbol.StartsWith(market, StringComparison.Ordinal)) ? 11 : 10,
-            "BANKNIFTY" => 45,
             _ => throw new ArgumentOutOfRangeException(nameof(market))
         };
         var eligible = contracts.Where(c => c.TradingSymbol.StartsWith(market, StringComparison.Ordinal) &&

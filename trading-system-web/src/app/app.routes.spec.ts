@@ -7,7 +7,6 @@ describe('market workspace routes', () => {
       '',
       'nifty',
       'sensex',
-      'bank-nifty',
       'admin',
       'natural-gas',
       '**',

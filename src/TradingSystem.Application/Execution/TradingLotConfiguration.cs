@@ -1,7 +1,7 @@
 namespace TradingSystem.Application.Execution;
 
 public sealed record TradingLotConfiguration(int NiftyLots, int SensexLots,
-    DateTimeOffset? UpdatedAtUtc = null, int BankNiftyLots = 10)
+    DateTimeOffset? UpdatedAtUtc = null)
 {
     public const int DefaultLots = 10;
     public const int MinimumLots = 1;
@@ -13,7 +13,6 @@ public sealed record TradingLotConfiguration(int NiftyLots, int SensexLots,
     {
         "nifty" => NiftyLots,
         "sensex" => SensexLots,
-        "bank-nifty" => BankNiftyLots,
         _ => throw new ArgumentOutOfRangeException(nameof(market), market, "Unsupported index market.")
     };
 
@@ -25,6 +24,4 @@ public interface ITradingLotConfigurationService
     Task<TradingLotConfiguration> GetAsync(CancellationToken cancellationToken);
     Task<TradingLotConfiguration> SetAsync(int niftyLots, int sensexLots, string actor,
         CancellationToken cancellationToken);
-    Task<TradingLotConfiguration> SetAsync(int niftyLots, int sensexLots,
-        int bankNiftyLots, string actor, CancellationToken cancellationToken);
 }

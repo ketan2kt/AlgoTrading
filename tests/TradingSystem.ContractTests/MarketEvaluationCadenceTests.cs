@@ -36,7 +36,6 @@ public sealed class MarketEvaluationCadenceTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public async Task SlowCycleNeverOverlapsOrQueuesCatchUpEvaluations(string market)
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));

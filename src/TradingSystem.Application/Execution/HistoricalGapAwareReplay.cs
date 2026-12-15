@@ -72,7 +72,7 @@ public sealed class HistoricalGapAwareReplayService(IHistoricalReplayArchiveRead
     IRecordedPaperSessionReader? recorded = null)
 {
     private static readonly (string Key, string Label)[] Markets =
-        [("nifty", "NIFTY"), ("sensex", "SENSEX"), ("bank-nifty", "BANKNIFTY")];
+        [("nifty", "NIFTY"), ("sensex", "SENSEX")];
 
     public async Task<HistoricalGapAwareReport> RunAsync(DateOnly date, CancellationToken token, string? onlyMarket = null,
         bool comparePaper = true, Action? inputsLoaded = null, HistoricalReplayTiming? timing = null,
@@ -271,7 +271,7 @@ public sealed class HistoricalGapAwareReplayService(IHistoricalReplayArchiveRead
                 gap.StartsWith(item.Market switch
                 {
                     "NIFTY" => "EngineEvidence.nifty.regular:", "SENSEX" => "EngineEvidence.sensex.regular:",
-                    "BANKNIFTY" => "EngineEvidence.bank-nifty.regular:", _ => "EngineEvidence.unknown.regular:"
+                    _ => "EngineEvidence.unknown.regular:"
                 }, StringComparison.Ordinal))).ToArray();
         return PaperSessionFidelity.Compare(new(comparable, relevantGaps), fills, evidence) with
         {
@@ -356,7 +356,7 @@ public static class HistoricalGapAwareReplay
     {
         ArgumentNullException.ThrowIfNull(slice);
         var session = slice.Session;
-        if (session.IndexSymbol is not ("NIFTY" or "SENSEX" or "BANKNIFTY") ||
+        if (session.IndexSymbol is not ("NIFTY" or "SENSEX") ||
             session.StartUtc >= session.EndUtc || session.EndUtc - session.StartUtc > TimeSpan.FromHours(7))
             throw new ArgumentException("A single bounded index session is required.", nameof(slice));
         if (session.Quotes.Count > MaxArchivedQuotesPerMarket)
@@ -463,7 +463,7 @@ public static class HistoricalGapAwareReplay
         if (createPolicy is not null || slice.GapAwarePolicyInputsReady)
         {
             AddMissingBars(session.IndexSymbol);
-            if (session.IndexSymbol != "BANKNIFTY" && slice.FrontFutureSymbol is { } symbol) AddMissingBars(symbol);
+            if (slice.FrontFutureSymbol is { } symbol) AddMissingBars(symbol);
         }
         var mergedGaps = Merge(gaps, session.StartUtc, session.EndUtc);
         timing?.Checkpoint("coverage-complete", quotes: source.Count);

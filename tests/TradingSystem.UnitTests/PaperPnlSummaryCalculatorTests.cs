@@ -5,7 +5,7 @@ namespace TradingSystem.UnitTests;
 public sealed class PaperPnlSummaryCalculatorTests
 {
     [Fact]
-    public void IncludesAllThreeIndexesInAllMarketNetTotals()
+    public void AllMarketTotalsIgnoreRetiredHistory()
     {
         PaperPnlObservation[] rows =
         [
@@ -16,11 +16,11 @@ public sealed class PaperPnlSummaryCalculatorTests
 
         var result = PaperPnlSummaryCalculator.Summarise(rows);
 
-        Assert.Equal(["nifty", "sensex", "bank-nifty"],
+        Assert.Equal(["nifty", "sensex"],
             result.Select(value => value.Market));
-        Assert.Equal(3, result.Sum(value => value.Trades));
-        Assert.Equal(1300m, result.Sum(value => value.NetPnl));
-        Assert.Equal(45m, result.Sum(value => value.Charges));
+        Assert.Equal(2, result.Sum(value => value.Trades));
+        Assert.Equal(800m, result.Sum(value => value.NetPnl));
+        Assert.Equal(30m, result.Sum(value => value.Charges));
     }
 
     [Fact]

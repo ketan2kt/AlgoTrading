@@ -1,7 +1,7 @@
 import { sessionKey } from './chart-overlays';
 import { TradingWorkspaceSnapshot } from './trading-workspace';
 
-export const deskMarkets = ['nifty', 'sensex', 'bank-nifty'] as const;
+export const deskMarkets = ['nifty', 'sensex'] as const;
 
 export function activeTradeCount(view?: TradingWorkspaceSnapshot): number {
   return new Set((view?.overlays ?? []).filter(t => t.fillPrice != null && !t.exitTimeUtc &&

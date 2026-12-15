@@ -1,7 +1,6 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <EmbeddedResource Include="Execution/NiftyMomentumForecast.json" LogicalName="NiftyMomentumForecast.json" />
     <ProjectReference Include="..\TradingSystem.Domain\TradingSystem.Domain.csproj" />
   </ItemGroup>
 

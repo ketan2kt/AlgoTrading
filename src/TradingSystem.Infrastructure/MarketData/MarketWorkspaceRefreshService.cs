@@ -11,7 +11,7 @@ namespace TradingSystem.Infrastructure.MarketData;
 // Dashboard refreshes may coalesce; market observations must never be dropped.
 internal sealed class MarketWorkspaceRefreshQueue
 {
-    internal static readonly string[] Markets = ["nifty", "sensex", "bank-nifty"];
+    internal static readonly string[] Markets = ["nifty", "sensex"];
     private readonly Dictionary<string, Channel<bool>> channels = Markets.ToDictionary(
         market => market, _ => Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
         { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest }));

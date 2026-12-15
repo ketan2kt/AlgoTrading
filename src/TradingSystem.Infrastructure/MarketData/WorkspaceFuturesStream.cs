@@ -22,7 +22,7 @@ internal sealed partial class WorkspaceFuturesStream(IServiceScopeFactory scopes
 {
     private volatile Instrument[] instruments = [];
     private static readonly (string Market, string Exchange, string Symbol)[] Markets =
-        [("nifty", "NSE", "NIFTY"), ("bank-nifty", "NSE", "BANKNIFTY"), ("sensex", "BSE", "SENSEX")];
+        [("nifty", "NSE", "NIFTY"), ("sensex", "BSE", "SENSEX")];
 
     internal static string? Market(Instrument instrument, DateOnly today)
     {
@@ -53,7 +53,7 @@ internal sealed partial class WorkspaceFuturesStream(IServiceScopeFactory scopes
         var candidates = await db.Instruments.AsNoTracking().Where(x => x.IsActive &&
             x.Type == InstrumentType.Future && x.ExpiryDate >= today &&
             (x.Exchange == "BSE" && x.TradingSymbol.StartsWith("SENSEX") ||
-             x.Exchange == "NSE" && (x.TradingSymbol.StartsWith("NIFTY") || x.TradingSymbol.StartsWith("BANKNIFTY"))))
+             x.Exchange == "NSE" && (x.TradingSymbol.StartsWith("NIFTY"))))
             .OrderBy(x => x.ExpiryDate).ToArrayAsync(token);
         return candidates.Where(x => Market(x, today) != null).DistinctBy(x => Market(x, today)).ToArray();
     }

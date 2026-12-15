@@ -37,7 +37,7 @@ internal sealed class UpstoxIndependentCaptureService(IConfiguration configurati
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
                 catch (Exception error)
                 {
-                    foreach (var market in new[] { "NIFTY", "SENSEX", "BANKNIFTY" })
+                    foreach (var market in new[] { "NIFTY", "SENSEX" })
                         archive.SetBackupFailure(date, market, "Independent backup: " + error.GetType().Name);
                 }
             }

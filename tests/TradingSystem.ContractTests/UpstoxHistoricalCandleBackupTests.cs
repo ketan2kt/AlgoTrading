@@ -83,7 +83,6 @@ public sealed class UpstoxHistoricalCandleBackupTests
 
     [Theory]
     [InlineData("NIFTY", "NSE", "Nifty 50")]
-    [InlineData("BANKNIFTY", "NSE", "Nifty Bank")]
     [InlineData("SENSEX", "BSE", "SENSEX")]
     public void IndexMappingRequiresExactExchangeAndIdentity(string market, string exchange, string name)
     {

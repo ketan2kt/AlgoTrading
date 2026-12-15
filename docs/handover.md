@@ -1,6 +1,13 @@
 # Current handover — 15 December 2026
 
-## 15 Dec close — feed reliability follow-up authorized after matching CI
+## 15 Dec after close — Bank Nifty retired; closed ledgers reset
+
+- Release from codex/retire-bn-dec15, based on main 7cb01e9. Unrelated uncommitted research in the pressure checkout was excluded. Release links: [main CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml), [website deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml). Dispatch only after the matching main artifact and session gate; dispatch is not confirmation.
+- Nifty and Sensex only for index subscriptions, signals, trading, swing scans, UI and reports. Removed retired peer reads and the forecast trained on retired inputs; no decision-parity or performance claim. Existing migrations and an inert nullable field are retained for schema compatibility. Do not reintroduce old subscriptions from other worktrees.
+- Production closed-history reset, 15 Dec 23:13 IST: no open or pending positions. Removed 596 closed paper records, 1 closed local live record, 12,560 linked samples and 576 follow-ups. Verified zero remaining. Kept broker records, 1,046 paper journal events, 6 rejected non-fills, signal/audit evidence, settings and safety controls. No broker actions. Treat the historical summaries below as pre-reset only. Recovery via the existing seven-day database PITR window, not an undo script.
+- Local: 175 frontend; 1,297 unit, 4 architecture, 567 contract, 58 standard integration and 20 additional PostgreSQL-backed cases passed. Remaining container tests require CI. Both entry-path receipts and promotion / retirement negative tests passed. Retirement approval is scoped to the reviewed trees before the next session; ordinary strategy promotion still requires ten observed sessions.
+
+## Historical — 15 Dec close, before retirement
 
 - Read-only Daily Analysis, 16:01 IST: 17 closed paper trades (6 wins, 11 losses), no confirmed live fills. Net −₹39,176.98 including ₹5,666.48 costs. Nifty −₹3,731.39, Bank Nifty −₹36,290.72 (puts −₹31,804.42), Sensex +₹845.13. All 11 Bank Nifty entries used the same directional breakout path. The 14:15 PE had a conditional zero floor, not a positive locked profit. No baseline/strategy adjustments.
 - Neither pressure source qualified for any of 341 Nifty, 281 Bank Nifty or 215 Sensex scans. Upstox incomplete minutes dominated Nifty/Bank Nifty; Sensex often had no usable volume increments. Late decisions: 6/3/92, respectively. The 13:38–13:45 slow reports occurred outside the recorded holding intervals. Old final-stage labels do not locate latency, and these records do not establish avoided losses.

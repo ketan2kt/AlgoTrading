@@ -8,7 +8,6 @@ public sealed class ReplayObservedInputReaderTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void IntegrityOnlyAuditRetainsAllValidationWithoutPolicySnapshotReconstruction(string market)
     {
         var inputs=new ReplayInputTape();var events=new ReplayInputTape();
@@ -32,7 +31,6 @@ public sealed class ReplayObservedInputReaderTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void SealedRecordedEnginePausesCanBeAuditedWithoutCertifyingAlternativeStrategyCoverage(string market)
     {
         var open = new DateTimeOffset(2026, 12, 3, 3, 45, 0, TimeSpan.Zero);
@@ -64,7 +62,6 @@ public sealed class ReplayObservedInputReaderTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void MidSessionAuditExposesEnginePausesWithoutWaitingForTheClosingSeal(string market)
     {
         var open=new DateTimeOffset(2026,12,3,3,45,0,TimeSpan.Zero);var tape=new ReplayInputTape();
@@ -134,9 +131,9 @@ public sealed class ReplayObservedInputReaderTests
     public void MissingMiddleFrameRejectsDependentDecisionInsteadOfUsingFinalState()
     {
         var inputs = new ReplayInputTape();
-        var first = Input(inputs, "bank-nifty", 0, 100);
-        Input(inputs, "bank-nifty", 1, 101);
-        var third = Input(inputs, "bank-nifty", 2, 102);
+        var first = Input(inputs, "sensex", 0, 100);
+        Input(inputs, "sensex", 1, 101);
+        var third = Input(inputs, "sensex", 2, 102);
         var decision = Decision(new(), third, 3);
         var result = ReplayObservedInputReader.Read([first, third, decision], _ => Assert.Fail("Unverified input was evaluated."));
         Assert.Equal(0, result.VerifiedObservations);
@@ -164,7 +161,6 @@ public sealed class ReplayObservedInputReaderTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void AfterHoursBuildMaySealOldInputHeadsButCannotWaiveMixedPolicyInputs(string market)
     {
         var input=Input(new(),market,0,100);var decision=Decision(new(),input,1);

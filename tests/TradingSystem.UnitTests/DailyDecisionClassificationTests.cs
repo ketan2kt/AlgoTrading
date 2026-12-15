@@ -7,7 +7,6 @@ public sealed class DailyDecisionClassificationTests
     [Theory]
     [InlineData("DecisionSnapshot:v2", DailyDecisionClassification.Kind.Informational)]
     [InlineData("PostExit5:abc", DailyDecisionClassification.Kind.Informational)]
-    [InlineData("BankNiftyConfirmedTrail:abc", DailyDecisionClassification.Kind.Informational)]
     [InlineData("ExitAssessment:abc", DailyDecisionClassification.Kind.Informational)]
     [InlineData("PositionClosed:abc", DailyDecisionClassification.Kind.Informational)]
     [InlineData("SensexEarlyPullbackCandidate", DailyDecisionClassification.Kind.Informational)]
@@ -24,13 +23,13 @@ public sealed class DailyDecisionClassificationTests
         Assert.Equal(expected, DailyDecisionClassification.Classify(outcome));
 
     [Theory]
-    [InlineData(0, "Conditional break-even")]
+    [InlineData(0, "Locked")]
     [InlineData(7000, "70% net-profit trail")]
-    public void BankFloorReceiptDoesNotConfuseZeroFloorWithSeventyPercent(decimal floor, string expected)
+    public void ProtectionReceiptPreservesExplicitStageAndFloor(decimal floor, string expected)
     {
         var id=Guid.NewGuid();
-        var receipt=DailyProtectionEvidence.Parse(DateTimeOffset.UtcNow,$"BankNiftyConfirmedTrail:{id:N}",
-            System.Text.Json.JsonSerializer.Serialize(new{positionId=id,floorNet=floor,bid=461.25m,triggered=true}));
+        var receipt=DailyProtectionEvidence.Parse(DateTimeOffset.UtcNow,$"ProfitProtection:{id:N}",
+            System.Text.Json.JsonSerializer.Serialize(new{positionId=id,stage=expected,floorNet=floor,bid=461.25m,triggered=true}));
         Assert.NotNull(receipt);
         Assert.Equal(id,receipt.SourceId);
         Assert.Equal(expected,receipt.Evidence.Stage);

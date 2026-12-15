@@ -8,7 +8,6 @@ namespace TradingSystem.Application.Execution;
 // The price unit is the preceding 14 high-low ranges, excluding the trigger.
 public static class EarlyPeerEntryPolicy
 {
-    public const string BankRoute = "bank-peer-divergence-put";
     public const string SensexRoute = "sensex-failed-countermove";
     public const string Opened = "EarlyPeerOpened";
     private const string SensexManagement = "Sensex controlled early pullback";
@@ -40,7 +39,7 @@ public static class EarlyPeerEntryPolicy
 
     public static MarketStateAssessmentV2 PriceState(IReadOnlyList<StrategyPriceBar> bars)
     {
-        // Cash Bank Nifty has no traded volume. Match the study's unweighted
+        // The cash index has no traded volume. Match the study's unweighted
         // 40-bar typical price; do not substitute futures or equity volume.
         var closes = bars.Select(b => b.Close).ToArray();
         return MarketStateRouterV2.Analyze(bars, bars.TakeLast(40).Average(b => (b.High+b.Low+b.Close)/3m),
@@ -48,24 +47,6 @@ public static class EarlyPeerEntryPolicy
             TechnicalIndicators.ExponentialMovingAverage(closes,21));
     }
 
-    public static bool BankSetup(IReadOnlyList<StrategyPriceBar> bars, DateTimeOffset end)
-    {
-        if (!Aligned(bars,end) || bars.Count > 325) return false;
-        var b = new Minute(bars,bars.Count-1);
-        if (b.Unit <= 0 || b.OpeningGap <= 0 || !b.BelowMean || b.Change(1) >= 0 || b.Change(5) > 0 ||
-            !b.Room || bars.TakeLast(30).Max(x => x.High)-b.Price <= b.Unit) return false;
-        var state = PriceState(bars);
-        return state.Bias == Direction.Sell &&
-            ProfessionalTradeFramework.Map(state) is ProfessionalTradeRegime.Directional or ProfessionalTradeRegime.Range;
-    }
-
-    public static bool BankPeers(IReadOnlyList<StrategyPriceBar> nifty, IReadOnlyList<StrategyPriceBar> sensex,
-        DateTimeOffset end, int? fallingBanks) =>
-        fallingBanks is >= 3 and <= 5 && Aligned(nifty,end) && Aligned(sensex,end) &&
-        nifty[^1].Close > nifty[^6].Close && sensex[^1].Close > sensex[^6].Close;
-
-    // Reuse the same failed-countermove definition in both directions. The
-    // sign normalizes a bearish move to positive; a CE uses the opposite sign.
     public static Direction? SensexSide(IReadOnlyList<StrategyPriceBar> bars, DateTimeOffset end,
         MarketStateAssessmentV2 state)
     {
@@ -80,15 +61,15 @@ public static class EarlyPeerEntryPolicy
     }
 
     public static bool SensexPeers(IReadOnlyList<StrategyPriceBar> nifty,
-        IReadOnlyList<StrategyPriceBar> bank, IReadOnlyList<StrategyPriceBar> sensex,
+        IReadOnlyList<StrategyPriceBar> sensex,
         DateTimeOffset end, Direction side)
     {
         if (side is not (Direction.Sell or Direction.Buy) || !Aligned(nifty,end) ||
-            !Aligned(bank,end) || !Aligned(sensex,end)) return false;
+            !Aligned(sensex,end)) return false;
         var sign = side == Direction.Sell ? 1m : -1m;
         if (sign*(nifty[^1].Close-nifty[^2].Close) >= 0) return false;
         var i = sensex.Count - 1;
-        IReadOnlyList<StrategyPriceBar>[] indices = [nifty,bank,sensex];
+        IReadOnlyList<StrategyPriceBar>[] indices = [nifty,sensex];
         bool Bounce(int j)
         {
             var s = new Minute(sensex,j,sign);
@@ -99,17 +80,6 @@ public static class EarlyPeerEntryPolicy
         if (!immediate && !Bounce(i-2)) return false;
         var latest = indices.Select(b => new Minute(b,i,sign)).ToArray();
         return latest.All(b => b.OpeningGap > 6m*b.Unit) || latest.All(b => b.Change(15) < 0);
-    }
-
-    public static IndexMomentumDecision OfferBank(IndexMomentumDecision current, bool unclaimed,
-        IReadOnlyList<StrategyPriceBar> bars, int fallingBanks,
-        Func<IndexMomentumDecision,EntryOpportunityReadiness> readiness)
-    {
-        if (!unclaimed || current.Direction != null || fallingBanks is < 3 or > 5 || bars.Count < 46) return current;
-        var candidate = new IndexMomentumDecision(Direction.Sell,.60m,
-            [$"{BankRoute}: {fallingBanks}/5 banks fell while both peer indices bounced."]) { EntryRoute = BankRoute };
-        var choice = Select("bank-nifty",BankRoute,BankNiftyFailedSetupCooldownPolicy.Strategy,Direction.Sell,bars,candidate,readiness);
-        return choice is null ? current : candidate with { Opportunity = choice };
     }
 
     public static SensexEntrySelection OfferSensex(SensexEntrySelection current,

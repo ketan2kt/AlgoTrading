@@ -9,7 +9,7 @@ namespace TradingSystem.ContractTests;
 
 public sealed class UpstoxChartDisplayTests
 {
-    private static readonly string[] Codes = ["nifty", "sensex", "bank-nifty"];
+    private static readonly string[] Codes = ["nifty", "sensex"];
     private static readonly DateTimeOffset At = new(2026, 11, 16, 11, 50, 10, TimeSpan.FromHours(5.5));
     private sealed class Clock : TimeProvider { public DateTimeOffset Now = At; public override DateTimeOffset GetUtcNow() => Now; }
     private static WorkspaceCandle Bar(DateTimeOffset at) => new(at, 60, 100, 102, 99, 101, 0, true);
@@ -21,7 +21,6 @@ public sealed class UpstoxChartDisplayTests
     [Theory]
     [InlineData("NIFTY", "nifty")]
     [InlineData("SENSEX", "sensex")]
-    [InlineData("BANKNIFTY", "bank-nifty")]
     public void ChartFallbackCannotChangeTradingReadinessOrPositions(string market, string code)
     {
         var clock = new Clock(); var cache = new WorkspaceChartCache(clock); var original = View(code);
@@ -50,7 +49,7 @@ public sealed class UpstoxChartDisplayTests
     [Fact]
     public void CompletedMinuteUsesCloseTimeAndKeepsQuoteAndCandleFreshnessSeparate()
     {
-        foreach (var (market, code) in new[] { ("NIFTY", "nifty"), ("SENSEX", "sensex"), ("BANKNIFTY", "bank-nifty") })
+        foreach (var (market, code) in new[] { ("NIFTY", "nifty"), ("SENSEX", "sensex") })
         {
             // Reproduce production: 12:40 bar returned at 12:41:32 (92 seconds
             // from open, but only 32 seconds since the minute completed).
@@ -112,15 +111,15 @@ public sealed class UpstoxChartDisplayTests
         using var service = new UpstoxChartDisplay(new Factory(handler), new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string, string?> { ["ReplayBackup:Host"] = "Website", ["ReplayBackup:UpstoxAnalyticsToken"] = "read-only-test" }).Build(),
             cache, new(), clock, NullLogger<UpstoxChartDisplay>.Instance);
-        foreach (var market in new[] { "NIFTY", "SENSEX", "BANKNIFTY" }) cache.Observe(market, 105, At);
+        foreach (var market in new[] { "NIFTY", "SENSEX" }) cache.Observe(market, 105, At);
         await service.StartAsync(CancellationToken.None);
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             while (Codes.Any(code => cache.Apply(View(code)).ChartDisplay is null))
                 await Task.Delay(10, timeout.Token);
-            Assert.Equal(3, handler.Requests.Count);
-            Assert.Equal(3, handler.Requests.Distinct().Count());
+            Assert.Equal(2, handler.Requests.Count);
+            Assert.Equal(2, handler.Requests.Distinct().Count());
             foreach (var code in Codes)
             {
                 Assert.True(cache.Apply(View(code)).ChartDisplay!.IsFresh);

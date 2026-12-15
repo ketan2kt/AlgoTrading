@@ -27,7 +27,7 @@ public sealed class LiveExecutionDiscoveryContractTests
             [new("NIFTY", true, switchedAt, "admin"),
              new("SENSEX", false, null, null),
              new("BANK-NIFTY", false, null, null)],
-            true, false, ["NIFTY", "SENSEX", "BANK-NIFTY"],
+            true, false, ["NIFTY", "SENSEX"],
             null, null, null, null);
 
         Assert.True(status.ForMarket("NIFTY")!.Armed);

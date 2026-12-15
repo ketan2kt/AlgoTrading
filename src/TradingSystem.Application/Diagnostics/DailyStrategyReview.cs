@@ -41,7 +41,7 @@ public static class DailyStrategyReviewBuilder
                 (p.Trade.ClosedAtUtc is null || fills[0].At <= p.Trade.ClosedAtUtc) ? fills[0] : null;
             return (Trade: p.Trade, Fill: fill, Side: Side(p.Trade.Symbol));
         }).OrderBy(p => p.Fill?.At).ThenBy(p => p.Trade.TradeId).ToArray();
-        var warning = !allMarkets ? "Select all three indexes to verify overlapping positions."
+        var warning = !allMarkets ? "Select both indexes to verify overlapping positions."
             : missingEntries || rows.Any(p => p.Fill is null || p.Side is null)
                 ? "Incomplete entry times or option sides. Cross-index overlap is unverified." : null;
         var entries = new List<DailyStrategyEntry>();
@@ -107,11 +107,11 @@ public static class DailyStrategyReviewBuilder
     private static string Market(DailyTradingTrade t) =>
         t.Market.Replace("-", "").Replace(" ", "").ToUpperInvariant() switch
         {
-            "BANKNIFTY" => "Bank Nifty", "SENSEX" => "Sensex", "NIFTY" => "Nifty", _ => t.Market
+            "SENSEX" => "Sensex", "NIFTY" => "Nifty", _ => t.Market
         };
 
     private static bool IsRegular(DailyTradingTrade t) =>
-        Market(t) is "Nifty" or "Bank Nifty" or "Sensex" &&
+        Market(t) is "Nifty" or "Sensex" &&
         !t.Strategy.StartsWith("Research|", StringComparison.OrdinalIgnoreCase) &&
         !t.Strategy.StartsWith("Hero Zero|", StringComparison.OrdinalIgnoreCase) &&
         !t.Strategy.StartsWith("PaperOnly|", StringComparison.OrdinalIgnoreCase) &&

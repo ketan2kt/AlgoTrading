@@ -6,7 +6,7 @@ namespace TradingSystem.UnitTests;
 
 public sealed class EntryOpportunityPolicyTests
 {
-    private static readonly string[] Markets=["nifty","sensex","bank-nifty"];
+    private static readonly string[] Markets=["nifty","sensex"];
     private static readonly Direction[] Sides=[Direction.Buy,Direction.Sell];
     public static IEnumerable<object[]> Cases()=>Markets.SelectMany(m=>Sides.Select(s=>new object[]{m,s}));
     private sealed record Candidate(string Name);
@@ -48,79 +48,6 @@ public sealed class EntryOpportunityPolicyTests
         }
     }
 
-    [Theory,MemberData(nameof(Cases))]
-    public void BankRangeRequiresBothAnUnresolvedMoveAndExpensiveOptionRisk(string market, Direction side)
-    {
-        var bars = Bars();
-        EntryOpportunity? Select() => EntryOpportunityPolicy.Select(market, bars, 60,
-            [Route("entry",side)], _=>new(true,"Ready",[])).Opportunity;
-        var frozen = Select();
-        var expensive = BankIndexOptionAdmissionPolicy.Evaluate(120m,119m,120m,1,.05m,10m);
-        Assert.Equal(market == "bank-nifty", BankIndexOptionAdmissionPolicy.NeedsRangeRecovery(frozen,expensive));
-        Assert.False(BankIndexOptionAdmissionPolicy.NeedsRangeRecovery(frozen,
-            BankIndexOptionAdmissionPolicy.Evaluate(100m,99m,100m,1,.05m,10m)));
-        bars[^1] = new(bars[^1].OpenTimeUtc,100m,103m,97m,side==Direction.Buy?103m:97m);
-        Assert.False(BankIndexOptionAdmissionPolicy.NeedsRangeRecovery(Select(),expensive));
-        Assert.Equal(market == "bank-nifty", BankIndexOptionAdmissionPolicy.NeedsRangeRecovery(frozen,expensive));
-    }
-
-    [Theory,MemberData(nameof(Cases))]
-    public void FailedBreakNeedsTwoClosesBeyondTheSameRangeNotJustElapsedTime(string market, Direction side)
-    {
-        var bars = new List<StrategyPriceBar>();
-        void Add(decimal open, decimal high, decimal low, decimal close)
-        {
-            var time = Start.AddMinutes(bars.Count);
-            bars.Add(side == Direction.Buy ? new(time, open, high, low, close)
-                : new(time, 200m-open, 200m-low, 200m-high, 200m-close));
-        }
-        EntryOpportunity? Select(Direction direction) => EntryOpportunityPolicy.Select(market, bars, 60,
-            [Route("entry",direction) with { Invalidation = direction == Direction.Buy ? 80m : 120m }],
-            _=>new(true,"Ready",[])).Opportunity;
-        var expensive = BankIndexOptionAdmissionPolicy.Evaluate(60m,59.95m,60m,1,.05m,10m);
-        var cheap = BankIndexOptionAdmissionPolicy.Evaluate(55m,54.95m,55m,1,.05m,10m);
-        Assert.True(expensive.Permitted && cheap.Permitted);
-        for (var i = 0; i < 30; i++) Add(100m,101m,99m,100m);
-        Add(100m,101m,94m,94m);
-        Add(94m,102m,93m,102m);
-        Add(102m,103m,101m,103m);
-        for (var i = 0; i < 65; i++) Add(100m,102m,98m,100m);
-        Add(100m,104m,99m,104m);
-        foreach (var direction in Sides)
-        {
-            var setup = Select(direction);
-            Assert.NotNull(setup);
-            Assert.Equal(market == "bank-nifty", BankIndexOptionAdmissionPolicy.NeedsRangeRecovery(setup,expensive));
-            Assert.False(BankIndexOptionAdmissionPolicy.NeedsRangeRecovery(setup,cheap));
-        }
-        Add(104m,105m,103m,105m);
-        Assert.NotNull(Select(side));
-        Assert.Null(Select(side)!.UnreclaimedRangeAtr);
-        bars.RemoveAt(33);
-        bars.RemoveAt(bars.Count - 1);
-        Assert.Null(Select(side)!.UnreclaimedRangeAtr);
-    }
-
-    [Theory,MemberData(nameof(Cases))]
-    public void RejectionMustDominateBothTheBreakAndCandleBody(string market, Direction side)
-    {
-        var bars = Path(side, true);
-        var last = bars[^1];
-        var sign = side == Direction.Buy ? 1m : -1m;
-        bool Defers(decimal body, decimal wick)
-        {
-            var open = last.Close - sign * body;
-            var tip = last.Close + sign * wick;
-            bars[^1] = new(last.OpenTimeUtc, open, Math.Max(open,tip), Math.Min(open,tip), last.Close);
-            var selected = EntryOpportunityPolicy.Select(market, bars, 60, [Route("break",side)],
-                _=>new(true,"Ready",[]));
-            return BankIndexOptionAdmissionPolicy.NeedsRangeRecovery(selected.Opportunity,
-                BankIndexOptionAdmissionPolicy.Evaluate(150m,149m,150m,1,.05m,10m));
-        }
-        Assert.Equal(market == "bank-nifty", Defers(1m, 2m));
-        Assert.False(Defers(3m, 2m));
-        Assert.False(Defers(1m, .2m));
-    }
 
     [Theory,MemberData(nameof(Cases))]
     public void NeitherMarketInfersProgressAcrossMissingMinutes(string market, Direction side)

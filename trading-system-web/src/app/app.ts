@@ -66,7 +66,7 @@ export class App implements OnInit, OnDestroy {
   }
   protected readonly indexChange = (view:TradingWorkspaceSnapshot)=>indexChange(view,this.marketClockNow);
   protected readonly deskMarketTabs: {code:TradingMarketCode; label:string}[] = [
-    {code:'nifty',label:'Nifty'}, {code:'bank-nifty',label:'Bank Nifty'}, {code:'sensex',label:'Sensex'}
+    {code:'nifty',label:'Nifty'}, {code:'sensex',label:'Sensex'}
   ];
   private readonly completedPortfolio = new CompletedDeskPortfolio();
   protected portfolioSummary() { return this.completedPortfolio.read(); }
@@ -436,19 +436,17 @@ export class App implements OnInit, OnDestroy {
   protected preparedMarketName(): string {
     return this.selectedMarket === 'nifty' ? 'Nifty' :
       this.selectedMarket === 'sensex' ? 'Sensex' :
-      this.selectedMarket === 'bank-nifty' ? 'Bank Nifty' : 'Natural Gas Mini Futures';
+      'Natural Gas Mini Futures';
   }
 
   protected preparedMarketVenue(): string {
     return this.selectedMarket === 'nifty' ? 'NSE index and options' :
-      this.selectedMarket === 'bank-nifty' ? 'NSE banking index and options' :
       this.selectedMarket === 'sensex' ? 'BSE index and options' : 'MCX commodity futures';
   }
 
   private marketFromPath(): TradingMarketCode | null {
     const path = window.location.pathname.toLowerCase().replace(/\/$/, '');
     return path === '/nifty' ? 'nifty' : path === '/sensex' ? 'sensex' :
-      path === '/bank-nifty' ? 'bank-nifty' :
       path === '/natural-gas' ? 'nifty' : null;
   }
 
@@ -650,7 +648,7 @@ export class App implements OnInit, OnDestroy {
       p.trades.map(t => `${t.market} ${t.symbol} ${t.openedAtUtc}→${t.closedAtUtc ?? 'open'}: ${t.exitReason ?? 'open'}, net ₹${t.netRealisedPnl.toFixed(2)}; peak ₹${t.maximumFavourableExcursion ?? 'unavailable'} at ${t.maximumFavourableExcursionAtUtc ?? 'time unavailable'}, adverse ₹${t.maximumAdverseExcursion ?? 'unavailable'} at ${t.maximumAdverseExcursionAtUtc ?? 'time unavailable'}; ${t.excursionCoverage ?? 'coverage unavailable'} (${t.excursionSampleCount ?? 0} observations) [${t.tradeId}]`).join('\n')+
       `\nSystem health by index: ${p.engineHealth?.length ? JSON.stringify(p.engineHealth) : 'Unverified'}. Review failures even when trades completed. Counts include retries and overlapping observations, not confirmed missed trades. Distinguish engine times from decision candles; convert UTC to IST.\n`+
       `\nPressure by provider (overlapping scans): ${JSON.stringify(p.pressureReview?.map(r=>({market:r.market,scans:r.scans,rated:r.ratedScans,late:r.lateScans,feeds:r.feedDetails})) ?? null)}. Missing evidence is unknown.\n`+
-      `\nRegular paper strategy review: ${JSON.stringify(p.strategyReview ?? null)}. Groupings overlap. Do not add them. Distinguish advisory size from approved and filled units. Check re-entries after wins, same-side exposure and Bank Nifty separately. Do not infer avoidable losses.\n`+
+      `\nRegular paper strategy review: ${JSON.stringify(p.strategyReview ?? null)}. Groupings overlap. Do not add them. Distinguish advisory size from approved and filled units. Check re-entries after wins and same-side exposure. Do not infer avoidable losses.\n`+
       `\nProtection receipts: ${JSON.stringify(p.trades.map(t => ({tradeId:t.tradeId,exitReason:t.exitReason,receipts:t.protectionReceipts ?? []})))}\n`+
       `\nTelemetry outcomes (includes informational records): ${JSON.stringify(p.summary.outcomes)}\n`+
       `\nOutcome attribution (gross peaks are diagnostic; follow-ups are not simulated fills): ${JSON.stringify(p.profitReview ?? null)}\n`+
@@ -713,7 +711,7 @@ export class App implements OnInit, OnDestroy {
   }
   protected marketReportName(market:string):string {
     return market==='nifty' ? 'Nifty' : market==='sensex' ? 'Sensex' :
-      market==='bank-nifty' ? 'Bank Nifty' : 'Natural Gas';
+      'Natural Gas';
   }
   private isoDateDaysAgo(days:number):string {
     const value=new Date(Date.now()-days*86400000);
@@ -944,7 +942,7 @@ export class App implements OnInit, OnDestroy {
   }
 
   private acceptValuation(value:WorkspaceValuationSnapshot):void {
-    if(!this.user || !['nifty','sensex','bank-nifty'].includes(value.market))return;
+    if(!this.user || !['nifty','sensex'].includes(value.market))return;
     if(value.indexQuote)this.acceptIndexQuote(value.indexQuote);
     const prior=this.valuations.get(value.market);
     if(prior && Date.parse(prior.readAtUtc)>Date.parse(value.readAtUtc))return;
@@ -955,7 +953,7 @@ export class App implements OnInit, OnDestroy {
     this.refreshView();
   }
   private acceptIndexQuote(value:WorkspaceIndexQuote):void {
-    if(!this.user || !['nifty','sensex','bank-nifty'].includes(value.market))return;
+    if(!this.user || !['nifty','sensex'].includes(value.market))return;
     const source=Date.parse(value.sourceAtUtc),receipt=Date.parse(value.receivedAtUtc),now=Date.now();
     if(!Number.isFinite(source+receipt+value.price) || value.price<=0 || source>receipt || receipt>now+2000)return;
     const prior=this.indexQuotes.get(value.market);
@@ -968,7 +966,7 @@ export class App implements OnInit, OnDestroy {
   }
   private loadValuations():void {
     if(!this.user)return;
-    for(const market of ['nifty','sensex','bank-nifty']){
+    for(const market of ['nifty','sensex']){
       const now=Date.now(), last=this.valuations.get(market);
       if(!valuationPollDue(this.valuationRequests.has(market),this.valuationAttempts.get(market),last,now))continue;
       this.valuationAttempts.set(market,now);this.valuationRequests.add(market);
@@ -985,7 +983,7 @@ export class App implements OnInit, OnDestroy {
           this.acceptView(requestedMarket,snapshot,this.selectedMarket===requestedMarket);
           if(!this.primedMarkets){
             this.primedMarkets=true;
-            for(const m of ['nifty','sensex','bank-nifty'] as const){
+            for(const m of ['nifty','sensex'] as const){
               if(!this.marketViews.has(m))this.loadWorkspace(m);
             }
           }

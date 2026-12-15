@@ -4,12 +4,12 @@ import {WorkspaceTradeOverlay} from './trading-workspace';
 
 describe('compact trade ledger',()=>{
   const trade=()=>({signalId:'t1',signalTimeUtc:'2026-11-23T09:10:03Z',entryTimeUtc:'2026-11-23T09:10:03Z',exitTimeUtc:'2026-11-23T09:25:41Z',
-    lifecycleStatus:'BankNiftyConfirmedTrail',fillPrice:1290,exitPrice:1345.85,currentOptionPrice:1345.85,
+    lifecycleStatus:'TrailingStopHit',fillPrice:1290,exitPrice:1345.85,currentOptionPrice:1345.85,
     executionStrike:62900,executionInstrumentType:'PutOption',quantity:150,executionExpiry:'2026-12-29',executionStopLoss:1349.05,executionTarget:1419,
     realisedPnl:10332.39,grossRealisedPnl:10906.5,realisedCosts:574.11,maximumFavourablePnl:16509,maximumAdverseLoss:1050,
     exitBreakdown:{complete:true,averagePrice:1362.71,fills:[{kind:'Partial',quantity:60,price:1388},{kind:'Final',quantity:90,price:1345.85}]}
   } as WorkspaceTradeOverlay);
-  it.each(['nifty','sensex','bank-nifty'])('retains every column and compact fills for %s',market=>{
+  it.each(['nifty','sensex'])('retains every column and compact fills for %s',market=>{
     const f=TestBed.createComponent(CompactTradeLedgerComponent),t=trade(),before=JSON.stringify(t);
     f.componentRef.setInput('trades',[t]);f.componentRef.setInput('market',market);f.detectChanges();
     const el=f.nativeElement as HTMLElement;
@@ -23,16 +23,16 @@ describe('compact trade ledger',()=>{
     const details=el.querySelector('details')!;expect(details.open).toBe(false);details.querySelector('summary')!.click();expect(details.open).toBe(true);
     expect(details.textContent).toContain('Partial · 60 units × ₹1,388.00');
     (el.querySelector('.status') as HTMLButtonElement).click();f.detectChanges();
-    expect(el.querySelector('.status-detail')?.textContent).toContain('BankNiftyConfirmedTrail');
+    expect(el.querySelector('.status-detail')?.textContent).toContain('TrailingStopHit');
     expect(JSON.stringify(t)).toBe(before);
   });
-  it.each(['nifty','sensex','bank-nifty'])('labels a proven trailed loss, not a profitable original stop, on %s', market=>{
+  it.each(['nifty','sensex'])('labels a proven trailed loss, not a profitable original stop, on %s', market=>{
     const f=TestBed.createComponent(CompactTradeLedgerComponent);
     f.componentRef.setInput('market',market);
     f.componentRef.setInput('trades',[
       {...trade(),signalId:'trailed',lifecycleStatus:'StopLossHit',exitDisplayLabel:'Trail SL',realisedPnl:-91},
       {...trade(),signalId:'initial',lifecycleStatus:'StopLossHit',exitDisplayLabel:null,realisedPnl:250},
-      {...trade(),signalId:'bank',lifecycleStatus:'BankNiftyConfirmedTrail'},
+      {...trade(),signalId:'bank',lifecycleStatus:'TrailingStopHit'},
     ]);f.detectChanges();
     const buttons=Array.from((f.nativeElement as HTMLElement).querySelectorAll('button.status'));
     expect(buttons.map(b=>b.textContent?.trim())).toEqual(['Trail SL','SL','Trail SL']);

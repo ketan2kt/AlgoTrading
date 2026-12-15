@@ -8,7 +8,7 @@ describe('trade exit presentation',()=>{
     exitBreakdown:{averagePrice:192.675,complete:true,fills:[
       {kind:'Partial',quantity:325,price:194.15},{kind:'Final',quantity:325,price:191.2}]}
   } as WorkspaceTradeOverlay);
-  it.each(['NIFTY','SENSEX','BANKNIFTY'])('shows weighted exit and collapsed fill details for %s',market=>{
+  it.each(['NIFTY','SENSEX'])('shows weighted exit and collapsed fill details for %s',market=>{
     const trade={...closed(),executionInstrument:market+'CE'};
     const before=JSON.stringify(trade);
     const f=TestBed.createComponent(TradeExitPriceComponent);f.componentRef.setInput('trade',trade);f.detectChanges();

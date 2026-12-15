@@ -10,7 +10,7 @@ function view(price = 10474, previous = 10000): TradingWorkspaceSnapshot {
 }
 
 describe('index day change', () => {
-  it.each(['nifty','sensex','bank-nifty'])('updates %s immediately without rewriting candles or trading health', marketCode=>{
+  it.each(['nifty','sensex'])('updates %s immediately without rewriting candles or trading health', marketCode=>{
     const snapshot={...view(),marketCode,indexQuote:{market:marketCode,price:10550,provider:'Groww',
       sourceAtUtc:'2026-11-05T04:01:03Z',receivedAtUtc:'2026-11-05T04:01:03.100Z'}};
     const before=JSON.stringify(snapshot.candles),now=Date.parse('2026-11-05T04:01:03.200Z');
@@ -20,7 +20,7 @@ describe('index day change', () => {
     expect(JSON.stringify(snapshot.candles)).toBe(before);
     expect(snapshot.observedAtUtc).toBe(view().observedAtUtc);
   });
-  it.each(['nifty','sensex','bank-nifty'])('uses %s display evaluation time without changing trading freshness', marketCode => {
+  it.each(['nifty','sensex'])('uses %s display evaluation time without changing trading freshness', marketCode => {
     const snapshot: TradingWorkspaceSnapshot = {...view(), marketCode, isLive:false, isFresh:false,
       chartDisplay:{source:'Upstox',isFresh:false,quoteIsFresh:true,candlesAreFresh:false,
         evaluatedAtUtc:'2026-11-05T04:01:12Z',timestampUtc:'2026-11-05T04:01:10Z',lastPrice:10500}};
@@ -51,7 +51,7 @@ describe('index day change', () => {
     snapshot.indexQuote.market='sensex';
     expect(indexChange(snapshot,Date.parse(snapshot.observedAtUtc))?.price).toBe(10474);
   });
-  it.each(['nifty','sensex','bank-nifty'])('updates %s from its own snapshot', market => {
+  it.each(['nifty','sensex'])('updates %s from its own snapshot', market => {
     const snapshot = {...view(),marketCode:market};
     expect(indexChange(snapshot)?.points).toBe(474);
     expect(indexChange(snapshot)?.percent).toBeCloseTo(4.74);

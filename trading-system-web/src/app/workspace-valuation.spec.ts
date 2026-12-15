@@ -9,7 +9,7 @@ describe('independent display valuations',()=>{
   const pulse=(market='nifty'):WorkspaceValuationSnapshot=>({market,readAtUtc:at,observedAtUtc:at,positions:[{
     tradeId:'t',positionAtUtc:at,closedAtUtc:null,price:110,quantity:150,entryPrice:100,pnl:{gross:1500,costs:100,net:1400},
     quote:{status:'Fresh',provider:'Upstox',sourceAtUtc:at,receivedAtUtc:at,evaluatedAtUtc:at}}]});
-  it.each(['nifty','sensex','bank-nifty'])('prices %s without a full chart update and leaves the original untouched',market=>{
+  it.each(['nifty','sensex'])('prices %s without a full chart update and leaves the original untouched',market=>{
     const v=view(market), before=JSON.stringify(v), p=pulse(market), next=applyWorkspaceValuation(v,p);
     expect(next.overlays[0].openPnlEstimate?.net).toBe(1400);expect(next.overlays[0].currentOptionPrice).toBe(110);
     expect(next.observedAtUtc).toBe(at);expect(JSON.stringify(v)).toBe(before);
@@ -29,7 +29,7 @@ describe('independent display valuations',()=>{
     expect(t.exitTimeUtc).toBe(at);expect(t.realisedPnl).toBeNull();expect(t.openPnlEstimate).toBeNull();
     expect(applyWorkspaceValuation({...view(),overlays:[t]},pulse()).overlays[0].exitTimeUtc).toBe(at);
   });
-  it.each(['nifty','sensex','bank-nifty'])('does not confuse a slower chart request clock with %s lifecycle changes',market=>{
+  it.each(['nifty','sensex'])('does not confuse a slower chart request clock with %s lifecycle changes',market=>{
     const v=view(market);v.observedAtUtc='2026-12-04T06:00:03Z';v.overlays[0].positionAtUtc=at;
     const p=pulse(market);p.readAtUtc='2026-12-04T06:00:01Z';p.observedAtUtc='2026-12-04T06:00:03.5Z';
     p.positions[0].quote={...p.positions[0].quote,sourceAtUtc:'2026-12-04T06:00:03Z',receivedAtUtc:'2026-12-04T06:00:03Z',evaluatedAtUtc:p.observedAtUtc};

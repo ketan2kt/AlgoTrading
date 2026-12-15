@@ -89,7 +89,7 @@ public sealed class ResearchCapturePulse
 public sealed record ResearchCaptureSnapshot(string Phase, DateTimeOffset? SubscribedAtUtc,
     int Instruments, bool GapObserved, IReadOnlyDictionary<string, DateTimeOffset> LastReceiptByMarket)
 {
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     public string? LastFailure { get; init; }
     public HistoricalFeedFrameRejection? LastRejectedFrame { get; init; }
     public string Stage { get; init; } = "Waiting";

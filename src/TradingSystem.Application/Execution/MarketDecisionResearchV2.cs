@@ -166,8 +166,6 @@ public static class RangePlaybookV2
         return EvaluateEdges(source);
     }
 
-    // Bank has no futures VWAP input on its existing price-only path. Reuse
-    // its actual shared-context classification, never invent zero VWAP crosses.
     public static RangePlaybookDecisionV2 EvaluatePriceContext(IReadOnlyList<StrategyPriceBar> source,SharedMarketContext state)
     {
         if(source.Count<15 || state.Regime!=SharedMarketRegime.BalancedRange ||

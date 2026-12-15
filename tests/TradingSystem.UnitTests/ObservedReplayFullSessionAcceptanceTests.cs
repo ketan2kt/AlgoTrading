@@ -19,13 +19,10 @@ public sealed class ObservedReplayFullSessionAcceptanceTests(ITestOutputHelper o
     [Theory]
     [InlineData("nifty", "NIFTY", "trend")]
     [InlineData("sensex", "SENSEX", "trend")]
-    [InlineData("bank-nifty", "BANKNIFTY", "trend")]
     [InlineData("nifty", "NIFTY", "range")]
     [InlineData("sensex", "SENSEX", "range")]
-    [InlineData("bank-nifty", "BANKNIFTY", "range")]
     [InlineData("nifty", "NIFTY", "reversal")]
     [InlineData("sensex", "SENSEX", "reversal")]
-    [InlineData("bank-nifty", "BANKNIFTY", "reversal")]
     public void FullDayJournalRoundTripPreservesEveryFillAndCostAcrossProviderSwitches(string market, string index, string shape)
     {
         var watch = Stopwatch.StartNew();

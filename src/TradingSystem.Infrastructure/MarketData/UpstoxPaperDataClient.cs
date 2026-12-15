@@ -223,7 +223,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     {
         if (instrument.Type == InstrumentType.Index) return UpstoxHistoricalCandleBackup.Matches(row, instrument, instrument.TradingSymbol);
         var market = Text(row, "underlying_symbol");
-        if (market is not ("NIFTY" or "SENSEX" or "BANKNIFTY") || !instrument.TradingSymbol.StartsWith(market, StringComparison.Ordinal) ||
+        if (market is not ("NIFTY" or "SENSEX") || !instrument.TradingSymbol.StartsWith(market, StringComparison.Ordinal) ||
             Text(row, "instrument_key") != instrument.Exchange + "_FO|" + instrument.ExchangeToken ||
             Text(row, "segment") != instrument.Exchange + "_FO" || Number(row, "lot_size") != instrument.LotSize ||
             instrument.TickSize <= 0m || Number(row, "tick_size") / 100m != InstrumentPriceIncrement.FromGrowwInstrumentMaster(instrument.TickSize) || instrument.ExpiryDate is not { } expiry ||
@@ -271,7 +271,9 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         var mapped = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         await foreach (var row in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(gzip, cancellationToken: token))
         {
-            if (Text(row, "underlying_symbol") is not ("NIFTY" or "SENSEX" or "BANKNIFTY") && Text(row, "instrument_type") != "INDEX") continue;
+            if (Text(row, "instrument_type") == "INDEX"
+                ? Text(row, "instrument_key") is not ("NSE_INDEX|Nifty 50" or "BSE_INDEX|SENSEX")
+                : Text(row, "underlying_symbol") is not ("NIFTY" or "SENSEX")) continue;
             if (Text(row, "instrument_key") is { } key && !mapped.TryAdd(key, row))
                 throw new InvalidDataException("Duplicate Upstox catalog identity.");
         }

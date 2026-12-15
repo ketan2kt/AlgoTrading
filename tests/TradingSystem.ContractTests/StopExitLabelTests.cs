@@ -7,10 +7,8 @@ public sealed class StopExitLabelTests
 {
     [Theory]
     [InlineData("sensex", Direction.Buy, 95, "StopLossHit", "Trail SL")]
-    [InlineData("bank-nifty", Direction.Buy, 95, "StopLossHit", "Trail SL")]
     [InlineData("nifty", Direction.Buy, 95, "StopLossHit", "Trail SL")]
     [InlineData("sensex", Direction.Buy, 90, "StopLossHit", null)]
-    [InlineData("bank-nifty", Direction.Buy, 90, "BankNiftyConfirmedTrail", "Trail SL")]
     [InlineData("sensex", Direction.Buy, 115, "ManualExit", null)]
     [InlineData("sensex", Direction.Buy, 115, "TargetHit", null)]
     [InlineData("sensex", Direction.Sell, 105, "StopLossHit", "Trail SL")]

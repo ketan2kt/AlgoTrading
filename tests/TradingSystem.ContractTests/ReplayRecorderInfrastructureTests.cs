@@ -30,7 +30,7 @@ public sealed class ReplayRecorderInfrastructureTests
             }, CancellationToken.None));
         Assert.Collection(attempts, value => Assert.False(value), value => Assert.True(value), value => Assert.True(value));
     }
-    private static readonly string[] MarketCodes = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] MarketCodes = ["NIFTY", "SENSEX"];
     [Theory]
     [InlineData(false, HealthStatus.Unhealthy)]
     [InlineData(true, HealthStatus.Healthy)]
@@ -51,21 +51,21 @@ public sealed class ReplayRecorderInfrastructureTests
         Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status);
         pulse.Subscribed(now, 500);
         Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status);
-        pulse.Received("NIFTY", now); pulse.Received("SENSEX", now);
+        pulse.Received("NIFTY", now);
         Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status);
-        pulse.Received("BANKNIFTY", now.AddSeconds(-31));
+        pulse.Received("SENSEX", now.AddSeconds(-31));
         Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status);
-        pulse.Received("BANKNIFTY", now);
+        pulse.Received("SENSEX", now);
         Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status);
         archive.Health = new(0, true, now, null); // A prior gap stays marked; resumed writes may recover.
         Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status); // Index-only writes are insufficient.
         var optionTimes = MarketCodes.ToDictionary(market => market, _ => now);
         archive.Health = archive.Health with { LastOptionWrittenAtByMarket = optionTimes,
-            LastOptionSourceAtByMarket = new Dictionary<string, DateTimeOffset> { ["NIFTY"] = now, ["SENSEX"] = now } };
-        Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status); // Missing Bank Nifty premium/depth.
+            LastOptionSourceAtByMarket = new Dictionary<string, DateTimeOffset> { ["NIFTY"] = now } };
+        Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status); // Missing Sensex premium/depth.
         archive.Health = archive.Health with { LastOptionSourceAtByMarket = optionTimes };
         Assert.Equal(HealthStatus.Healthy, (await check.CheckHealthAsync(new())).Status);
-        archive.Health = archive.Health with { LastOptionSourceAtByMarket = new Dictionary<string, DateTimeOffset>(optionTimes) { ["BANKNIFTY"] = now.AddSeconds(-31) } };
+        archive.Health = archive.Health with { LastOptionSourceAtByMarket = new Dictionary<string, DateTimeOffset>(optionTimes) { ["SENSEX"] = now.AddSeconds(-31) } };
         Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status);
         archive.Health = new(0, true, now.AddSeconds(-31), null);
         Assert.Equal(HealthStatus.Unhealthy, (await check.CheckHealthAsync(new())).Status);

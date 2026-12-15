@@ -12,7 +12,7 @@ public sealed class SwingLiveLifecycleTests
     internal static LiveExecutionIntent Intent(bool swing=true)
     {
         var at=new DateTimeOffset(2026,11,27,4,0,0,TimeSpan.Zero);
-        var i=new LiveExecutionIntent(Guid.NewGuid(),"MARKET_POSITION",Guid.NewGuid(),"BANK-NIFTY",Guid.NewGuid(),Direction.Buy,60,100,70,200,
+        var i=new LiveExecutionIntent(Guid.NewGuid(),"MARKET_POSITION",Guid.NewGuid(),"SENSEX",Guid.NewGuid(),Direction.Buy,60,100,70,200,
             "LE0123456789012345",at,isSwing:swing);
         i.Filled(60,100);i.Protected("old",at);return i;
     }

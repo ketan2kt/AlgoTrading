@@ -19,12 +19,11 @@ public sealed class DailyProfitReviewTests
     [Theory]
     [InlineData("NIFTY", "NIFTY")]
     [InlineData("sensex", "SENSEX")]
-    [InlineData("BANK-NIFTY", "BANKNIFTY")]
-    public void ReconcilesAllThreeWithoutSubtractingFeesTwice(string market, string normalized)
+    public void ReconcilesBothMarketsWithoutSubtractingFeesTwice(string market, string normalized)
     {
         var report = Build(Trade(market)); var row = Assert.Single(report.Trades);
         Assert.Equal(600m, row.GrossGiveback); Assert.Equal(40m, row.RetainedPercent);
-        Assert.Equal(3, report.Markets.Count);
+        Assert.Equal(2, report.Markets.Count);
         var summary = report.Markets.Single(m => m.Market == normalized);
         Assert.Equal(350m, summary.NetPnl); Assert.Equal(50m, summary.Costs);
         Assert.Equal(600m, summary.GrossGivebackSubtotal); Assert.Equal(1, summary.ComparablePeakTrades);

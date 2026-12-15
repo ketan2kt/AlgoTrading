@@ -118,7 +118,7 @@ public sealed class PostgreSqlPersistenceTests
 
     private static readonly string[] AcceptedEntryReasons = ["Accepted breakout"];
     [DockerFact]
-    public async Task DailyProfitReviewReadsAllThreeMarketsWithoutTradingOrArchiveCalls()
+    public async Task DailyProfitReviewReadsBothMarketsWithoutTradingOrArchiveCalls()
     {
         await using var container = new PostgreSqlBuilder("postgres:18.4-alpine").Build();
         await container.StartAsync(CancellationToken.None);
@@ -132,7 +132,7 @@ public sealed class PostgreSqlPersistenceTests
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         await db.Database.MigrateAsync(CancellationToken.None);
         var at = new DateTimeOffset(2026, 11, 13, 4, 0, 0, TimeSpan.Zero);
-        foreach (var market in new[] { "nifty", "sensex", "bank-nifty" })
+        foreach (var market in new[] { "nifty", "sensex" })
         {
             var symbol = market.Replace("-", "", StringComparison.Ordinal).ToUpperInvariant();
             var underlying = new Instrument(Guid.NewGuid(), "NSE", symbol, InstrumentSegment.Cash, InstrumentType.Index, at);
@@ -147,7 +147,7 @@ public sealed class PostgreSqlPersistenceTests
                 "sensex" => """{"evidence":{"sqlState":"53300"}}""",
                 _ => """{"evidence":{"failure":{"exceptionType":"System.TimeoutException"}}}"""
             };
-            var engine = market == "bank-nifty" ? "positions" : "regular";
+            var engine = "regular";
             db.SystemEvents.Add(new(Guid.NewGuid(), "Error", $"EngineEvidence.{market}.{engine}", "Failed", at,
                 """{"status":"Faulted","phase":"Persistence","other":true,""" + error[1..]));
             db.SystemEvents.Add(new(Guid.NewGuid(), "Information", $"EngineEvidence.{market}.latency", "Slow", at,
@@ -177,7 +177,7 @@ public sealed class PostgreSqlPersistenceTests
                 $"ProfitProtection:{position.Id:N}", 0,
                 System.Text.Json.JsonSerializer.Serialize(new { positionId = position.Id,
                     effectiveStop = 101m, protectionStage = "ProfitLocked", observedAtUtc = at.AddMinutes(5).AddSeconds(2) })));
-            if (market == "bank-nifty")
+            if (market == "sensex")
             {
                 // Morning protection must survive the latest-500 display cap.
                 for (var i = 0; i < 501; i++)
@@ -194,7 +194,7 @@ public sealed class PostgreSqlPersistenceTests
         Assert.Equal(new DateOnly[] { new(2026, 11, 13) },
             await reader.ReadSessionDatesAsync(new(2026, 11, 13), new(2026, 11, 13), CancellationToken.None));
         var report = await reader.ReadAsync(new(2026, 11, 13), "all", CancellationToken.None);
-        Assert.Equal(3, report.EngineHealth.Count);
+        Assert.Equal(2, report.EngineHealth.Count);
         Assert.DoesNotContain(report.SystemEvents, e => e.Severity == "Error");
         foreach (var h in report.EngineHealth)
         {
@@ -204,14 +204,14 @@ public sealed class PostgreSqlPersistenceTests
             Assert.Contains(h.Issues, i => i.Code == expected && i.FirstAtUtc == at);
             Assert.Contains(h.Issues, i => i.Code == "SlowCycle" && i.MaxElapsedMs == 7132);
         }
-        var bank = await reader.ReadAsync(new(2026, 11, 13), "bank-nifty", CancellationToken.None);
-        Assert.Equal("bank-nifty", Assert.Single(bank.EngineHealth).Market);
-        Assert.NotNull(bank.StrategyReview?.ExposureWarning);
+        var singleMarket = await reader.ReadAsync(new(2026, 11, 13), "sensex", CancellationToken.None);
+        Assert.Equal("sensex", Assert.Single(singleMarket.EngineHealth).Market);
+        Assert.NotNull(singleMarket.StrategyReview?.ExposureWarning);
         Assert.NotNull(report.StrategyReview);
-        Assert.Equal(3,report.StrategyReview.Regular.Trades);
-        Assert.Equal(3,report.StrategyReview.FullDespiteSuggestionCount);
-        Assert.Equal(1530m,report.StrategyReview.Regular.Net);
-        Assert.Equal(1530m,report.StrategyReview.BySetup.Sum(b => b.Net));
+        Assert.Equal(2,report.StrategyReview.Regular.Trades);
+        Assert.Equal(2,report.StrategyReview.FullDespiteSuggestionCount);
+        Assert.Equal(1020m,report.StrategyReview.Regular.Net);
+        Assert.Equal(1020m,report.StrategyReview.BySetup.Sum(b => b.Net));
         Assert.All(report.StrategyReview.Entries, e =>
         {
             Assert.Equal("Matched",e.SizeStatus);
@@ -220,15 +220,15 @@ public sealed class PostgreSqlPersistenceTests
             Assert.Equal(.5m,e.AdvisoryFraction);
             Assert.Null(e.AlreadyOpen); // simultaneous timestamps, no ordering inferred
         });
-        Assert.All(bank.EngineEvidenceCoverage, c => Assert.StartsWith("EngineEvidence.bank-nifty.", c.EngineKey));
+        Assert.All(singleMarket.EngineEvidenceCoverage, c => Assert.StartsWith("EngineEvidence.sensex.", c.EngineKey));
         Assert.NotNull(report.ProfitReview);
         Assert.NotNull(report.CapitalSummary);
         Assert.Equal("Verified", report.CapitalSummary.Status);
-        Assert.Equal(30000m, report.CapitalSummary.PeakCapitalUsed);
-        Assert.Equal(1530m, report.CapitalSummary.NetRealisedPnl);
+        Assert.Equal(20000m, report.CapitalSummary.PeakCapitalUsed);
+        Assert.Equal(1020m, report.CapitalSummary.NetRealisedPnl);
         Assert.Equal(5.1m, report.CapitalSummary.ReturnPercent);
         Assert.Null(report.Timeline); // no quote-archive load needed for capital
-        Assert.Equal(3, report.Summary.AcceptedDecisionCount);
+        Assert.Equal(2, report.Summary.AcceptedDecisionCount);
         Assert.Equal(1, report.Summary.RejectedDecisionCount);
         Assert.Equal(501, report.Summary.NoSetupDecisionCount);
         Assert.Equal(1, report.Summary.MirroredDecisionCount);
@@ -237,7 +237,7 @@ public sealed class PostgreSqlPersistenceTests
             Assert.Equal(101m, receipt.StopPrice);
             Assert.Equal(at.AddMinutes(5).AddSeconds(2), receipt.AtUtc);
         });
-        Assert.Equal(3, report.ProfitReview.Markets.Count);
+        Assert.Equal(2, report.ProfitReview.Markets.Count);
         Assert.All(report.ProfitReview.Markets, m => { Assert.Equal(510m, m.NetPnl); Assert.Equal(440m, m.GrossGivebackSubtotal); });
         Assert.All(report.ProfitReview.Trades, t => {
             Assert.Equal(60, t.FinalExitUnits); Assert.Equal(360m, Assert.Single(t.FollowUps).GrossDifference);

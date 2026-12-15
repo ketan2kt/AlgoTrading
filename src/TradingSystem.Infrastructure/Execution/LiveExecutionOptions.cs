@@ -7,5 +7,5 @@ public sealed class LiveExecutionOptions
     public string PaperParityMode { get; init; } = "PaperFillAndLifecycle";
     public int PollIntervalSeconds { get; init; } = 5;
     public int SignalMaximumAgeSeconds { get; init; } = 90;
-    public string[] AllowedMarkets { get; init; } = ["NIFTY", "SENSEX", "BANK-NIFTY"];
+    public string[] AllowedMarkets { get; init; } = ["NIFTY", "SENSEX"];
 }

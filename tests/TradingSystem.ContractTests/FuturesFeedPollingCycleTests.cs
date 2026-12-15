@@ -5,7 +5,7 @@ namespace TradingSystem.ContractTests;
 public sealed class FuturesFeedPollingCycleTests
 {
     [Fact]
-    public async Task SensexFailureDoesNotSuppressBankNifty()
+    public async Task SensexFailureIsReportedOnce()
     {
         var attempted = new List<string>();
         var failures = 0;
@@ -15,9 +15,8 @@ public sealed class FuturesFeedPollingCycleTests
             if (market.Code == "sensex") throw new InvalidOperationException("provider failed");
             return Task.CompletedTask;
         }, _ => failures++, CancellationToken.None);
-        Assert.Equal(2, attempted.Count);
+        Assert.Single(attempted);
         Assert.Equal("sensex", attempted[0]);
-        Assert.Equal("bank-nifty", attempted[1]);
         Assert.Equal(1, failures);
     }
 

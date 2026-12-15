@@ -27,7 +27,7 @@ internal sealed class EfLiveTradingArmService(
             value.Mode == TradingMode.Live && value.Key.StartsWith(KeyPrefix))
             .ToListAsync(cancellationToken);
         var allowedMarkets = options.Value.AllowedMarkets
-            .Where(market => market is "NIFTY" or "SENSEX" or "BANK-NIFTY").ToArray();
+            .Where(market => market is "NIFTY" or "SENSEX").ToArray();
         var markets = allowedMarkets.Select(market =>
         {
             var value = Parse(settings.FirstOrDefault(item => item.Key == KeyPrefix + market)?.ValueJson);
@@ -67,7 +67,7 @@ internal sealed class EfLiveTradingArmService(
     public async Task<LiveTradingArmStatus> SetAsync(string market, bool armed, string actor,
         CancellationToken cancellationToken)
     {
-        if (market is not ("NIFTY" or "SENSEX" or "BANK-NIFTY") ||
+        if (market is not ("NIFTY" or "SENSEX") ||
             !options.Value.AllowedMarkets.Contains(market, StringComparer.Ordinal))
             throw new ArgumentException("Market is not enabled for live execution.", nameof(market));
         if (armed && !options.Value.BuildEnabled)
@@ -103,7 +103,7 @@ internal sealed class EfLiveTradingArmService(
 
     private LiveTradingArmStatus ToStatus(IReadOnlyList<LiveMarketArmStatus> markets, bool tested, LiveExecutionIntent? latestIntent) => new(options.Value.BuildEnabled,
         markets, true, tested,
-        options.Value.AllowedMarkets.Where(market => market is "NIFTY" or "SENSEX" or "BANK-NIFTY").ToArray(),
+        options.Value.AllowedMarkets.Where(market => market is "NIFTY" or "SENSEX").ToArray(),
         latestIntent?.Market, latestIntent?.Status, latestIntent?.LastError,
         latestIntent?.CreatedAtUtc);
 
@@ -117,7 +117,7 @@ internal sealed class EfLiveTradingArmService(
     public async Task<LiveTradingArmStatus> SelectBrokerAsync(string market, string broker, string actor,
         CancellationToken cancellationToken)
     {
-        if (broker is not ("Groww" or "Upstox") || market is not ("NIFTY" or "SENSEX" or "BANK-NIFTY") ||
+        if (broker is not ("Groww" or "Upstox") || market is not ("NIFTY" or "SENSEX") ||
             !options.Value.AllowedMarkets.Contains(market, StringComparer.Ordinal))
             throw new ArgumentException("Unsupported market or execution broker.");
         var key = KeyPrefix + market;

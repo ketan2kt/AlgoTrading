@@ -7,7 +7,7 @@ public sealed class ObservedOriginalPolicyScopeTests
 {
     private static readonly DateOnly Date = new(2026, 12, 4);
     private static readonly DateTimeOffset Open = new(2026, 12, 4, 3, 45, 0, TimeSpan.Zero);
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
 
     [Fact]
     public void IntactOriginalInputJournalsAreNotRejectedByAnInterruptedRecorderBadge()
@@ -23,7 +23,7 @@ public sealed class ObservedOriginalPolicyScopeTests
         Assert.Contains(scoped.EvidenceGaps, x => x.Contains("no general candidate-universe", StringComparison.Ordinal));
         Assert.Throws<InvalidDataException>(() => HistoricalSharedPortfolioComparison.RunObservedOriginalPolicy(sessions,
             (_, _) => new Quiet(), (_, _) => new Quiet("different-code"), execution));
-        Assert.Throws<InvalidDataException>(() => HistoricalSharedPortfolioComparison.RunObservedOriginalPolicy(sessions[..2],
+        Assert.Throws<InvalidDataException>(() => HistoricalSharedPortfolioComparison.RunObservedOriginalPolicy(sessions[..1],
             (_, _) => new Quiet(), (_, _) => new Quiet(), execution));
     }
 

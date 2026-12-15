@@ -5,7 +5,7 @@ namespace TradingSystem.UnitTests;
 public sealed class HistoricalObservedClockReplayTests
 {
     private static readonly DateTimeOffset At = new(2026, 12, 4, 3, 45, 0, TimeSpan.Zero);
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     private static readonly HistoricalReplayParameters Paper = HistoricalReplayParameters.Default with
     { EntrySlippagePercent = 0, ExitSlippagePercent = 0, MinimumMinutesBetweenEntries = 0 };
     private static HistoricalReplayBar Bar(string symbol, decimal close) =>
@@ -29,9 +29,9 @@ public sealed class HistoricalObservedClockReplayTests
         var ticks = Markets.Select((market, i) =>
             new HistoricalObservedEvaluation(At.AddSeconds(70), At.AddSeconds(69), market, "regular", [Bar(market, 100 + i)])).ToArray();
         HistoricalPortfolioReplay.Run([], [], policy, HistoricalReplayParameters.Default, At, At.AddMinutes(5), observedEvaluations: ticks);
-        Assert.Equal(3, Assert.Single(policy.Contexts).Clocks.Count);
+        Assert.Equal(2, Assert.Single(policy.Contexts).Clocks.Count);
         Assert.All(ticks, x => Assert.True(policy.Contexts[0].AllowsEntry(x.Market)));
-        Assert.Equal(3, Assert.Single(policy.BarCounts));
+        Assert.Equal(2, Assert.Single(policy.BarCounts));
     }
 
     [Fact]
@@ -53,7 +53,6 @@ public sealed class HistoricalObservedClockReplayTests
     [Theory]
     [InlineData("NIFTY", "NIFTY100CE", 88)]
     [InlineData("SENSEX", "SENSEX100CE", 90)]
-    [InlineData("BANKNIFTY", "BANKNIFTY100CE", 90)]
     public void PaperUsesThePollingQuoteWithoutWaitingForAnotherTick(string market, string symbol, int exitPrice)
     {
         HistoricalObservedEvaluation[] ticks = [
@@ -129,11 +128,11 @@ public sealed class HistoricalObservedClockReplayTests
     [Fact]
     public void CapturedRestInputWinsOverANewerTickThatThePaperCycleNeverRead()
     {
-        const string symbol = "BANKNIFTY100CE";
+        const string symbol = "SENSEX100CE";
         var captured = new HistoricalReplayQuote(symbol, At.AddSeconds(68), 99) { Source = "Groww", BidPrice = 98, OfferPrice = 100 };
         HistoricalObservedEvaluation[] ticks = [
-            new(At.AddSeconds(70), At.AddSeconds(67), "BANKNIFTY", "regular", [Bar("BANKNIFTY", 100)]) { ObservedQuotes = [captured] },
-            new(At.AddSeconds(80), At.AddSeconds(79), "BANKNIFTY", "positions", [Bar("BANKNIFTY", 101)])];
+            new(At.AddSeconds(70), At.AddSeconds(67), "SENSEX", "regular", [Bar("SENSEX", 100)]) { ObservedQuotes = [captured] },
+            new(At.AddSeconds(80), At.AddSeconds(79), "SENSEX", "positions", [Bar("SENSEX", 101)])];
         HistoricalReplayQuote[] quotes = [
             new(symbol, At.AddSeconds(69), 119) { Source = "Groww", BidPrice = 118, OfferPrice = 120 },
             new(symbol, At.AddSeconds(79), 90) { Source = "Groww", BidPrice = 88, OfferPrice = 91 }];
@@ -145,11 +144,11 @@ public sealed class HistoricalObservedClockReplayTests
     [Fact]
     public void PaperPartialAndTerminalExitUseTheirOwnPollingQuotesAndAllocateCostsOnce()
     {
-        const string symbol = "BANKNIFTY100CE";
+        const string symbol = "SENSEX100CE";
         HistoricalObservedEvaluation[] ticks = [
-            new(At.AddSeconds(70), At.AddSeconds(69), "BANKNIFTY", "regular", [Bar("BANKNIFTY", 100)]),
-            new(At.AddSeconds(80), At.AddSeconds(79), "BANKNIFTY", "positions", [Bar("BANKNIFTY", 101)]),
-            new(At.AddSeconds(90), At.AddSeconds(89), "BANKNIFTY", "positions", [Bar("BANKNIFTY", 102)])];
+            new(At.AddSeconds(70), At.AddSeconds(69), "SENSEX", "regular", [Bar("SENSEX", 100)]),
+            new(At.AddSeconds(80), At.AddSeconds(79), "SENSEX", "positions", [Bar("SENSEX", 101)]),
+            new(At.AddSeconds(90), At.AddSeconds(89), "SENSEX", "positions", [Bar("SENSEX", 102)])];
         HistoricalReplayQuote[] quotes = [new(symbol, At.AddSeconds(69), 100), new(symbol, At.AddSeconds(79), 110), new(symbol, At.AddSeconds(89), 120)];
         var result = HistoricalPortfolioReplay.Run([], quotes, new ReductionPolicy(symbol), Paper, At, At.AddMinutes(5),
             observedEvaluations: ticks, observedPaperExecution: true);

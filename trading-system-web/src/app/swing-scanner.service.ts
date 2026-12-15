@@ -2,7 +2,7 @@ import {inject, Injectable} from '@angular/core';
 import {HttpClient} from '@angular/common/http';
 import {timeout} from 'rxjs';
 
-export type SwingMarket = 'NIFTY' | 'BANKNIFTY' | 'SENSEX';
+export type SwingMarket = 'NIFTY' | 'SENSEX';
 export interface SwingScannerRow {
   contract:string; right:string; strike:number; expiry:string; lotSize:number;
   entryReference:number; spotForDouble?:number|null; indicativeStop:number; indicativeTarget:number;

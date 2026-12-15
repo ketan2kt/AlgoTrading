@@ -6,39 +6,10 @@ namespace TradingSystem.UnitTests;
 public sealed class HistoricalMarketOptionPositionPolicyTests
 {
     private static readonly DateTimeOffset Start = new(2026, 11, 4, 4, 0, 0, TimeSpan.Zero);
-    private const string Symbol = "BANKNIFTY55000CE";
+    private const string Symbol = "SENSEX55000CE";
     private static readonly NiftyOptionContractCandidate Contract = new(Guid.Empty,
         Symbol, InstrumentType.CallOption, new DateOnly(2026, 11, 24), 55000m, 30, .05m);
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RecordedBankTrailUsesLaterBidsAndLeavesExistingStopAuthoritative(bool backup)
-    {
-        var policy = Policy();
-        var position = Position();
-        HistoricalReplayPortfolioFrame At(int seconds, decimal bid, decimal spot, decimal stop = 90m)
-        {
-            var at = position.EntryAtUtc.AddSeconds(seconds);
-            var open = position with { StopPrice = stop };
-            return new(new(at, [], new Dictionary<string, HistoricalReplayQuote>
-            {
-                [Symbol] = new(Symbol, at, bid) { BidPrice = bid, OfferPrice = bid + .05m,
-                    BidQuantity = 150, OfferQuantity = 150, SourceAtUtc = at, DepthSourceAtUtc = backup ? null : at,
-                    Source = backup ? TradingSystem.Application.Broker.HistoricalQuoteObservation.UpstoxSnapshot : "GrowwFeedSample" },
-                ["BANKNIFTY"] = new("BANKNIFTY", at, spot) { SourceAtUtc = at }
-            }), open, []) { OpenPositions = [open] };
-        }
-        Assert.Empty(policy.EvaluateExits(At(0, 100m, 55000m)));
-        Assert.Empty(policy.EvaluateExits(At(2, 103m, 55010m)));
-        Assert.Empty(policy.EvaluateExits(At(4, 104m, 55010m)));
-        Assert.Empty(policy.EvaluateExits(At(6, 99m, 54990m)));
-        Assert.Empty(policy.EvaluateExits(At(10, 99m, 54980m))); // No completed setup-boundary failure.
-        Assert.Equal("StopLossHit", Assert.Single(policy.EvaluateExits(At(12, 89m, 54970m))).Reason);
-        Assert.Empty(policy.EvaluateExits(At(14, 108m, 55020m)));
-        Assert.Empty(policy.EvaluateExits(At(16, 109m, 55030m)));
-        Assert.Equal(BankNiftyConfirmedTrail.ExitReason, Assert.Single(policy.EvaluateExits(At(18, 104m, 55025m))).Reason);
-    }
 
     [Fact]
     public void AsymmetricTargetsDoNotChangeTrailingOrPartialMilestones()
@@ -49,7 +20,7 @@ public sealed class HistoricalMarketOptionPositionPolicyTests
         {
             var position = Position() with { InitialTargetPrice = target, TargetPrice = target, StopPrice = 94m };
             return new(new(now, [], new Dictionary<string, HistoricalReplayQuote>
-                { [Symbol] = Quote(3, 107.50m, 107.45m) }), position, [])
+                { [Symbol] = Quote(3, 113m, 112.95m) }), position, [])
                 { OpenPositions = [position] };
         }
 
@@ -65,7 +36,6 @@ public sealed class HistoricalMarketOptionPositionPolicyTests
     [Theory]
     [InlineData("sensex", "SENSEX", "Index momentum breakout")]
     [InlineData("sensex", "SENSEX", "Sensex controlled early pullback")]
-    [InlineData("bank-nifty", "BANKNIFTY", "Bank index directional breakout")]
     public void StrongWinnerRunsWithFreshEvidenceButStopAndTimeExitRemainAuthoritative(
         string market, string underlying, string strategy)
     {
@@ -108,14 +78,14 @@ public sealed class HistoricalMarketOptionPositionPolicyTests
         var winnerBars = Enumerable.Range(0, 27).Select(index =>
             new HistoricalReplayBar(Start.AddMinutes(index - 20), 60, 55000m + index * 5m,
                 55006m + index * 5m, 54999m + index * 5m, 55005m + index * 5m)
-                { Symbol = "BANKNIFTY" }).ToArray();
+                { Symbol = "SENSEX" }).ToArray();
         var result = HistoricalPortfolioReplay.Run(winnerBars, [
-            new("BANKNIFTY", Start.AddMinutes(3).AddSeconds(-1), 55115m),
-            new("BANKNIFTY", Start.AddMinutes(4).AddSeconds(-1), 55120m),
-            new("BANKNIFTY", Start.AddMinutes(5).AddSeconds(-1), 55125m),
-            new("BANKNIFTY", Start.AddMinutes(6).AddSeconds(-1), 55130m),
-            // At 0.8R the new partial is eligible, but the runner target is not hit.
-            Quote(2, 100m, 99.5m), Quote(3, 108m, 107.5m),
+            new("SENSEX", Start.AddMinutes(3).AddSeconds(-1), 55115m),
+            new("SENSEX", Start.AddMinutes(4).AddSeconds(-1), 55120m),
+            new("SENSEX", Start.AddMinutes(5).AddSeconds(-1), 55125m),
+            new("SENSEX", Start.AddMinutes(6).AddSeconds(-1), 55130m),
+            // At 1.3R the new partial is eligible, but the runner target is not hit.
+            Quote(2, 100m, 99.5m), Quote(3, 113m, 112.5m),
             Quote(4, 116m, 115.5m), Quote(5, 107m, 106.5m),
             Quote(6, 106m, 105.5m)
         ], policy, new(.10m, .20m, 0m, 0m, 30, 0), Start, Start.AddMinutes(8));
@@ -170,66 +140,30 @@ public sealed class HistoricalMarketOptionPositionPolicyTests
     }
 
     private static HistoricalReplayOpenPosition Position() => new(Symbol,
-        "Bank index directional breakout", Start.AddMinutes(2), 100m, 100m, 150, 90m, 110m)
+        "Sensex directional breakout", Start.AddMinutes(2), 100m, 100m, 150, 90m, 110m)
     { OriginalQuantity = 150, InitialStopPrice = 90m, InitialTargetPrice = 110m,
         LotSize = 30, UnderlyingDirection = Direction.Buy };
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ObservedTrailUsesTheCapturedRestBookDespiteJournalWriteDelay(bool restart)
-    {
-        var policy = Policy(); var position = Position();
-        var firstProcess = Guid.NewGuid(); var nextProcess = Guid.NewGuid();
-        HistoricalReplayPortfolioFrame Frame(int second, decimal bid)
-        {
-            var observed = position.EntryAtUtc.AddSeconds(second);
-            var committed = observed.AddMilliseconds(150);
-            var input = new ReplayBankTrailInputs(Symbol, observed, new(bid, bid + .05m, 150, observed, observed),
-                false, [], false, null, null, []);
-            HistoricalObservedEvaluationClock[] clocks = [new("BANKNIFTY", "positions", observed, Guid.NewGuid())
-                { BankTrailInputs = input, ProcessInstanceId = restart && second >= 16 ? nextProcess : firstProcess }];
-            var market = new HistoricalReplayFrame(committed, [], new Dictionary<string, HistoricalReplayQuote>
-            {
-                [Symbol] = new(Symbol, observed, bid) { Source = "Groww", BidPrice = bid, OfferPrice = bid + .05m,
-                    BidQuantity = 150, OfferQuantity = 150 },
-                ["BANKNIFTY"] = new("BANKNIFTY", observed, 55000) { SourceAtUtc = observed }
-            }) { ObservedEvaluation = new(clocks) };
-            return new(market, position, []) { OpenPositions = [position] };
-        }
-        Assert.Empty(policy.EvaluateExits(Frame(14, 108)));
-        Assert.Empty(policy.EvaluateExits(Frame(16, 109)));
-        if (!restart)
-            Assert.Equal(BankNiftyConfirmedTrail.ExitReason, Assert.Single(policy.EvaluateExits(Frame(18, 104))).Reason);
-        else
-        {
-            // One quote before the restart cannot confirm a new floor after it.
-            Assert.Empty(policy.EvaluateExits(Frame(18, 104)));
-            Assert.Empty(policy.EvaluateExits(Frame(20, 109)));
-            Assert.Empty(policy.EvaluateExits(Frame(22, 109)));
-            Assert.Equal(BankNiftyConfirmedTrail.ExitReason, Assert.Single(policy.EvaluateExits(Frame(24, 104))).Reason);
-        }
-    }
 
     private static HistoricalMarketOptionPositionPolicy Policy(bool partial = false) =>
-        new(new Entry(), "bank-nifty", "BANKNIFTY", new(new TimeOnly(15, 15),
+        new(new Entry(), "sensex", "SENSEX", new(new TimeOnly(15, 15),
             partial, true, false, .55m, 3, true, .8m, 90, 5, 60), [Contract]);
 
     private static HistoricalReplayBar[] Bars() => Enumerable.Range(0, 21).Select(index =>
         new HistoricalReplayBar(Start.AddMinutes(index - 20), 60, 55000m + index * 5m,
             55006m + index * 5m, 54999m + index * 5m, 55005m + index * 5m)
-            { Symbol = "BANKNIFTY" }).ToArray();
+            { Symbol = "SENSEX" }).ToArray();
     private static HistoricalReplayQuote Quote(int minute, decimal last, decimal bid) =>
         new(Symbol, Start.AddMinutes(minute), last) { BidPrice = bid, OfferPrice = last };
 
     private sealed class Entry : IHistoricalReplayPortfolioPolicy
     {
-        public string CodeVersion => "synthetic-bank-entry-v1";
+        public string CodeVersion => "synthetic-sensex-entry-v1";
         public IReadOnlyList<HistoricalReplayCandidate> Evaluate(HistoricalReplayPortfolioFrame frame) =>
             frame.Market.AvailableAtUtc == Start.AddMinutes(1)
-                ? [new(Symbol, frame.Market.AvailableAtUtc, "Bank index directional breakout", .75m, 150)
+                ? [new(Symbol, frame.Market.AvailableAtUtc, "Sensex directional breakout", .75m, 150)
                     { LotSize = 30, UnderlyingDirection = Direction.Buy, PlannedStopPrice = 90m,
-                        PlannedTargetPrice = 110m, TriggerOnLastPrice = true }]
+                        PlannedTargetPrice = 120m, TriggerOnLastPrice = true }]
                 : [];
     }
 }

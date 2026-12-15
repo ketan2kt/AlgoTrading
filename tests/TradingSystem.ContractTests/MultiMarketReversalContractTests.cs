@@ -12,7 +12,6 @@ public sealed class MultiMarketReversalContractTests
 
     [Theory]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void ConfirmedLosingReversalExitsBeforeFullPremiumStop(string marketCode)
     {
         var result = MultiMarketPaperTradingService.ConfirmedReversalResponse(
@@ -26,7 +25,6 @@ public sealed class MultiMarketReversalContractTests
 
     [Theory]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void ConfirmedProfitableReversalTightensStopLikeNifty(string marketCode)
     {
         var result = MultiMarketPaperTradingService.ConfirmedReversalResponse(
@@ -40,7 +38,6 @@ public sealed class MultiMarketReversalContractTests
 
     [Theory]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void UnconfirmedPullbackDoesNotChangeExitOrStop(string marketCode)
     {
         var result = MultiMarketPaperTradingService.ConfirmedReversalResponse(
@@ -56,7 +53,7 @@ public sealed class MultiMarketReversalContractTests
     public void ProtectedStopUsesTheOptionContractTick()
     {
         var result = MultiMarketPaperTradingService.ConfirmedReversalResponse(
-            TradingMarketCatalog.BankNifty, Confirmed, Direction.Buy,
+            TradingMarketCatalog.Sensex, Confirmed, Direction.Buy,
             200m, 217.35m, 190m, true, .80m, .05m);
 
         Assert.False(result.ShouldExit);

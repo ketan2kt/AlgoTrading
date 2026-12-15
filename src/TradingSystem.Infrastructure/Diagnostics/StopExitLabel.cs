@@ -13,7 +13,7 @@ internal static class StopExitLabel
     internal static string? ForPosition(MarketPaperPosition position)
     {
         if (position.ClosedAtUtc is null) return null;
-        if (position.Status is "BankNiftyConfirmedTrail" or "TrailingStopHit") return Trail;
+        if (position.Status is "TrailingStopHit") return Trail;
         if (!IsStop(position.Status) || position.InitialStopLoss is not > 0m) return null;
         var moved = position.Direction == Direction.Buy
             ? position.StopLoss > position.InitialStopLoss : position.StopLoss < position.InitialStopLoss;

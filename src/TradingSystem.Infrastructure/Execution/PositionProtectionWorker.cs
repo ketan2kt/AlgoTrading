@@ -12,8 +12,7 @@ internal sealed partial class PositionProtectionWorker(AutomatedPaperTradingServ
 {
     protected override Task ExecuteAsync(CancellationToken stoppingToken) => !options.Value.Enabled ? Task.CompletedTask :
         Task.WhenAll(RunAsync("nifty", nifty.ProtectCommittedStopsAsync, stoppingToken),
-            RunAsync("sensex", token => markets.ProtectCommittedStopsAsync("sensex", token), stoppingToken),
-            RunAsync("bank-nifty", token => markets.ProtectCommittedStopsAsync("bank-nifty", token), stoppingToken));
+            RunAsync("sensex", token => markets.ProtectCommittedStopsAsync("sensex", token), stoppingToken));
 
     private async Task RunAsync(string market, Func<CancellationToken, Task<bool>> protect, CancellationToken token)
     {

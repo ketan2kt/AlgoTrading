@@ -19,7 +19,7 @@ public sealed record SwingScan(string Version, string Market, DateOnly AsOf, str
 public static class SwingOpportunityScanner
 {
     public const string Version = "swing-opportunity-v2-price-bounded";
-    public static readonly IReadOnlyList<string> Markets = Array.AsReadOnly(new[] { "NIFTY", "BANKNIFTY", "SENSEX" });
+    public static readonly IReadOnlyList<string> Markets = Array.AsReadOnly(new[] { "NIFTY", "SENSEX" });
 
     public static SwingScan Scan(string market, DateOnly asOf, IReadOnlyList<SwingDay> history,
         IReadOnlyList<SwingContractSnapshot> snapshots, IReadOnlyList<SwingPriceBar>? hourly = null)

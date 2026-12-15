@@ -11,7 +11,7 @@ export class MarketControlsComponent implements OnInit, OnDestroy {
   private readonly sizes = inject(TradingLotsService);
   private readonly view = inject(ChangeDetectorRef);
   private readonly requests = new Subscription();
-  readonly rows = [{name:'Nifty', key:'NIFTY', field:'niftyLots'}, {name:'Sensex', key:'SENSEX', field:'sensexLots'}, {name:'Bank Nifty', key:'BANK-NIFTY', field:'bankNiftyLots'}] as const;
+  readonly rows = [{name:'Nifty', key:'NIFTY', field:'niftyLots'}, {name:'Sensex', key:'SENSEX', field:'sensexLots'}] as const;
   lots: TradingLotConfiguration | null = null;
   status: LiveExecutionStatus | null = null;
   loadingLots = false;
@@ -86,7 +86,7 @@ export class MarketControlsComponent implements OnInit, OnDestroy {
     const values=this.rows.map(r=>this.lots![r.field]);
     if(values.some(n=>!Number.isInteger(n)||n<1||n>50)){this.lotMessage='Use whole lots from 1 to 50.';return;}
     this.saving=true;
-    this.requests.add(this.sizes.save(values[0],values[1],values[2]).subscribe({
+    this.requests.add(this.sizes.save(values[0],values[1]).subscribe({
       next:v=>{this.lots=v;this.saving=false;this.lotMessage='Lot sizes saved.';this.view.markForCheck();},
       error:()=>{this.lots=null;this.saving=false;this.lotMessage='Save not confirmed. Reload saved sizes before retrying.';this.view.markForCheck();}
     }));

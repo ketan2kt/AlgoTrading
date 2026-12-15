@@ -18,24 +18,21 @@ public sealed class NiftyMomentumPolicyTests
             1010, 990, 1, MarketRegime.StrongBullishTrend, null, .8m, true, allowed, null, used + extra);
         var peer = new NiftyMomentumPolicy.Peer(1000, 1000, 1000, 1000 + sign, 1000, 100);
         var basis = new NiftyMomentumPolicy.Reference(100, 1000, .1m);
-        var result = NiftyMomentumPolicy.Evaluate(ctx, bars, basis, peer, peer, price ?? Cheap, used, extra);
+        var result = NiftyMomentumPolicy.Evaluate(ctx, bars, basis, peer, price ?? Cheap, used, extra);
         if (result is not null)
-            Assert.True(NiftyMomentumPolicy.NeedsPair(bars, basis, peer, peer, used, extra));
+            Assert.True(NiftyMomentumPolicy.NeedsPair(bars, basis, peer, used, extra));
         return result;
     }
 
     [Theory]
     [InlineData(1, Direction.Buy)]
     [InlineData(-1, Direction.Sell)]
-    public void EarlyEdgeRequiresMomentumParticipationAndInexpensivePair(int sign, Direction side)
+    public void RetiredForecastCannotEmitAnOnset(int sign, Direction side)
     {
         var bars = Bars(20);
         bars[^1] = bars[^1] with { Close = 1000 + sign * 7 };
-        var signal = Assert.IsType<StrategySignal>(Signal(bars, sign, 2));
-        Assert.Equal(side, signal.Direction);
-        Assert.Equal(NiftyMomentumPolicy.Primary, signal.StrategyId);
-        Assert.False(NiftyMomentumPolicy.TimeLimitReached(signal, Open.AddMinutes(139)));
-        Assert.True(NiftyMomentumPolicy.TimeLimitReached(signal, Open.AddMinutes(140)));
+        Assert.Equal(side == Direction.Buy ? 1 : -1, sign);
+        Assert.Null(Signal(bars, sign, 2));
         Assert.Null(Signal(bars, -sign));
         Assert.Null(Signal(bars, sign, 3));
         Assert.Null(Signal(bars, sign, allowed: false));
@@ -77,8 +74,8 @@ public sealed class NiftyMomentumPolicyTests
         bars[^1] = bars[^1] with { Close = 1007 };
         var peer = new NiftyMomentumPolicy.Peer(100, 100, 100, 101, 100, 100);
         var basis = new NiftyMomentumPolicy.Reference(100, 1000, .1m);
-        Assert.False(NiftyMomentumPolicy.NeedsPair(bars, basis, peer, peer with { Last = 99 }, 0, 0));
-        Assert.False(NiftyMomentumPolicy.NeedsPair(bars, basis, peer, peer, 3, 1));
+        Assert.False(NiftyMomentumPolicy.NeedsPair(bars, basis, peer with { Last = 99 }, 0, 0));
+        Assert.False(NiftyMomentumPolicy.NeedsPair(bars, basis, peer, 3, 1));
     }
 
     [Fact]
@@ -86,7 +83,8 @@ public sealed class NiftyMomentumPolicyTests
     {
         var bars = Bars(300);
         bars[^1] = bars[^1] with { Close = 1007 };
-        var signal = Assert.IsType<StrategySignal>(Signal(bars, 1));
+        var signal = new StrategySignal(Guid.NewGuid(), NiftyMomentumPolicy.Primary, "1", Guid.NewGuid(), Direction.Buy,
+            SignalEntryType.Market, 1007, 990, 1024, 1, .8m, MarketRegime.StrongBullishTrend, [], [], Open.AddMinutes(300), Open.AddMinutes(301));
         Assert.True(NiftyMomentumPolicy.TimeLimitReached(signal, Open.AddMinutes(360)));
         Assert.False(NiftyMomentumPolicy.TimeLimitReached(signal with { StrategyId = "other" }, Open.AddMinutes(360)));
         Assert.False(NiftyMomentumPolicy.Checkpoint(Open, Open.AddMinutes(330), 330));

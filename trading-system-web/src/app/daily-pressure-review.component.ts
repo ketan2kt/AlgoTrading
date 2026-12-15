@@ -86,6 +86,6 @@ import type { PressureReview } from './paper-report.service';
 })
 export class DailyPressureReviewComponent {
   readonly rows = input.required<PressureReview[]>();
-  protected label(code: string) { return code === 'bank-nifty' ? 'Bank Nifty' : code === 'nifty' ? 'Nifty' : 'Sensex'; }
+  protected label(code: string) { return code === 'nifty' ? 'Nifty' : 'Sensex'; }
   protected reason(code: string) { return code.replace(/([a-z])([A-Z])/g, '$1 $2'); }
 }

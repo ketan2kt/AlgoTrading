@@ -1,8 +1,8 @@
 export function captureAlertText(issues: readonly string[]): string {
   if (issues.includes('Quote recording gap detected')) return 'Quote gap detected';
   const markets = issues.flatMap(issue => {
-    const code = /^(NIFTY|SENSEX|BANKNIFTY) option price\/depth recording missing or stale$/.exec(issue)?.[1];
-    return code ? [code === 'NIFTY' ? 'N' : code === 'SENSEX' ? 'S' : 'BN'] : [];
+    const code = /^(NIFTY|SENSEX) option price\/depth recording missing or stale$/.exec(issue)?.[1];
+    return code ? [code === 'NIFTY' ? 'N' : 'S'] : [];
   });
   if (markets.length) return `${[...new Set(markets)].join('/')} option data stale or missing`;
   if (issues.includes('Feed interruption recorded')) return 'Feed interruption recorded';
@@ -36,7 +36,7 @@ export function captureIndicator(health: CaptureIndicatorHealth | null, unavaila
     return {severity: 'warning', text: 'Status stale'};
   if (!health.expectedNow) return {severity: 'idle', text: 'Outside capture hours'};
 
-  const markets = ['NIFTY', 'SENSEX', 'BANKNIFTY'];
+  const markets = ['NIFTY', 'SENSEX'];
   const backupFresh = (market: string): boolean => {
     const backup = health.backupStorage;
     const at = Date.parse(backup?.lastUpstoxOptionWrittenAtByMarket?.[market] ?? '');

@@ -24,8 +24,6 @@ public sealed class SwingMultiplierPolicyTests
     [InlineData("NIFTY", "PE")]
     [InlineData("SENSEX", "CE")]
     [InlineData("SENSEX", "PE")]
-    [InlineData("BANKNIFTY", "CE")]
-    [InlineData("BANKNIFTY", "PE")]
     public void RetestNeedsCredibleDoubleAndFreshLevelAtEntry(string market, string right)
     {
         var signal = Rejection(market, right);

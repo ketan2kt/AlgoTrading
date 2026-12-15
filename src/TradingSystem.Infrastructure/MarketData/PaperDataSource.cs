@@ -41,7 +41,7 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
             var route = saved is null ? null : System.Text.Json.JsonSerializer.Deserialize<Routing>(saved.ValueJson);
             Volatile.Write(ref sources, route?.Session == Today ? route.Sources : new(StringComparer.Ordinal));
             var indexes = await db.Instruments.AsNoTracking().Where(x => x.Type == InstrumentType.Index &&
-                (x.TradingSymbol == "NIFTY" || x.TradingSymbol == "BANKNIFTY" || x.TradingSymbol == "SENSEX"))
+                (x.TradingSymbol == "NIFTY" || x.TradingSymbol == "SENSEX"))
                 .Select(x => new { x.Id, x.TradingSymbol }).ToArrayAsync(token);
             Volatile.Write(ref instrumentMarkets, indexes.ToDictionary(x => x.Id, x => x.TradingSymbol));
             session = Today;
@@ -58,7 +58,7 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
         try
         {
             market = Canonical(market);
-            if (market is not ("NIFTY" or "BANKNIFTY" or "SENSEX")) throw new ArgumentException("Unsupported paper market.", nameof(market));
+            if (market is not ("NIFTY" or "SENSEX")) throw new ArgumentException("Unsupported paper market.", nameof(market));
             if (session == Today && GetSource(market) == source) return;
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();

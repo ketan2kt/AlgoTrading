@@ -239,7 +239,9 @@ internal sealed class EfTradingWorkspaceReader(
             .ToDictionaryAsync(value => value.SignalId, cancellationToken);
         var automation = paperAutomation.GetCurrent();
         var exitLabels = await StopExitLabel.ReadNiftyAsync(dbContext, tradeResults.Values, cancellationToken);
-        var legacyOverlays = signalRows.Select(value =>
+        // A retained, filled final exit is not an open entry if its result was purged.
+        var legacyOverlays = signalRows.Where(value => tradeResults.ContainsKey(value.Id) ||
+            !exitOrders.ContainsKey($"{value.Id:N}-EXIT")).Select(value =>
         {
             risk.TryGetValue(value.Id, out var decision);
             orders.TryGetValue($"{value.Id:N}-ENTRY", out var order);

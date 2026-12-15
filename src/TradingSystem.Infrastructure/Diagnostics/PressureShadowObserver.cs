@@ -30,7 +30,7 @@ internal sealed partial class PressureShadowObserver(WorkspaceFuturesPressureCac
     public PressureObservation? Scan(string market, Guid underlying, IReadOnlyList<StrategyPriceBar> bars,
         int interval, Direction? selected, EntryOpportunity? intent = null, string? delay = null)
     {
-        if (market is not ("nifty" or "bank-nifty" or "sensex") || interval != 60 || bars.Count == 0)
+        if (market is not ("nifty" or "sensex") || interval != 60 || bars.Count == 0)
             return null;
         try
         {

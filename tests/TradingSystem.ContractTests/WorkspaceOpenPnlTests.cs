@@ -9,7 +9,6 @@ public sealed class WorkspaceOpenPnlTests
     [Theory]
     [InlineData("nifty", "NSE")]
     [InlineData("sensex", "BSE")]
-    [InlineData("bank-nifty", "NSE")]
     public void FreshDisplayQuoteDoesNotWaitForOrModifyThePersistedManagementMark(string market, string exchange)
     {
         var at=DateTimeOffset.UtcNow;
@@ -23,7 +22,6 @@ public sealed class WorkspaceOpenPnlTests
     }
     [Theory]
     [InlineData("nifty", "NSE")]
-    [InlineData("bank-nifty", "NSE")]
     [InlineData("sensex", "BSE")]
     public void OpenPositionIncludesBookedPartialsAndCostsWithoutMutatingLedger(string market, string exchange)
     {

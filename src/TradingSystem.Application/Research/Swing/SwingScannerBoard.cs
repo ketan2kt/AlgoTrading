@@ -62,7 +62,7 @@ public sealed class SwingScannerBoardService(ISwingScanDataSource source, TimePr
             // Explicitly dated completed-session research, never advertised as a live executable quote.
             var signal = SwingMultiplierPolicy.Detect(market, days);
             var notes = new List<string> { "Completed-session Upstox reference prices, not live quotes. The separate automatic engine verifies admission and executable depth.",
-                "Entry is the session-close reference. Stop (30%) and target (2×) are indicative research levels, recalculated from any admitted fill; Bank Nifty also preserves its original decision-stop floor." };
+                "Entry is the session-close reference. Stop (30%) and target (2×) are indicative research levels, recalculated from any admitted fill." };
             if (through.DayNumber - asOf.DayNumber > 4)
                 return new(market, now, asOf, "Stale", null, null, [], 0, 0, ["Daily history is more than four calendar days behind the requested cutoff. Refresh the data connection."]);
             if (signal is null)

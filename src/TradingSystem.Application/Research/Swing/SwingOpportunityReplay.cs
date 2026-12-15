@@ -125,7 +125,7 @@ public static class SwingOpportunityReplay
                     {
                         if (decisionFloor is { } floor && (observation.Open <= floor || path.Any(b => b.Volume > 0 &&
                             b.At >= decisionQuote.At && b.At.AddMinutes(b.IntervalMinutes) <= observation.At && b.Low <= floor)))
-                            return NoEntry("SetupInvalidated", date, "Bank Nifty pending plan breached its original decision stop before entry.");
+                            return NoEntry("SetupInvalidated", date, "pending plan breached its original decision stop before entry.");
                         if (!SwingEntryAdmission.Allows(plan, reference.Open, observation.Open)) continue;
                         opening = observation;
                         break;
@@ -133,7 +133,7 @@ public static class SwingOpportunityReplay
                     if (opening is null)
                     {
                         if (decisionFloor is { } endFloor && path.Any(b => b.Volume > 0 && b.At >= decisionQuote.At && b.Low <= endFloor))
-                            return NoEntry("SetupInvalidated", date, "Completed pending session breached the original Bank Nifty decision stop.");
+                            return NoEntry("SetupInvalidated", date, "Completed pending session breached the original decision stop.");
                         continue;
                     }
                     receipt = new(reference.At, reference.Open, SwingEntryAdmission.MaximumQuotedPremium(plan, reference.Open), pending + 1, decisionFloor);

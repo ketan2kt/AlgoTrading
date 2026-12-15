@@ -31,7 +31,7 @@ public static class FailedSetupExitPolicy
     }
 
     private static bool RequiresConfirmedEntryFailure(string market, string strategy) =>
-        (market == "nifty" ? IsRegularNiftyStrategy(strategy) : market is "sensex" or "bank-nifty") &&
+        (market == "nifty" ? IsRegularNiftyStrategy(strategy) : market is "sensex") &&
         !strategy.StartsWith("Hero Zero|", StringComparison.OrdinalIgnoreCase) &&
         !strategy.StartsWith("Expansion Pair|", StringComparison.OrdinalIgnoreCase) &&
         !strategy.StartsWith("PaperOnly|Pyramid|", StringComparison.OrdinalIgnoreCase);

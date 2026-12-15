@@ -2,7 +2,6 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Testcontainers.PostgreSql;
-using TradingSystem.Application.Execution;
 using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure.Persistence;
 
@@ -10,6 +9,8 @@ namespace TradingSystem.IntegrationTests;
 
 public sealed class BankNiftyTrailPersistenceTests
 {
+    private sealed record LegacyTrail(DateTimeOffset ProfitLockAt, DateTimeOffset? ContinuationAt);
+
     [DockerFact]
     public async Task RestartRestoresCommittedContextAndFloorButNotAnUncommittedConfirmation()
     {
@@ -23,14 +24,14 @@ public sealed class BankNiftyTrailPersistenceTests
         var options = new DbContextOptionsBuilder<TradingDbContext>().UseNpgsql(connection.ConnectionString).Options;
         var opened = new DateTimeOffset(2026, 11, 26, 8, 20, 0, TimeSpan.Zero);
         var position = new MarketPaperPosition(Guid.NewGuid(), "bank-nifty", Guid.NewGuid(), Guid.NewGuid(),
-            BankNiftyFailedSetupCooldownPolicy.Strategy, Direction.Buy, 150, 100, 90, 120, opened);
+            "Legacy position", Direction.Buy, 150, 100, 90, 120, opened);
         var outcome = $"BankNiftyTrailContext:{position.Id:N}";
-        var locked = new BankNiftyTrailState(ProfitLockAt: opened.AddMinutes(2));
+        var locked = new LegacyTrail(opened.AddMinutes(2), null);
         await using (var db = new TradingDbContext(options, TimeProvider.System))
         {
             await db.Database.EnsureCreatedAsync();
-            position.RatchetBankNiftyTrailFloor(0);
             db.MarketPaperPositions.Add(position);
+            db.Entry(position).Property<decimal?>("LegacyTrailFloorNet").CurrentValue = 0;
             db.MarketStrategyAudits.Add(new(Guid.NewGuid(), position.Market, position.UnderlyingInstrumentId,
                 opened.AddMinutes(2), outcome, 0, JsonSerializer.Serialize(locked)));
             await db.SaveChangesAsync();
@@ -39,7 +40,7 @@ public sealed class BankNiftyTrailPersistenceTests
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
             var tracked = await db.MarketPaperPositions.SingleAsync(p => p.Id == position.Id);
-            tracked.RatchetBankNiftyTrailFloor(500);
+            db.Entry(tracked).Property<decimal?>("LegacyTrailFloorNet").CurrentValue = 500;
             db.MarketStrategyAudits.Add(new(Guid.NewGuid(), position.Market, position.UnderlyingInstrumentId,
                 opened.AddMinutes(4), outcome, 0,
                 JsonSerializer.Serialize(locked with { ContinuationAt = opened.AddMinutes(4) })));
@@ -48,22 +49,16 @@ public sealed class BankNiftyTrailPersistenceTests
         }
         await using (var db = new TradingDbContext(options, TimeProvider.System))
         {
-            var restored = await db.MarketPaperPositions.AsNoTracking().SingleAsync(p => p.Id == position.Id);
+            var restored = await db.MarketPaperPositions.SingleAsync(p => p.Id == position.Id);
             var saved = await db.MarketStrategyAudits.AsNoTracking()
                 .Where(a => a.Market == position.Market && a.Outcome == outcome)
                 .OrderByDescending(a => a.CandleTimeUtc).Select(a => a.ReasonsJson).FirstAsync();
-            var state = JsonSerializer.Deserialize<BankNiftyTrailState>(saved)! with { Floor = restored.BankNiftyTrailFloorNet };
+            var state = JsonSerializer.Deserialize<LegacyTrail>(saved)!;
             Assert.Equal(locked.ProfitLockAt, state.ProfitLockAt);
             Assert.Null(state.ContinuationAt);
-            Assert.Null(state.Previous);
-            Assert.Equal(0m, state.Floor);
+            Assert.Equal(0m, db.Entry(restored).Property<decimal?>("LegacyTrailFloorNet").CurrentValue);
             Assert.Equal(90m, restored.StopLoss);
             Assert.Equal(150, restored.RemainingQuantity);
-            var now = opened.AddMinutes(5);
-            var first = BankNiftyConfirmedTrail.Evaluate(state, opened, now, Direction.Buy,
-                100, 10, 30, 150, 0, new(106, 106.05m, 150, now, now));
-            Assert.Equal(0m, first.State.Floor);
-            Assert.False(first.Exit);
             Assert.Empty(await db.LiveExecutionIntents.ToArrayAsync());
         }
     }

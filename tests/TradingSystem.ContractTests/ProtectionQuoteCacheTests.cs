@@ -7,7 +7,6 @@ public sealed class ProtectionQuoteCacheTests
 {
     [Theory]
     [InlineData("nifty", "NSE", "NIFTY26DEC26000CE")]
-    [InlineData("bank-nifty", "NSE", "BANKNIFTY26DEC63200PE")]
     [InlineData("sensex", "BSE", "SENSEX26DEC84000CE")]
     public void ProtectionWorksWithLiveBooksAloneAndInterestExpires(string market, string exchange, string symbol)
     {

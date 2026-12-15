@@ -74,7 +74,6 @@ public sealed class PressureShadowTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void ClosedWindowSurvivesRolloverButNeverBorrowsFutureTicksOrOtherSources(string market)
     {
@@ -113,7 +112,6 @@ public sealed class PressureShadowTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public void SkipStudyUsesMatchedLedgerNetOnlyAndAccountsForMissedWinner(string market)
     {
@@ -178,7 +176,6 @@ public sealed class PressureShadowTests
 
     [Theory]
     [InlineData("nifty")]
-    [InlineData("bank-nifty")]
     [InlineData("sensex")]
     public async Task ObserverKeepsOriginalCandleAndDowngradesEntryAfterConnectionLoss(string market)
     {

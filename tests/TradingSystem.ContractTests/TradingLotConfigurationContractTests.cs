@@ -11,25 +11,23 @@ public sealed class TradingLotConfigurationContractTests
         var properties = typeof(TradingLotConfiguration).GetProperties()
             .Where(property => property.Name.EndsWith("Lots", StringComparison.Ordinal))
             .Select(property => property.Name).OrderBy(name => name);
-        Assert.Equal(["BankNiftyLots", "NiftyLots", "SensexLots"], properties);
+        Assert.Equal(["NiftyLots", "SensexLots"], properties);
     }
 
     [Fact]
-    public void DefaultsAllThreeMarketsToTenLots()
+    public void DefaultsBothMarketsToTenLots()
     {
         Assert.Equal(10, TradingLotConfiguration.Default.NiftyLots);
         Assert.Equal(10, TradingLotConfiguration.Default.SensexLots);
-        Assert.Equal(10, TradingLotConfiguration.Default.BankNiftyLots);
     }
 
     [Theory]
     [InlineData("nifty", 12)]
     [InlineData("sensex", 17)]
     [InlineData("SENSEX", 17)]
-    [InlineData("bank-nifty", 19)]
     public void ResolvesMarketSpecificLots(string market, int expected)
     {
-        var configuration = new TradingLotConfiguration(12, 17, null, 19);
+        var configuration = new TradingLotConfiguration(12, 17);
 
         Assert.Equal(expected, configuration.ForMarket(market));
     }

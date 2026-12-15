@@ -14,7 +14,7 @@ namespace TradingSystem.ContractTests;
 public sealed class UpstoxReplayResilienceTests
 {
     private static readonly DateTimeOffset Start = new(2026, 11, 16, 9, 15, 0, TimeSpan.FromHours(5.5));
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     private static HistoricalFeedInstrument Instrument(string market, int index = 1) => new(market,
         market == "SENSEX" ? "BSE" : "NSE", "FNO", index.ToString(System.Globalization.CultureInfo.InvariantCulture), market + index + "CE",
         InstrumentType.CallOption, new(2026, 11, 23), 55000, 30, .05m);
@@ -96,7 +96,7 @@ public sealed class UpstoxReplayResilienceTests
     public async Task CatalogIsReusedButChangedPlansAreRemappedAndNewDatesReload()
     {
         var first = Instrument("NIFTY", 1);
-        var second = Instrument("BANKNIFTY", 2);
+        var second = Instrument("SENSEX", 2);
         using var api = new Api([first, second], (_, _) => throw new InvalidOperationException("No quote calls expected"));
         using var client = new HttpClient(api, disposeHandler: false);
         using var capture = Capture(api, new Archive(), new FastClock());
@@ -173,7 +173,7 @@ public sealed class UpstoxReplayResilienceTests
     }
 
     [Fact]
-    public async Task WebsitePrimaryFallbackCannotStartDuplicateBackupButIndependentOwnerRecordsAllThree()
+    public async Task WebsitePrimaryFallbackCannotStartDuplicateBackupButIndependentOwnerRecordsBoth()
     {
         var instruments = Markets.Select((market, index) => Instrument(market, index + 1)).ToArray();
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -194,14 +194,13 @@ public sealed class UpstoxReplayResilienceTests
         Assert.Null(archive.Coverage); // Embedded path must not even load the catalog.
         Assert.Empty(archive.Rows);
         await capture.RunAsync(instruments, new(archive), Start, Start.AddSeconds(30), cancellation.Token, persistAll: true);
-        Assert.Equal(3, archive.Rows.Select(row => row.Request.TradingSymbol).Distinct().Count());
+        Assert.Equal(2, archive.Rows.Select(row => row.Request.TradingSymbol).Distinct().Count());
         Assert.All(archive.Rows, row => Assert.Equal(HistoricalQuoteObservation.UpstoxSnapshot, row.Source));
     }
 
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public async Task WarmWindowPreservesLeadInAndLtpChangesOnAnUnchangedBook(string market)
     {
         var instrument = Instrument(market);
@@ -252,7 +251,7 @@ public sealed class UpstoxReplayResilienceTests
             return response;
         });
         var task = Capture(api, archive, clock).RunAsync(plan, new(archive), Start, Start.AddMinutes(1), cancellation.Token);
-        await archive.TwoMarkets.Task.WaitAsync(cancellation.Token);
+        await archive.FirstMarket.Task.WaitAsync(cancellation.Token);
         // Allow the failing task to record its status/backoff independently.
         if (failure != 0)
         {
@@ -262,7 +261,6 @@ public sealed class UpstoxReplayResilienceTests
         await cancellation.CancelAsync();
         await task;
         Assert.Contains(archive.Rows, row => row.Request.TradingSymbol.StartsWith("NIFTY", StringComparison.Ordinal));
-        Assert.Contains(archive.Rows, row => row.Request.TradingSymbol.StartsWith("BANKNIFTY", StringComparison.Ordinal));
         Assert.DoesNotContain(archive.Rows, row => row.Request.TradingSymbol.StartsWith("SENSEX", StringComparison.Ordinal));
         if (failure == 429) Assert.Contains(TimeSpan.FromSeconds(12), clock.Delays);
         if (failure == 401) Assert.Contains(TimeSpan.FromMinutes(1), clock.Delays);
@@ -288,9 +286,9 @@ public sealed class UpstoxReplayResilienceTests
     }
 
     [Fact]
-    public async Task FullPlanUsesAtMostThreeRequestsPerCycleAndNeverExceedsKeyLimit()
+    public async Task FullPlanUsesAtMostTwoRequestsPerCycleAndNeverExceedsKeyLimit()
     {
-        var plan = Enumerable.Range(1, 500).Select(i => Instrument(Markets[i % 3], i)).ToArray();
+        var plan = Enumerable.Range(1, 500).Select(i => Instrument(Markets[i % Markets.Length], i)).ToArray();
         var archive = new Archive();
         var clock = new FastClock();
         var requested = new ConcurrentBag<string[]>();
@@ -363,14 +361,14 @@ public sealed class UpstoxReplayResilienceTests
         public ConcurrentQueue<HistoricalQuoteObservation> Rows { get; } = new();
         public int RejectRemaining { get; set; }
         public IReadOnlyDictionary<string, HistoricalBackupMarketCoverage>? Coverage { get; private set; }
-        public TaskCompletionSource TwoMarkets { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource FirstMarket { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Failed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public void TryRecord(HistoricalQuoteObservation observation) => throw new NotSupportedException();
         public bool TryRecordBackup(HistoricalQuoteObservation observation)
         {
             if (RejectRemaining > 0) { RejectRemaining--; return false; }
             Rows.Enqueue(observation);
-            if (Rows.Select(row => row.Request.TradingSymbol).Distinct().Count() >= 2) TwoMarkets.TrySetResult();
+            if (!Rows.IsEmpty) FirstMarket.TrySetResult();
             return true;
         }
         public void SetBackupCoverage(DateOnly tradingDate, IReadOnlyDictionary<string, HistoricalBackupMarketCoverage> coverage) => Coverage = coverage;

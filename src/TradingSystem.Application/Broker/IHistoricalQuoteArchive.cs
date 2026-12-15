@@ -41,7 +41,7 @@ public sealed record HistoricalQuoteArchiveHealth(long Buffered, bool GapObserve
 public static class HistoricalQuoteProjection
 {
     public static bool IsBackupIndex(HistoricalQuoteObservation value) => value.Request.Segment == "CASH" &&
-        value.Request.TradingSymbol is "NIFTY" or "SENSEX" or "BANKNIFTY";
+        value.Request.TradingSymbol is "NIFTY" or "SENSEX";
     public static bool IsValidBackup(HistoricalQuoteObservation value) => value.Source == HistoricalQuoteObservation.UpstoxSnapshot &&
         value.DepthSourceAtUtc is null && value.BrokerObservedAtUtc is { } brokerAt && brokerAt <= value.ReceivedAtUtc &&
         value.ReceivedAtUtc - brokerAt <= TimeSpan.FromSeconds(30) &&

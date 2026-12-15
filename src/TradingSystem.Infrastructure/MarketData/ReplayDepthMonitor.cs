@@ -10,7 +10,7 @@ internal sealed class ReplayDepthMonitor(DateTimeOffset open, DateTimeOffset clo
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
     private readonly Dictionary<string, MarketState> markets = new(StringComparer.Ordinal)
     {
-        ["NIFTY"] = new(), ["SENSEX"] = new(), ["BANKNIFTY"] = new()
+        ["NIFTY"] = new(), ["SENSEX"] = new()
     };
     private bool finished;
 

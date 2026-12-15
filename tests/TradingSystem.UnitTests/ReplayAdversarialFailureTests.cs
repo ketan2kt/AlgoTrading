@@ -16,7 +16,6 @@ public sealed class ReplayAdversarialFailureTests
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void EntryAndManagementVersionsCannotOverwriteEachOther(string index)
     {
         ReplayInputFrame Candle(string series, int second, int price) => new ReplayInputTape().Prepare(Code(index), "regular", series,
@@ -42,7 +41,6 @@ public sealed class ReplayAdversarialFailureTests
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void DelayedJournalCrossingCutoffPreservesDecisionFillsAndCosts(string index)
     {
         var symbol = index + "100CE";
@@ -74,7 +72,6 @@ public sealed class ReplayAdversarialFailureTests
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void ExecutionClocksCannotPrecedeTheirInputsOrFollowTheirPhase(string index)
     {
         var symbol = index + "100CE";
@@ -92,7 +89,6 @@ public sealed class ReplayAdversarialFailureTests
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void RestartRetainsBothEpochsAndMixedOrWrongBuildsReject(string index)
     {
         var frames = new List<ReplayInputFrame>();
@@ -136,10 +132,8 @@ public sealed class ReplayAdversarialFailureTests
     [Theory]
     [InlineData("NIFTY", false)]
     [InlineData("SENSEX", false)]
-    [InlineData("BANKNIFTY", false)]
     [InlineData("NIFTY", true)]
     [InlineData("SENSEX", true)]
-    [InlineData("BANKNIFTY", true)]
     public void JournalDelayDoesNotAgeAValidQuoteOrReviveAnOriginallyStaleQuote(string index, bool stale)
     {
         var symbol = index + "100CE";
@@ -169,10 +163,8 @@ public sealed class ReplayAdversarialFailureTests
     [Theory]
     [InlineData("NIFTY",false)]
     [InlineData("SENSEX",false)]
-    [InlineData("BANKNIFTY",false)]
     [InlineData("NIFTY",true)]
     [InlineData("SENSEX",true)]
-    [InlineData("BANKNIFTY",true)]
     public void AfterCommitProtectionQuoteUsesOnlyAnExactlyMatchingCausalReceipt(string index,bool futureQuote)
     {
         var symbol=index+"100CE";
@@ -207,7 +199,6 @@ public sealed class ReplayAdversarialFailureTests
     [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
-    [InlineData("BANKNIFTY")]
     public void NestedChecksKeepTheirOwnClockRatherThanTheEntryOrLoggingClock(string index)
     {
         ReplayInputFrame Clock(string series, int second) => new ReplayInputTape().Prepare(Code(index), "regular", series,

@@ -43,7 +43,7 @@ export function quoteLabel(t:WorkspaceTradeOverlay, now=Date.now()):string {
   return quoteFresh(t,now) ? `${source} ${age}s` : age==null?'No quote':`Stale ${age}s`;
 }
 export function applyWorkspaceValuation(view:TradingWorkspaceSnapshot, value:WorkspaceValuationSnapshot|undefined):TradingWorkspaceSnapshot {
-  if(!['nifty','sensex','bank-nifty'].includes(view.marketCode ?? ''))return view;
+  if(!['nifty','sensex'].includes(view.marketCode ?? ''))return view;
   const rows=new Map(value?.positions.map(p=>[p.tradeId,p]) ?? []);
   return {...view,overlays:view.overlays.map(t=>{
     if(t.exitTimeUtc || !t.entryTimeUtc)return t;

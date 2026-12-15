@@ -69,16 +69,16 @@ public sealed class HistoricalReplayCohortSelectorTests
     {
         var date = new DateOnly(2026, 11, 3);
         var nifty = Session(date);
-        var sensex = Session(date) with { IndexSymbol = "SENSEX" };
+
 
         var result = HistoricalReplayCohortSelector.Select(
-            [nifty, sensex], ["NIFTY", "SENSEX", "BANKNIFTY"]);
+            [nifty], ["NIFTY", "SENSEX"]);
 
         Assert.Empty(result.IncludedSessions);
         var exclusion = Assert.Single(result.ExcludedDates);
         Assert.Equal(date, exclusion.Date);
         Assert.Contains(exclusion.Reasons, value =>
-            value.Contains("BANKNIFTY: session archive missing"));
+            value.Contains("SENSEX: session archive missing"));
     }
 
     [Fact]

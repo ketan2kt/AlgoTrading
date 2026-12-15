@@ -19,7 +19,7 @@ public class DailyStrategyReviewTests
     public void GroupsReconcileAndDoNotUseFutureReturnsOrOtherStrategies()
     {
         var first = Position("NIFTY",0,1,70);
-        var open = Position("BANK-NIFTY",1,null,500);
+        var open = Position("SENSEX",1,null,500);
         var second = Position("Nifty",3,4,-90);
         var third = Position("NIFTY",4,7,50,"PE");
         var peer = Position("SENSEX",2,3,10);
@@ -31,10 +31,10 @@ public class DailyStrategyReviewTests
         Assert.Equal(80m,review.Other.Net);
         Assert.Equal(5,review.UnverifiedSizes);
         Assert.Equal(-90m,review.ByExposure.Single(b => b.Name == "Overlap after win").Net);
-        Assert.Equal("Bank Nifty", Assert.Single(review.Entries.Single(x => x.TradeId == second.Trade.TradeId).AlreadyOpen!));
+        Assert.Equal("Sensex", Assert.Single(review.Entries.Single(x => x.TradeId == second.Trade.TradeId).AlreadyOpen!));
         Assert.Equal("After loss",review.Entries[^1].Sequence);
         Assert.Empty(review.Entries[^1].AlreadyOpen!);
-        Assert.Null(review.Entries.Single(e => e.Market == "Bank Nifty").ClosedNet);
+        Assert.Null(review.Entries.Single(e => e.TradeId == open.Trade.TradeId).ClosedNet);
         foreach (var groups in new[] {review.BySetup,review.BySequence,review.ByExposure})
         {
             Assert.Equal(4,groups.Sum(b=>b.Trades));
@@ -45,7 +45,6 @@ public class DailyStrategyReviewTests
     [Theory]
     [InlineData("SENSEX")]
     [InlineData("NIFTY")]
-    [InlineData("BankNifty")]
     public void SizeUsesOriginalFillNotRemainingOrAdvisory(string index)
     {
         var t = Position(index,0,1,30);

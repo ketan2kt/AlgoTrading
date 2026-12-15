@@ -15,7 +15,7 @@ namespace TradingSystem.IntegrationTests;
 
 public sealed class FeedIndependentLiveEntryTests
 {
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANK-NIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     [DockerFact]
     public Task UpstoxQuotesCanSubmitAndProtectAtGrowwForAllThreeWithoutBypassingSafety() => VerifyEntryAsync(false);
 
@@ -65,32 +65,32 @@ public sealed class FeedIndependentLiveEntryTests
             Assert.Contains(await db.MarketStrategyAudits.Where(x => x.Outcome == "LiveExecution:EntryDataVerified")
                 .Select(x => x.ReasonsJson).ToArrayAsync(), x => x.Contains("Upstox", StringComparison.Ordinal));
         }
-        Assert.Equal(3, broker.Orders.Count);
-        Assert.Equal(3, broker.Stops.Count);
+        Assert.Equal(2, broker.Orders.Count);
+        Assert.Equal(2, broker.Stops.Count);
 
         data.AgeSeconds = 31;
         var (stale, _) = await CreateAsync("SENSEX");
         await worker.SubmitAndProtectAsync(db, stale, CancellationToken.None);
         Assert.Equal("Rejected", stale.Status);
-        Assert.Equal(3, broker.Orders.Count);
+        Assert.Equal(2, broker.Orders.Count);
         data.AgeSeconds = 0;
         data.MissingDepth = true;
-        var (depth, _) = await CreateAsync("BANK-NIFTY");
+        var (depth, _) = await CreateAsync("NIFTY");
         await worker.SubmitAndProtectAsync(db, depth, CancellationToken.None);
         Assert.Equal("Rejected", depth.Status);
-        Assert.Equal(3, broker.Orders.Count);
+        Assert.Equal(2, broker.Orders.Count);
         data.MissingDepth = false;
 
         var (expired, _) = await CreateAsync("NIFTY", old: true);
         await worker.SubmitAndProtectAsync(db, expired, CancellationToken.None);
         Assert.Equal("Rejected", expired.Status);
-        Assert.Equal(3, broker.Orders.Count);
+        Assert.Equal(2, broker.Orders.Count);
 
         data.OnQuote = () => arms.Armed = false;
         var (disarmed, _) = await CreateAsync("NIFTY");
         await worker.SubmitAndProtectAsync(db, disarmed, CancellationToken.None);
         Assert.Equal("Rejected", disarmed.Status);
-        Assert.Equal(3, broker.Orders.Count);
+        Assert.Equal(2, broker.Orders.Count);
         data.OnQuote = null;
         arms.Armed = true;
 
@@ -99,8 +99,8 @@ public sealed class FeedIndependentLiveEntryTests
         await Assert.ThrowsAsync<BrokerOrderOutcomeUnknownException>(() => worker.SubmitAndProtectAsync(db, unknown, CancellationToken.None));
         Assert.Equal("ReconciliationRequired", unknown.Status);
         await Assert.ThrowsAsync<BrokerOrderOutcomeUnknownException>(() => worker.SubmitAndProtectAsync(db, unknown, CancellationToken.None));
-        Assert.Equal(4, broker.Orders.Count); // No second submission after an uncertain broker response.
-        Assert.Equal(3, broker.Stops.Count);
+        Assert.Equal(3, broker.Orders.Count); // No second submission after an uncertain broker response.
+        Assert.Equal(2, broker.Stops.Count);
 
         async Task<(LiveExecutionIntent, MarketPaperPosition)> CreateAsync(string market, bool old = false)
         {
@@ -127,7 +127,7 @@ public sealed class FeedIndependentLiveEntryTests
         public bool Armed = true;
         public Task<LiveTradingArmStatus> GetAsync(CancellationToken token) => Task.FromResult(new LiveTradingArmStatus(true,
             Markets.Select(m => new LiveMarketArmStatus(m, Armed, clock.GetUtcNow().AddHours(-1), "test", "Groww")).ToArray(),
-            true, true, ["NIFTY", "SENSEX", "BANK-NIFTY"], null, null, null, null));
+            true, true, ["NIFTY", "SENSEX"], null, null, null, null));
         public Task<LiveTradingArmStatus> SetAsync(string market, bool armed, string actor, CancellationToken token) => throw new NotSupportedException();
     }
     private sealed class Data(Clock clock) : IGrowwReadOnlyGateway

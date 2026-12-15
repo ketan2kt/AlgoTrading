@@ -4,10 +4,10 @@ import type { DailyDiagnostics } from './paper-report.service';
 
 describe('Daily profit review', () => {
   const report = {
-    tradingDate: '2026-11-13', trades: [{ tradeId: 'one', market: 'BANKNIFTY', symbol: '61100CE',
+    tradingDate: '2026-11-13', trades: [{ tradeId: 'one', market: 'SENSEX', symbol: '61100CE',
       openedAtUtc: '2026-11-13T04:00:00Z', exitReason: 'FailedSetupExit', excursionCoverage: 'Observed gross' }],
     profitReview: {
-      markets: ['NIFTY', 'SENSEX', 'BANKNIFTY'].map(market => ({ market, closedTrades: 1, openTrades: 0,
+      markets: ['NIFTY', 'SENSEX'].map(market => ({ market, closedTrades: 1, openTrades: 0,
         netPnl: -250, costs: 50, comparablePeakTrades: 0, observedPeakSubtotal: null,
         grossGivebackSubtotal: null, positivePeakToNetLossTrades: null })),
       trades: [{ tradeId: 'one', entry: { status: 'Timing unverified', recordedAtUtc: null,
@@ -23,7 +23,7 @@ describe('Daily profit review', () => {
     const fixture = TestBed.createComponent(DailyProfitReviewComponent);
     fixture.componentRef.setInput('report', report); fixture.detectChanges();
     const text = fixture.nativeElement.textContent;
-    expect(text).toContain('Nifty'); expect(text).toContain('Sensex'); expect(text).toContain('Bank Nifty');
+    expect(text).toContain('Nifty'); expect(text).toContain('Sensex'); expect(text).toContain('Sensex');
     expect(text).toContain('0 / 1'); expect(text).toContain('Timing unverified');
     expect(text).toContain('60 units'); expect(text).toContain('+₹360.00');
     expect(text).toContain('not alternative fills'); expect(text).not.toContain('0% gross retained');
@@ -41,7 +41,7 @@ describe('Daily profit review', () => {
     await TestBed.configureTestingModule({ imports: [DailyProfitReviewComponent] }).compileComponents();
     const fixture = TestBed.createComponent(DailyProfitReviewComponent);
     fixture.componentRef.setInput('report', { ...report, trades: [{ ...report.trades[0], protectionReceipts: [{
-      atUtc: '2026-11-13T04:15:00Z', policy: 'BankNiftyConfirmedTrail', stage: 'Conditional break-even',
+      atUtc: '2026-11-13T04:15:00Z', policy: 'TrailingStopHit', stage: 'Conditional break-even',
       floorNet: 0, stopPrice: 90, decisionBid: 95, triggered: true, version: 'v2'
     }] }] });
     fixture.detectChanges();

@@ -9,7 +9,7 @@ internal static class DailyLiveRouteHistory
     private static readonly bool[] BaselineAndSwitch = [true, false];
     internal sealed record Change(string Key, string Action, DateTimeOffset At);
     internal static string Key(string market) => EfLiveTradingArmService.KeyPrefix +
-        (market.Equals("BANKNIFTY",StringComparison.OrdinalIgnoreCase) ? "BANK-NIFTY" : market.ToUpperInvariant());
+        market.ToUpperInvariant();
 
     internal static async Task<IReadOnlyList<Change>> ReadAsync(TradingDbContext db, string[] keys,
         DateTimeOffset from, DateTimeOffset until, CancellationToken token)

@@ -40,7 +40,7 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
             if (typeof(T) == typeof(NativeCandle)) nativeDecodes++;
             return result;
         }
-        var market = indexSymbol switch { "NIFTY" => "nifty", "BANKNIFTY" => "bank-nifty", "SENSEX" => "sensex",
+        var market = indexSymbol switch { "NIFTY" => "nifty", "SENSEX" => "sensex",
             _ => throw new ArgumentOutOfRangeException(nameof(indexSymbol)) };
         if (frames.Any(x => x.Market != market)) throw new InvalidDataException("Observed timeline contains another market.");
         var cycles = new Dictionary<Guid, ReplayResolvedDecision>();
@@ -237,8 +237,6 @@ public sealed record HistoricalObservedInputTimeline(IReadOnlyList<HistoricalObs
                 ManagedSymbols = positionDecision ? exactQuotes.Select(x => x.Symbol).ToArray() : null,
                 ExcludedManagedSymbols = positionDecision ? [] : managedInCycle.GetValueOrDefault(observation.CycleId) ?? [],
                 ExactInputBars = exactBars,
-                BankTrailInputs = cycle.Inputs.TryGetValue("bank-trail-inputs", out var trail)
-                    ? Parse<ReplayBankTrailInputs>(trail.Single().Json) : null,
                 InvalidationClock = invalidationClock, ContinuationClock = continuationClock,
                 FailedSetupClock = failedSetupClock,
                 EntryRevalidation = cycle.Inputs.TryGetValue("entry-revalidation", out var revalidation)

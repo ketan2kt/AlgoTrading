@@ -22,14 +22,14 @@ vi.mock('@microsoft/signalr',()=>({
 describe('workspace connection recovery',()=>{
   beforeEach(()=>{vi.useFakeTimers();mock.hubs.length=0;TestBed.configureTestingModule({providers:[provideHttpClient(),provideHttpClientTesting()]});});
   afterEach(()=>{TestBed.resetTestingModule();vi.useRealTimers();});
-  it('retries initial connection failure, rejoins all three and stops retrying at logout',async()=>{
+  it('retries initial connection failure, rejoins both and stops retrying at logout',async()=>{
     const service=TestBed.inject(TradingWorkspaceService);
     const connecting=service.connect('nifty');const hub=mock.hubs[0];
     // Fail group joining on the initial established connection too.
     hub.invoke.mockRejectedValueOnce(Error('join failed'));
     await expect(connecting).rejects.toThrow('join failed');
     await vi.advanceTimersByTimeAsync(2000);
-    expect(hub.invoke.mock.calls.slice(-3).map((c:any)=>c[1]).sort()).toEqual(['bank-nifty','nifty','sensex']);
+    expect(hub.invoke.mock.calls.slice(-2).map((c:any)=>c[1]).sort()).toEqual(['nifty','sensex']);
     hub.state='Disconnected';hub.fail=true;hub.closed();
     await vi.advanceTimersByTimeAsync(2000);
     expect(hub.start).toHaveBeenCalledTimes(2);
@@ -40,16 +40,16 @@ describe('workspace connection recovery',()=>{
   });
   it('rejoins groups on reconnect without parallel starts and routes independent index/valuation events',async()=>{
     const service=TestBed.inject(TradingWorkspaceService);
-    await Promise.all([service.connect('nifty'),service.connect('sensex'),service.connect('bank-nifty')]);
-    const hub=mock.hubs[0];expect(hub.start).toHaveBeenCalledTimes(1);expect(hub.invoke).toHaveBeenCalledTimes(3);
+    await Promise.all([service.connect('nifty'),service.connect('sensex')]);
+    const hub=mock.hubs[0];expect(hub.start).toHaveBeenCalledTimes(1);expect(hub.invoke).toHaveBeenCalledTimes(2);
     hub.state='Reconnecting';hub.reconnecting();await service.connect('nifty');
-    expect(hub.invoke).toHaveBeenCalledTimes(3);
-    hub.state='Connected';await hub.reconnected();expect(hub.invoke).toHaveBeenCalledTimes(6);
+    expect(hub.invoke).toHaveBeenCalledTimes(2);
+    hub.state='Connected';await hub.reconnected();expect(hub.invoke).toHaveBeenCalledTimes(4);
     const quotes:any[]=[],values:any[]=[];service.indexQuotes$().subscribe(q=>quotes.push(q));service.valuations$().subscribe(v=>values.push(v));
-    for(const market of ['nifty','sensex','bank-nifty']){
+    for(const market of ['nifty','sensex']){
       hub.handlers.marketIndexQuoteUpdated({market,price:100});hub.handlers.marketValuationUpdated({market,positions:[]});
     }
-    expect(quotes.map(q=>q.market)).toEqual(['nifty','sensex','bank-nifty']);
-    expect(values).toHaveLength(3);await service.disconnect();
+    expect(quotes.map(q=>q.market)).toEqual(['nifty','sensex']);
+    expect(values).toHaveLength(2);await service.disconnect();
   });
 });

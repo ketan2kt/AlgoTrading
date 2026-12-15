@@ -13,7 +13,7 @@ public sealed class HistoricalNormalPolicyFactoryTests
         var date = new DateOnly(2026, 11, 3);
         var at = new DateTimeOffset(2026, 11, 3, 3, 45, 0, TimeSpan.Zero);
         var factory = new HistoricalNormalPolicyFactory(Configuration());
-        foreach (var market in new[] { "NIFTY", "SENSEX", "BANKNIFTY" })
+        foreach (var market in new[] { "NIFTY", "SENSEX" })
         {
             var slice = new HistoricalReplayArchiveSlice(new(date, market, [], [], at, at.AddHours(6)),
                 22000m, market + "-FUT", [], []) { UnderlyingInstrumentId = Guid.NewGuid() };
@@ -64,12 +64,12 @@ public sealed class HistoricalNormalPolicyFactoryTests
         var receipt=SessionPolicyReceipt.Create(date,open.AddMinutes(-2),Guid.NewGuid().ToString("N"),Configuration());
         Assert.True(receipt.ValidFor(date));
         Assert.False(receipt.ValidFor(date.AddDays(1)));
-        Assert.False((receipt with {Settings=receipt.Settings with {BankNiftyLots=99}}).ValidFor(date));
+        Assert.False((receipt with {Settings=receipt.Settings with {NiftyLots=99}}).ValidFor(date));
         Assert.False(SessionPolicyReceipt.Create(date,open.AddSeconds(1),receipt.BuildId,receipt.Settings).ValidFor(date));
     }
 
     private static HistoricalNormalPolicyConfiguration Configuration() => new(60, 4, 2,
-        new(9, 30), 5, 5, 10m, new(),
+        new(9, 30), 5, new(),
         new(true, 1.5m, 500m, 100m, 100m, 10m, 1m, 8, 100_000m, 1_000_000m, 100_000m,
             new(9, 15), new(15, 0), new(15, 15), 5, 5, true, .35m, 1m, .6m),
         new(new(15, 15), true, true, true, true, .6m, true, .55m, 3, true, .8m, 5, 5, 60),

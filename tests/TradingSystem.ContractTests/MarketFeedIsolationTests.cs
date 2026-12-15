@@ -14,7 +14,7 @@ public sealed class MarketFeedIsolationTests
         var queue = new MarketWorkspaceRefreshQueue();
         for (var i = 0; i < 10_000; i++) queue.Request("nifty");
         queue.Request("sensex");
-        queue.Request("bank-nifty");
+        Assert.DoesNotContain("bank-nifty", MarketWorkspaceRefreshQueue.Markets);
         foreach (var market in MarketWorkspaceRefreshQueue.Markets)
         {
             Assert.True(queue.Read(market).TryRead(out _));
@@ -25,7 +25,7 @@ public sealed class MarketFeedIsolationTests
     }
 
     [Fact]
-    public async Task HungSensexDashboardDoesNotBlockNiftyOrBankNiftyAndCanStop()
+    public async Task HungSensexDashboardDoesNotBlockNiftyAndCanStop()
     {
         var reader = new BlockingReader();
         var queue = new MarketWorkspaceRefreshQueue();
@@ -38,8 +38,7 @@ public sealed class MarketFeedIsolationTests
             queue.Request("sensex");
             await reader.SensexStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             queue.Request("nifty");
-            queue.Request("bank-nifty");
-            await Task.WhenAll(reader.NiftyStarted.Task, reader.BankStarted.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            await reader.NiftyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally
         {
@@ -51,7 +50,6 @@ public sealed class MarketFeedIsolationTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void FeedAgesWithoutRenewingItsTimestampAndRecoversOnlyOnSuccess(string market)
     {
         var clock = new MutableClock();
@@ -88,7 +86,6 @@ public sealed class MarketFeedIsolationTests
     {
         public TaskCompletionSource SensexStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource NiftyStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource BankStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<TradingWorkspaceSnapshot> GetNiftyAsync(int candleCount, CancellationToken cancellationToken) => GetAsync("nifty", candleCount, cancellationToken);
         public async Task<TradingWorkspaceSnapshot> GetAsync(string market, int candleCount, CancellationToken cancellationToken)
         {
@@ -97,7 +94,7 @@ public sealed class MarketFeedIsolationTests
                 SensexStarted.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             }
-            (market == "nifty" ? NiftyStarted : BankStarted).TrySetResult();
+            if (market == "nifty") NiftyStarted.TrySetResult();
             throw new InvalidOperationException("Simulated dashboard read failure; polling must stay independent.");
         }
     }

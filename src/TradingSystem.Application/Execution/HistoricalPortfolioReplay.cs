@@ -165,7 +165,7 @@ public static class HistoricalPortfolioReplay
             throw new ArgumentException("Observed paper execution requires observed clocks, zero simulated slippage and paper-sized fills.", nameof(observedPaperExecution));
         if (observed is not null && (recordedEntry is not null || observed.Any(x =>
                 x.CycleStartedAtUtc > x.AvailableAtUtc || x.AvailableAtUtc < sessionStartUtc || x.AvailableAtUtc > sessionEndUtc ||
-                x.Market is not ("NIFTY" or "SENSEX" or "BANKNIFTY") || x.Engine is not ("regular" or "positions") ||
+                x.Market is not ("NIFTY" or "SENSEX") || x.Engine is not ("regular" or "positions") ||
                 x.CompletedBars.Any(b => b.AvailableAtUtc > x.AvailableAtUtc || !OwnsMarket(x.Market, b.Symbol)))))
             throw new ArgumentException("Observed evaluations need causal, dated native snapshots and cannot use seeded entries.", nameof(observedEvaluations));
         if (recordedEntry is { } seed && (seed.FilledAtUtc < sessionStartUtc || seed.FilledAtUtc >= sessionEndUtc ||
@@ -214,10 +214,6 @@ public static class HistoricalPortfolioReplay
                         if (inputs.Any(x => x.AvailableAtUtc > tick.AvailableAtUtc || !OwnsMarket(tick.Market, x.Symbol)))
                             throw new InvalidDataException("A phase-specific input is future-dated or belongs to another market.");
                     }
-                    if (tick.BankTrailInputs is { } trail && (trail.ObservedAt > tick.AvailableAtUtc ||
-                        !OwnsMarket(tick.Market, trail.Symbol) || trail.IntervalSeconds is not (60 or 300) ||
-                        trail.StructureBars.Concat(trail.SpotBars).Any(x => x.OpenTimeUtc.AddSeconds(trail.IntervalSeconds) > trail.ObservedAt)))
-                        throw new InvalidDataException("Bank trail input identity or causal clock is invalid.");
                 }
         }
         var controls = HistoricalReplayControls.Validate(sourceControls ?? []);
@@ -747,7 +743,7 @@ public static class HistoricalPortfolioReplay
                     PolicyAtUtc = tick.PolicyAtUtc, ExecutionClocks = tick.ExecutionClocks,
                     RequireExecutionClocks = tick.RequireExecutionClocks, EntryQuoteSymbols = tick.EntryQuoteSymbols,
                     ExcludedManagedSymbols = tick.ExcludedManagedSymbols, ExactInputBars = tick.ExactInputBars,
-                    BankTrailInputs = tick.BankTrailInputs, ProcessInstanceId = tick.ProcessInstanceId,
+                    ProcessInstanceId = tick.ProcessInstanceId,
                     InvalidationClock = tick.InvalidationClock, ContinuationClock = tick.ContinuationClock,
                     FailedSetupClock = tick.FailedSetupClock,
                     EntryRevalidation = tick.EntryRevalidation });
@@ -756,7 +752,7 @@ public static class HistoricalPortfolioReplay
             void RefreshCounterfactualContext()
             {
                 if (counterfactualMarket is null) return;
-                foreach (var market in new[] { "NIFTY", "SENSEX", "BANKNIFTY" })
+                foreach (var market in new[] { "NIFTY", "SENSEX" })
                 {
                     if (!counterfactualMarket(market) || !activatedCounterfactualMarkets.Add(market)) continue;
                     foreach (var item in alternateLatest.Where(x => OwnsMarket(market, x.Key) && x.Value.IsFreshAsOf(time, MaximumQuoteAge)))
@@ -1328,8 +1324,7 @@ public static class HistoricalPortfolioReplay
         HistoricalReplayParameters parameters,
         int quantity, string reason, bool paperExecution = false)
     {
-        var paperLtp = paperExecution && PaperMarket(open.Candidate.Symbol) != "NIFTY" &&
-            reason != BankNiftyConfirmedTrail.ExitReason;
+        var paperLtp = paperExecution && PaperMarket(open.Candidate.Symbol) != "NIFTY";
         var exitPrice = Math.Max(0.01m, (paperLtp ? exit.LastPrice : SellReferencePrice(exit)) *
             (1m - parameters.ExitSlippagePercent));
         var gross = (exitPrice - open.EntryPrice) * quantity;
@@ -1428,7 +1423,6 @@ public static class HistoricalPortfolioReplay
 
     private static string PaperMarket(string symbol)
     {
-        if (symbol.StartsWith("BANKNIFTY", StringComparison.Ordinal) || symbol.StartsWith("NSE-BANKNIFTY-", StringComparison.Ordinal)) return "BANKNIFTY";
         if (symbol.StartsWith("NIFTY", StringComparison.Ordinal) || symbol.StartsWith("NSE-NIFTY-", StringComparison.Ordinal)) return "NIFTY";
         if (symbol.StartsWith("SENSEX", StringComparison.Ordinal) || symbol.StartsWith("BSE-SENSEX-", StringComparison.Ordinal)) return "SENSEX";
         throw new InvalidOperationException("Observed paper execution requires an identified index contract.");

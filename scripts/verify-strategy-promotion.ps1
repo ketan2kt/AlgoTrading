@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
-    $markets = @('nifty','bank-nifty','sensex')
+    $markets = @('nifty','sensex')
     if ([string]::IsNullOrWhiteSpace($Review.reason) -or $Review.tests.Count -eq 0) {
         throw 'Explain the change and identify its tests.'
     }

@@ -13,7 +13,6 @@ public sealed partial class UpstoxIndexStreamingTests
             new Dictionary<string,FuturesDisplayContract>
             {
                 ["NSE_FO|123"] = new("nifty","NIFTY26DECFUT"),
-                ["NSE_FO|456"] = new("bank-nifty","BANKNIFTY26DECFUT"),
                 ["BSE_FO|789"] = new("sensex","SENSEX26DECFUT")
             };
     }
@@ -30,7 +29,6 @@ public sealed partial class UpstoxIndexStreamingTests
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         var later = At.AddSeconds(31);
         socket.Enqueue(FullFrame(later,"NSE_FO|123",101,500,65), true, () => clock.Now=later);
-        socket.Enqueue(FullFrame(later,"BSE_FO|789",101,500,20), true);
         socket.Enqueue(Frame(later,All(later.ToUnixTimeMilliseconds())), true);
         var received = new List<string>();
         var consuming = transport.ConsumeAsync("test-only", q => received.Add(q.Market), stop.Token);
@@ -42,16 +40,15 @@ public sealed partial class UpstoxIndexStreamingTests
         var messages = socket.Sent.Select(s=>System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(s.Bytes))
             .Where(x=>x.GetProperty("data").GetProperty("mode").GetString()=="full").ToArray();
         Assert.Equal(3, messages.Length);
-        Assert.Equal(3, messages[0].GetProperty("data").GetProperty("instrumentKeys").GetArrayLength());
+        Assert.Equal(2, messages[0].GetProperty("data").GetProperty("instrumentKeys").GetArrayLength());
         Assert.Equal("unsub",messages[1].GetProperty("method").GetString());
         Assert.Equal("sub",messages[2].GetProperty("method").GetString());
-        Assert.All(messages.Skip(1), m => Assert.Equal("NSE_FO|456",
+        Assert.All(messages.Skip(1), m => Assert.Equal("BSE_FO|789",
             Assert.Single(m.GetProperty("data").GetProperty("instrumentKeys").EnumerateArray()).GetString()));
     }
 
     [Theory]
     [InlineData("nifty", "NSE", "NIFTY26DECFUT", 65)]
-    [InlineData("bank-nifty", "NSE", "BANKNIFTY26DECFUT", 30)]
     [InlineData("sensex", "BSE", "SENSEX26DECFUT", 20)]
     public void DisplayUsesPriorBookAndIndependentStandbyAndExpires(string market, string exchange, string symbol, int lot)
     {

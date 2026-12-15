@@ -9,7 +9,7 @@ public sealed class MarketPaperPositionTests
     public void EntryRiskDoesNotFollowTheTargetOrTrailedStop()
     {
         var now = new DateTimeOffset(2026, 11, 11, 4, 0, 0, TimeSpan.Zero);
-        MarketPaperPosition Open(decimal target) => new(Guid.NewGuid(), "bank-nifty", Guid.NewGuid(),
+        MarketPaperPosition Open(decimal target) => new(Guid.NewGuid(), "sensex", Guid.NewGuid(),
             Guid.NewGuid(), "directional", Direction.Buy, 150, 100m, 90m, target, now);
         var a = Open(115m);
         var b = Open(140m);

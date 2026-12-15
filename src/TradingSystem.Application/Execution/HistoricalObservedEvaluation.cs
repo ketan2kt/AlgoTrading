@@ -15,7 +15,6 @@ public sealed record HistoricalObservedEvaluation(DateTimeOffset AvailableAtUtc,
     public string Phase { get; init; } = "";
     public bool CompletesAcquisitionCycle { get; init; }
     public Guid ProcessInstanceId { get; init; }
-    public ReplayBankTrailInputs? BankTrailInputs { get; init; }
     public ReplayUnderlyingInputClock? InvalidationClock { get; init; }
     public ReplayUnderlyingInputClock? FailedSetupClock { get; init; }
     public ReplayUnderlyingInputClock? ContinuationClock { get; init; }
@@ -38,7 +37,6 @@ public sealed record HistoricalObservedEvaluationClock(string Market, string Eng
     public IReadOnlyList<ReplayExecutionClock> ExecutionClocks { get; init; } = [];
     public IReadOnlyList<string>? EntryQuoteSymbols { get; init; }
     public Guid ProcessInstanceId { get; init; }
-    public ReplayBankTrailInputs? BankTrailInputs { get; init; }
     public ReplayUnderlyingInputClock? InvalidationClock { get; init; }
     public ReplayUnderlyingInputClock? FailedSetupClock { get; init; }
     public ReplayUnderlyingInputClock? ContinuationClock { get; init; }
@@ -70,8 +68,6 @@ public sealed record HistoricalObservedEvaluationContext(IReadOnlyList<Historica
         .Select(x => (DateTimeOffset?)x.CycleStartedAtUtc).FirstOrDefault();
     public IReadOnlyList<HistoricalReplayBar>? BarsFor(string market, string series) => Clocks.Where(x => x.Market == market &&
         x.ExactInputBars.ContainsKey(series)).Select(x => x.ExactInputBars[series]).LastOrDefault();
-    public ReplayBankTrailInputs? TrailFor(string market, string symbol) => Clocks.Where(x => x.Market == market &&
-        x.BankTrailInputs?.Symbol == symbol).Select(x => x.BankTrailInputs).LastOrDefault();
     public Guid ProcessFor(string market) => Clocks.Where(x => x.Market == market).Select(x => x.ProcessInstanceId).LastOrDefault();
     public ReplayUnderlyingInputClock? UnderlyingClockFor(string market, bool continuation = false) =>
         Clocks.Where(x => x.Market == market).Select(x => continuation ? x.ContinuationClock : x.InvalidationClock).LastOrDefault();

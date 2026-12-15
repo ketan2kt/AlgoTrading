@@ -31,7 +31,7 @@ public sealed class SwingScannerBoardEndpointTests
             {
                 Assert.Null(request.Headers.Authorization);
                 var expiry = new DateTimeOffset(2026, 12, 29, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
-                var catalog = new[] { new { underlying_symbol = "BANKNIFTY", instrument_type = "CE", segment = "NSE_FO",
+                var catalog = new[] { new { underlying_symbol = "NIFTY", instrument_type = "CE", segment = "NSE_FO",
                     instrument_key = "NSE_FO|123", strike_price = 1000, lot_size = 30, expiry } };
                 using var bytes = new MemoryStream();
                 using (var zip = new GZipStream(bytes, CompressionLevel.Fastest, true)) zip.Write(JsonSerializer.SerializeToUtf8Bytes(catalog));
@@ -40,7 +40,7 @@ public sealed class SwingScannerBoardEndpointTests
             Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
             Assert.Contains("/days/1/", uri);
             var day = new DateOnly(2026, 11, 27);
-            var candles = uri.Contains("NSE_INDEX|Nifty Bank", StringComparison.Ordinal)
+            var candles = uri.Contains("NSE_INDEX|Nifty 50", StringComparison.Ordinal)
                 ? Enumerable.Range(0, 26).Select(i => { var p = i == 25 ? 1002 : 1005; return new object[] {
                     day.AddDays(i - 25).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + "T00:00:00+05:30", p, i == 25 ? 1006 : 1040, 990, p, 10000, 1000 }; }).ToArray()
                 : new[] { new object[] { "2026-11-27T00:00:00+05:30", 10, 11, 9, 10, 20000, 2000 } };
@@ -56,7 +56,7 @@ public sealed class SwingScannerBoardEndpointTests
             services.GetRequiredService<IServiceScopeFactory>(), new UpstoxPaperQuoteCache(), new Clock());
         using var board = new SwingScannerBoardService(client, new Clock());
         var controller = new SwingScannerBoardController(board) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
-        var response = Assert.IsType<OkObjectResult>((await controller.Read("BANKNIFTY", default)).Result);
+        var response = Assert.IsType<OkObjectResult>((await controller.Read("NIFTY", default)).Result);
         var result = Assert.IsType<SwingScannerBoard>(response.Value);
         Assert.Equal("PendingReview", result.Status); var row = Assert.Single(result.Rows);
         Assert.Equal("NSE_FO|123", row.Contract); Assert.Equal(10, row.EntryReference); Assert.Equal(7, row.IndicativeStop);
@@ -74,11 +74,11 @@ public sealed class SwingScannerBoardEndpointTests
             services.GetRequiredService<IServiceScopeFactory>(), new UpstoxPaperQuoteCache(), new Clock());
         using var board = new SwingScannerBoardService(client, new Clock());
         var controller = new SwingScannerBoardController(board) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
-        var result = Assert.IsType<ObjectResult>((await controller.Read("BANKNIFTY", default)).Result);
+        var result = Assert.IsType<ObjectResult>((await controller.Read("NIFTY", default)).Result);
         Assert.Equal(503, result.StatusCode);
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         Assert.Equal(0L, typeof(UpstoxPaperDataClient).GetField("retryNotBeforeTicks", flags)!.GetValue(client));
-        await controller.Read("BANKNIFTY", default); Assert.Single(provider.Calls);
+        await controller.Read("NIFTY", default); Assert.Single(provider.Calls);
     }
     [Fact]
     public void InvalidProviderDailyObservationsAreRejectedInsteadOfShownAsOpportunities()

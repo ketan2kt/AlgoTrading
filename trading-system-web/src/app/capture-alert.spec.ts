@@ -11,8 +11,8 @@ describe('compact replay alerts', () => {
 
   it('names the affected markets using the same short codes as trade alerts', () => {
     expect(captureAlertText(['NIFTY option price/depth recording missing or stale',
-      'SENSEX option price/depth recording missing or stale', 'BANKNIFTY option price/depth recording missing or stale']))
-      .toBe('N/S/BN option data stale or missing');
+      'SENSEX option price/depth recording missing or stale']))
+      .toBe('N/S option data stale or missing');
   });
 });
 
@@ -22,8 +22,8 @@ describe('replay indicator severity', () => {
   const healthy: CaptureIndicatorHealth = {checkedAt, expectedNow: true, issues: [], feed: {phase: 'Subscribed'}};
   const classify = (changes: Partial<CaptureIndicatorHealth> = {}) => captureIndicator({...healthy, ...changes}, false, now);
   const backup = {
-    lastUpstoxOptionWrittenAtByMarket: {NIFTY: checkedAt, SENSEX: checkedAt, BANKNIFTY: checkedAt},
-    upstoxCoverage: {NIFTY: {planned: 10, mapped: 10}, SENSEX: {planned: 10, mapped: 10}, BANKNIFTY: {planned: 10, mapped: 10}}
+    lastUpstoxOptionWrittenAtByMarket: {NIFTY: checkedAt, SENSEX: checkedAt},
+    upstoxCoverage: {NIFTY: {planned: 10, mapped: 10}, SENSEX: {planned: 10, mapped: 10}}
   };
   it('uses green only for a fresh active check with no issues', () => {
     expect(classify()).toEqual({severity: 'healthy', text: 'Recording OK'});
@@ -40,7 +40,7 @@ describe('replay indicator severity', () => {
       expect(classify({issues: [issue]}).severity).toBe('warning');
   });
   it('makes current missing option recording critical for each market unless its mapped backup is fresh', () => {
-    for (const market of ['NIFTY', 'SENSEX', 'BANKNIFTY']) {
+    for (const market of ['NIFTY', 'SENSEX']) {
       const issues = [`${market} option price/depth recording missing or stale`];
       expect(classify({issues}).severity).toBe('critical');
       expect(classify({issues, backupStorage: backup}).severity).toBe('warning');
@@ -52,7 +52,7 @@ describe('replay indicator severity', () => {
         upstoxCoverage: {...backup.upstoxCoverage, [market]: {planned: 10, mapped: 9}}}}).severity).toBe('critical');
     }
   });
-  it('treats storage/no-write failures as critical unless all three have working backup recording', () => {
+  it('treats storage/no-write failures as critical unless both have working backup recording', () => {
     for (const issue of ['No quote write confirmed in the last 30 seconds', 'Private archive upload failed · IOException']) {
       expect(classify({issues: [issue]}).severity).toBe('critical');
       expect(classify({issues: [issue], backupStorage: backup}).severity).toBe('warning');

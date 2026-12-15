@@ -50,9 +50,6 @@ public sealed class RemainingDecemberEntryTests
         Assert.False(MiddayChopConfirmationPolicy.EvaluateObservedPath(bars, direction, 60).Permitted);
         Assert.Equal(direction, SharedMarketContextPolicy.Analyze(bars).Direction);
         Assert.Equal(direction, EarlyContinuationEntryPolicy.EvaluateHeldBaseReclaim(bars).Direction);
-        var gate = BankIndexPreQuoteGatePolicy.Evaluate(bars, [], direction, 35m,
-            bars.Take(3).Max(b => b.High), bars.Take(3).Min(b => b.Low));
-        Assert.NotEqual("ChopConfirmationRejected", gate.RejectionOutcome);
         Assert.Null(EarlyContinuationEntryPolicy.EvaluateHeldBaseReclaim(bars[..^1]).Direction);
     }
 

@@ -8,7 +8,6 @@ public sealed class ReplayInputTapeTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void FastUnchangedCheckCannotHideRevisionsRemovalDuplicatesOrProviderChanges(string market)
     {
         var tape = new ReplayInputTape();
@@ -172,7 +171,6 @@ public sealed class ReplayInputTapeTests
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]
-    [InlineData("bank-nifty")]
     public void EachMarketRetainsItsOwnBuildAndProviderClock(string market)
     {
         var tape = new ReplayInputTape();

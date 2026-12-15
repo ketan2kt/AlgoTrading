@@ -41,7 +41,7 @@ export interface MarketNarratorEvent {
   occurredAtUtc: string;
 }
 
-const marketCodes = { nifty: 'N', sensex: 'S', 'bank-nifty': 'BN' } as const;
+const marketCodes = { nifty: 'N', sensex: 'S' } as const;
 
 interface MarketLevels {
   dayHigh: number;
@@ -59,8 +59,7 @@ export function buildMarketNarratorEvents(
   previous: TradingWorkspaceSnapshot,
   current: TradingWorkspaceSnapshot,
 ): MarketNarratorEvent[] {
-  const name = market === 'nifty' ? 'Nifty' : market === 'sensex' ? 'Sensex' :
-    'Bank Nifty';
+  const name = market === 'nifty' ? 'Nifty' : 'Sensex';
   const events: MarketNarratorEvent[] = [];
   const now = current.observedAtUtc;
   const add = (category: NarratorCategory, priority: NarratorPriority, code: string,
@@ -616,7 +615,7 @@ function istMinute(time: string): number {
 }
 
 function isClosedStatus(status: string): boolean {
-  return ['BankNiftyConfirmedTrail', 'TrailingStopHit', 'SL hit', 'Target hit', 'Time exit', 'Emergency exit', 'Trend reversal exit', 'Closed',
+  return ['TrailingStopHit', 'SL hit', 'Target hit', 'Time exit', 'Emergency exit', 'Trend reversal exit', 'Closed',
     'StopLossHit', 'TargetHit', 'FastFailureExit', 'StaleExit', 'TimeExit'].includes(status);
 }
 

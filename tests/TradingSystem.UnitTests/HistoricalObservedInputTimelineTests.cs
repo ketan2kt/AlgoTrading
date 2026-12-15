@@ -11,7 +11,6 @@ public sealed class HistoricalObservedInputTimelineTests
     [Theory]
     [InlineData("nifty", "NIFTY")]
     [InlineData("sensex", "SENSEX")]
-    [InlineData("bank-nifty", "BANKNIFTY")]
     public void InputRevisionsAndProviderIdentitySurviveWithoutUsingDecisionOutcomes(string market, string symbol)
     {
         var inputTape = new ReplayInputTape(); var decisionTape = new ReplayInputTape();

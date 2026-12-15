@@ -6,7 +6,7 @@ namespace TradingSystem.UnitTests;
 public sealed class SwingAutomationPolicyTests
 {
     private static DateTimeOffset At(int hour, int minute = 0, int day = 30) => new(2026,11,day,hour,minute,0,TimeSpan.FromMinutes(330));
-    private static SwingPendingSetup Pending(string market = "BANKNIFTY") => new(new(2026,11,27),
+    private static SwingPendingSetup Pending(string market = "SENSEX") => new(new(2026,11,27),
         new("NSE_FO|123","CE",60000,new(2026,12,29),30,100,70,200,3000,"Candidate",SwingEntryAdmission.PlanFor(market)),
         59000,100,At(9,15),new(2026,11,30),1,70,"BaseRecovery");
     private static SwingExecutableQuote Quote(DateTimeOffset at) => new(100,99,101,600,600,at);
@@ -23,7 +23,7 @@ public sealed class SwingAutomationPolicyTests
     [InlineData(2,65,64,500,0)]
     public void EntrySizeIsCappedToAvailableTwoSidedWholeLots(int configuredLots,int lotSize,long bidSize,long askSize,int expectedLots)
     {Assert.Equal(expectedLots,SwingAutomationPolicy.DepthLimitedLots(configuredLots,lotSize,bidSize,askSize));}
-    [Theory][InlineData("NIFTY","nifty")][InlineData("BANKNIFTY","bank-nifty")][InlineData("SENSEX","sensex")]
+    [Theory][InlineData("NIFTY","nifty")][InlineData("SENSEX","sensex")]
     public void LedgerCannotBeManagedAsIntraday(string market,string desk)
     {Assert.Equal(desk,SwingAutomationPolicy.DeskMarket(market));Assert.Equal("swing-"+desk,SwingAutomationPolicy.LedgerMarket(market));}
     [Fact] public void FreshnessDepthAndWholeLotsAreMandatory()

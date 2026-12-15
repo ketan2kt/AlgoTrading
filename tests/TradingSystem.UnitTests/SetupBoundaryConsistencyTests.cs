@@ -9,7 +9,6 @@ public sealed class SetupBoundaryConsistencyTests
     [Theory]
     [InlineData("nifty", "ema-pullback-continuation", false)]
     [InlineData("sensex", "Sensex persistent directional thesis", false)]
-    [InlineData("bank-nifty", "Bank index directional breakout", true)]
     public void SignalCandlePullbackDoesNotBypassNiftyOrSensexSetup(
         string market, string strategy, bool expected)
     {

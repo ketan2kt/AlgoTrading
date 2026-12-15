@@ -14,7 +14,7 @@ public sealed class HistoricalQuoteArchiveContractTests : IDisposable
         using (var writer = Archive(capacity: 100))
         {
             foreach (var (exchange, market, strike) in new[]
-                     { ("NSE", "NIFTY", 25000), ("BSE", "SENSEX", 82000), ("NSE", "BANKNIFTY", 61000) })
+                     { ("NSE", "NIFTY", 25000), ("BSE", "SENSEX", 82000) })
             foreach (var side in new[] { "CE", "PE" })
             {
                 var primary = Observation() with
@@ -49,7 +49,7 @@ public sealed class HistoricalQuoteArchiveContractTests : IDisposable
         Assert.Equal(expected.Where(row => row.Source == "GrowwFeedSample").OrderBy(row => row.Id),
             recovered.Observations.OrderBy(row => row.Id));
         Assert.True(recovered.HasCaptureGaps);
-        foreach (var (exchange, market) in new[] { ("NSE", "NIFTY"), ("BSE", "SENSEX"), ("NSE", "BANKNIFTY") })
+        foreach (var (exchange, market) in new[] { ("NSE", "NIFTY"), ("BSE", "SENSEX") })
         {
             var symbols = expected.Where(row => row.Request.TradingSymbol.StartsWith(market, StringComparison.Ordinal))
                 .Select(row => row.Request.TradingSymbol).Distinct().ToDictionary(symbol => symbol);
@@ -172,7 +172,6 @@ public sealed class HistoricalQuoteArchiveContractTests : IDisposable
     [Theory]
     [InlineData("NSE", "NIFTY26110322500CE", "NIFTY")]
     [InlineData("BSE", "SENSEX26NOV75000PE", "SENSEX")]
-    [InlineData("NSE", "BANKNIFTY26NOV54000CE", "BANKNIFTY")]
     public async Task RecorderOnlyQuotesRemainVisibleToTimelineAndMarketReaders(string exchange, string symbol, string market)
     {
         var remoteRoot = Path.Combine(directory, "remote");
@@ -256,7 +255,6 @@ public sealed class HistoricalQuoteArchiveContractTests : IDisposable
     [Theory]
     [InlineData("NSE","NIFTY26NOV23000CE")]
     [InlineData("BSE","SENSEX26NOV75000PE")]
-    [InlineData("NSE","BANKNIFTY26NOV54000CE")]
     public async Task TimelineReadsOnlyHeldOptionReceiptsWithoutRetimingThePrice(string exchange,string symbol)
     {
         using var archive=Archive();

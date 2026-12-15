@@ -3,7 +3,7 @@ using TradingSystem.Domain.Trading;
 
 namespace TradingSystem.Application.Execution;
 
-// Existing normal-session Sensex/Bank Nifty decisions, without DB, clock or
+// Existing normal-session Sensex decisions, without DB, clock or
 // broker calls. Evidence acquisition and order placement remain outside.
 public sealed record MarketOptionPositionDecision(string? ExitReason, int PartialQuantity);
 
@@ -26,10 +26,7 @@ public static class MarketOptionPositionPolicy
 
     public static ProfessionalExitPlan ExitPlan(string market, string strategy)
     {
-        var plan = ProfessionalExitPolicy.For(Regime(strategy));
-        return market == "bank-nifty" && strategy == BankNiftyFailedSetupCooldownPolicy.Strategy
-            ? plan with { PartialProfitR = .75m, PartialExitFraction = .40m }
-            : plan;
+        return ProfessionalExitPolicy.For(Regime(strategy));
     }
 
     public static decimal InitialRisk(decimal entry, decimal initialStop) => Math.Abs(entry - initialStop);
@@ -65,7 +62,7 @@ public static class MarketOptionPositionPolicy
         Direction optionDirection, decimal entry, decimal current, decimal existingStop,
         bool protectProfitable, decimal lockFraction, decimal tickSize)
     {
-        if (market is not ("sensex" or "bank-nifty") || !invalidation.ShouldExit)
+        if (market is not ("sensex") || !invalidation.ShouldExit)
             return (false, false, existingStop);
         var favourable = optionDirection == Direction.Buy ? current - entry : entry - current;
         if (favourable <= 0m || !protectProfitable) return (true, false, existingStop);

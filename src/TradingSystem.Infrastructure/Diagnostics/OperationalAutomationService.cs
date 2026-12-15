@@ -103,7 +103,7 @@ internal sealed class OperationalAutomationService(
             }
         }
 
-        foreach (var market in new[] { "nifty", "sensex", "bank-nifty" })
+        foreach (var market in new[] { "nifty", "sensex" })
         {
             var previousRuns = db.MarketStrategyAudits.AsNoTracking().Where(value =>
                     value.Market == market && value.Outcome == outcome &&
@@ -114,7 +114,7 @@ internal sealed class OperationalAutomationService(
             {
                 "nifty" => "NIFTY",
                 "sensex" => "SENSEX",
-                _ => "BANKNIFTY"
+                _ => throw new InvalidOperationException("Unsupported automation market.")
             };
             var instrumentId = await db.Instruments.AsNoTracking()
                 .Where(value => value.TradingSymbol == underlyingSymbol)

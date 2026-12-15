@@ -6,7 +6,7 @@ namespace TradingSystem.Application.Execution;
 
 public sealed record HistoricalNormalPolicyConfiguration(int CandleIntervalSeconds,
     int MinimumSignalCandles, int MinimumFutureCandles, TimeOnly OpeningRangeEnd,
-    int NiftyLots, int BankNiftyLots, decimal BankNiftyStopPercent,
+    int NiftyLots,
     NiftyOptionSelectionOptions NiftySelection, NiftyOptionAdmissionSettings NiftyAdmission,
     HistoricalNiftyExitSettings NiftyExits, HistoricalSensexEntrySettings SensexEntry,
     HistoricalMarketOptionExitSettings MarketExits, MarketRegimeOptions Regime,
@@ -33,8 +33,7 @@ public sealed class HistoricalNormalPolicyFactory
             configuration.NiftyExits.CandleIntervalSeconds != configuration.CandleIntervalSeconds ||
             configuration.MarketExits.CandleIntervalSeconds != configuration.CandleIntervalSeconds ||
             configuration.SensexEntry.IntervalSeconds != configuration.CandleIntervalSeconds ||
-            configuration.NiftyLots is < 1 or > 100 || configuration.BankNiftyLots is < 1 or > 100 ||
-            configuration.BankNiftyStopPercent is <= 0m or > 75m ||
+            configuration.NiftyLots is < 1 or > 100 ||
             configuration.SensexEntry.Lots is < 1 or > 100)
             throw new ArgumentException("Invalid frozen normal replay configuration.", nameof(configuration));
     }
@@ -62,12 +61,6 @@ public sealed class HistoricalNormalPolicyFactory
                 new HistoricalMarketOptionPositionPolicy(new HistoricalSensexSignalPolicy(
                     slice.UnderlyingInstrumentId, date, future, settings.SensexEntry, contracts, slice.PriorSensexThesis),
                     "sensex", "SENSEX", settings.MarketExits, contracts),
-            "BANKNIFTY" => new HistoricalMarketOptionPositionPolicy(new HistoricalBankNiftySignalPolicy(
-                slice.UnderlyingInstrumentId, date, settings.CandleIntervalSeconds,
-                settings.NiftyAdmission.EntryWindowStart, settings.NiftyAdmission.EntryCutoff,
-                settings.BankNiftyLots, contracts, settings.BankNiftyStopPercent,
-                settings.NiftyAdmission.MaximumOptionQuoteAgeSeconds, settings.MarketExits.ForcedExit),
-                "bank-nifty", "BANKNIFTY", settings.MarketExits, contracts),
             _ => throw new ArgumentException("Required normal-policy market inputs are absent.", nameof(slice))
         };
         var maximumQuoteAge = slice.Session.IndexSymbol == "NIFTY"

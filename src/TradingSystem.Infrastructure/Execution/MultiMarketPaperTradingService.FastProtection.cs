@@ -13,6 +13,7 @@ internal sealed partial class MultiMarketPaperTradingService
 {
     internal async Task<bool> ProtectCommittedStopsAsync(string market, CancellationToken token)
     {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(market, TradingMarketCatalog.Sensex.Code);
         var local = timeProvider.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5));
         if (local.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
             TimeOnly.FromDateTime(local.DateTime) < new TimeOnly(9, 15) ||
@@ -32,24 +33,11 @@ internal sealed partial class MultiMarketPaperTradingService
             quotes.WatchHeld(market, contract, timeProvider.GetUtcNow());
             if (!quotes.TryGet(contract, timeProvider.GetUtcNow(), out var quote, position.OpenedAtUtc)) continue;
             var now = timeProvider.GetUtcNow();
-            var price = quote.LastPrice; // Existing Sensex/Bank paper exit convention.
+            var price = quote.LastPrice; // Existing Sensex paper exit convention.
             var stopHit = position.Direction == Direction.Buy ? price <= position.StopLoss : price >= position.StopLoss;
-            var positiveFloorHit = false;
-            if (!stopHit && position.BankNiftyTrailFloorNet is > 0m &&
-                BankNiftyConfirmedTrail.Applies(market, position.Strategy) && position.InitialStopLoss is > 0m)
-            {
-                var source = GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds)!.Value;
-                var direction = instrument.Type == InstrumentType.PutOption ? Direction.Sell : Direction.Buy;
-                positiveFloorHit = BankNiftyConfirmedTrail.Evaluate(new(Floor: position.BankNiftyTrailFloorNet),
-                    position.OpenedAtUtc, now, direction, position.EntryPrice,
-                    Math.Abs(position.EntryPrice - position.InitialStopLoss.Value), instrument.LotSize,
-                    position.RemainingQuantity, position.RealisedPnl,
-                    new(quote.BidPrice!.Value, quote.OfferPrice!.Value, quote.BidQuantity!.Value, now, source)).Exit;
-            }
-            if (!stopHit && !positiveFloorHit) continue;
+            if (!stopHit) continue;
             var manual = await ManualTradeExitRequest.ExistsAsync(db, market, position.Id, token);
-            var reason = manual ? "ManualExit" : stopHit ? "StopLossHit" : BankNiftyConfirmedTrail.ExitReason;
-            if (positiveFloorHit && !stopHit && !manual) price = quote.BidPrice!.Value;
+            var reason = manual ? "ManualExit" : "StopLossHit";
             var units = position.RemainingQuantity;
             var stop = position.StopLoss;
             var costs = PaperTradingCostModel.CalculateOptionCharges([
@@ -68,7 +56,6 @@ internal sealed partial class MultiMarketPaperTradingService
             await db.SaveChangesAsync(token);
             liveWakeSignal.Notify();
             favourablePriceByPosition.TryRemove(position.Id, out _);
-            bankTrailSamples.TryRemove(position.Id, out _);
             // Audit I/O follows the durable close, never delays its trigger.
         }
         return active.Length > 0;

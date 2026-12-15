@@ -20,8 +20,6 @@ public class OptionPremiumResponseTests
 
     [Theory]
     [InlineData("nifty", InstrumentType.PutOption, -1)]
-    [InlineData("bank-nifty", InstrumentType.PutOption, -1)]
-    [InlineData("bank-nifty", InstrumentType.CallOption, 1)]
     public void BothSidesUseTheSameCompletedFiveMinuteComparison(string market, InstrumentType type, int sign)
     {
         var w = OptionPremiumResponsePolicy.Prepare(market, type, Bars(sign), 60, End)!;

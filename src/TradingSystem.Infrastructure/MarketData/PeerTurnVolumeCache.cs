@@ -44,29 +44,6 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
         }
     }
 
-    // All five series must cover the same 12 consecutive completed, traded
-    // minutes. Missing or conflicting prices are not votes for either side.
-    internal int? FallingBanks(DateTimeOffset end)
-    {
-        var now = clock.GetUtcNow();
-        if (end > now || now >= end.AddMinutes(1)) return null;
-        var count = 0;
-        lock (sync)
-        {
-            for (var i = 0; i < PeerTurnAbsorptionPolicy.Banks; i++)
-            {
-                var series = volumes[Keys[i]];
-                for (var j = 1; j <= 12; j++)
-                    if (!series.TryGetValue(end.AddMinutes(-j), out var row) || row.Volume <= 0) return null;
-                var latest = series[end.AddMinutes(-1)].Close;
-                var previous = series[end.AddMinutes(-2)].Close;
-                if (latest is not > 0 || previous is not > 0) return null;
-                if (latest < previous) count++;
-            }
-        }
-        return count;
-    }
-
     internal readonly record struct Reading(bool Rejected, int Count, int First, int Last)
     {
         internal string Reason => FormattableString.Invariant(
@@ -78,7 +55,6 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
         var count = (market, route) switch
         {
             ("nifty", NiftyPeerTurnEntryPolicy.Id) => PeerTurnAbsorptionPolicy.Leaders,
-            ("bank-nifty", BankNiftyEntrySelectionPolicy.RepeatedPeerTurn) => PeerTurnAbsorptionPolicy.Banks,
             _ => 0
         };
         if (count == 0 || bars.Count < 5) return null;

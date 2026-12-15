@@ -19,8 +19,8 @@ public sealed class HistoricalFeedLifecycleTests : IDisposable
     private static readonly DateTimeOffset Start = new(2026, 11, 6, 9, 0, 0, TimeSpan.FromHours(5.5));
     private static readonly HistoricalFeedInstrument[] Plan = [
         new("NIFTY", "NSE", "CASH", "1", "NIFTY", InstrumentType.Index, null, null, 1, 0),
-        new("SENSEX", "BSE", "CASH", "2", "SENSEX", InstrumentType.Index, null, null, 1, 0),
-        new("BANKNIFTY", "NSE", "CASH", "3", "BANKNIFTY", InstrumentType.Index, null, null, 1, 0)];
+        new("SENSEX", "BSE", "CASH", "2", "SENSEX", InstrumentType.Index, null, null, 1, 0)
+    ];
 
     [Fact]
     public void ReconnectRetriesPromptlyButRepeatedAuthorizationFailuresAreBackedOff()
@@ -32,7 +32,7 @@ public sealed class HistoricalFeedLifecycleTests : IDisposable
     }
 
     [Fact]
-    public async Task PreSessionContractCoverageIsPersistedAndExposedForAllThreeMarkets()
+    public async Task PreSessionContractCoverageIsPersistedAndExposedForBothMarkets()
     {
         var clock = new ManualClock(Start);
         var transport = new Transport(clock);
@@ -57,7 +57,7 @@ public sealed class HistoricalFeedLifecycleTests : IDisposable
         clock.Advance(TimeSpan.FromSeconds(5));
         await UntilAsync(() => ReadManifest()?.ContractPreflight?.Ready == true);
         Assert.True(pulse.Read(Date, true).ContractPreflight!.Ready);
-        Assert.Equal(3, ReadManifest()!.ContractPreflight!.Markets.Count);
+        Assert.Equal(2, ReadManifest()!.ContractPreflight!.Markets.Count);
         Assert.Equal(RegularOptionContractSelector.Version, ReadManifest()!.ContractSelectionVersion);
         lifetime.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => recording);
@@ -119,7 +119,7 @@ public sealed class HistoricalFeedLifecycleTests : IDisposable
             Start.AddMinutes(15), Start.AddHours(6.5), CancellationToken.None);
         Assert.NotNull(restored);
         Assert.False(restored.HasGaps);
-        Assert.Equal(3, restored.Instruments.Count);
+        Assert.Equal(2, restored.Instruments.Count);
         // A later incomplete attempt must not hide the complete one, and an
         // incomplete manifest must never be promoted by ReadEvidenceAsync.
         var interrupted = restored with { StartedAtUtc = Start.AddHours(7), HasGaps = true,
@@ -217,7 +217,7 @@ public sealed class HistoricalFeedLifecycleTests : IDisposable
         new(services.GetRequiredService<IServiceScopeFactory>(), transport, archive,
             Options.Create(new HistoricalFeedCaptureOptions()), clock, pulse, NullLogger<GrowwHistoricalFeedCaptureService>.Instance);
     private static SessionPolicyReceipt Receipt() => SessionPolicyReceipt.Create(Date, Start, Guid.NewGuid().ToString("N"),
-        new HistoricalNormalPolicyConfiguration(60, 4, 2, new(9, 30), 5, 5, 10m, new(),
+        new HistoricalNormalPolicyConfiguration(60, 4, 2, new(9, 30), 5, new(),
             new(true, 1.5m, 500m, 100m, 100m, 10m, 1m, 8, 100_000m, 1_000_000m, 100_000m,
                 new(9, 15), new(15, 0), new(15, 15), 5, 5, true, .35m, 1m, .6m),
             new(new(15, 15), true, true, true, true, .6m, true, .55m, 3, true, .8m, 5, 5, 60),

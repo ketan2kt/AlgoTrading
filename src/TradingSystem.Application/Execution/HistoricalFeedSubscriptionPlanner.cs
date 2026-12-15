@@ -8,7 +8,7 @@ public sealed record HistoricalFeedInstrument(string Market, string Exchange, st
 
 public static class HistoricalFeedSubscriptionPlanner
 {
-    private static readonly string[] Markets = ["NIFTY", "SENSEX", "BANKNIFTY"];
+    private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     // Prefer the full selected expiry. If it exceeds the broker limit, use a
     // deterministic pre-session band, never a corridor chosen after the session.
     public static IReadOnlyList<HistoricalFeedInstrument> Select(DateOnly tradingDate,
@@ -24,7 +24,6 @@ public static class HistoricalFeedSubscriptionPlanner
             var index = rows.SingleOrDefault(value => value.Type == InstrumentType.Index)
                 ?? throw new InvalidOperationException("A normal index is missing from the streaming master.");
             selected.Add(index);
-            if (market != "BANKNIFTY")
                 selected.Add(rows.Where(value => value.Type == InstrumentType.Future && value.ExpiryDate >= tradingDate)
                     .OrderBy(value => value.ExpiryDate).ThenBy(value => value.TradingSymbol, StringComparer.Ordinal).FirstOrDefault()
                     ?? throw new InvalidOperationException("A required confirmation future is missing from the streaming master."));
@@ -50,9 +49,9 @@ public static class HistoricalFeedSubscriptionPlanner
         {
             if (preSessionAnchors is null || Markets.Any(
                     market => !preSessionAnchors.TryGetValue(market, out var anchor) || anchor <= 0m))
-                throw new InvalidOperationException("Replay capture exceeds the subscription budget and requires all three pre-session price anchors.");
+                throw new InvalidOperationException("Replay capture exceeds the subscription budget and requires both pre-session price anchors.");
             var mandatory = selected.Where(value => value.Type is InstrumentType.Index or InstrumentType.Future).ToList();
-            var pairsPerMarket = (maximumInstruments - mandatory.Count) / 6;
+            var pairsPerMarket = (maximumInstruments - mandatory.Count) / (2 * Markets.Length);
             if (pairsPerMarket < 3) throw new InvalidOperationException("Replay subscription budget cannot cover three near-ATM strike bands.");
             foreach (var market in Markets)
             {

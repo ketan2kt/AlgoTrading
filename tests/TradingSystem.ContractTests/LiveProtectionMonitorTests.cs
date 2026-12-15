@@ -18,7 +18,7 @@ public class LiveProtectionMonitorTests
     }
     private static readonly DateTimeOffset Now=new(2026,11,5,6,0,0,TimeSpan.Zero);
     private static LiveExecutionIntent Open(){
-        var i=new LiveExecutionIntent(Guid.NewGuid(),"MARKET_POSITION",Guid.NewGuid(),"BANK-NIFTY",Guid.NewGuid(),
+        var i=new LiveExecutionIntent(Guid.NewGuid(),"MARKET_POSITION",Guid.NewGuid(),"SENSEX",Guid.NewGuid(),
             Direction.Buy,150,100,90,115,"test",Now.AddMinutes(-2));
         i.Filled(150,100);i.Protected("stop",Now.AddMinutes(-1));return i;
     }
@@ -29,7 +29,7 @@ public class LiveProtectionMonitorTests
     [InlineData("stop",150,89,"Stop price mismatch")]
     public void RequiresSameOrderPriceAndQuantity(string order,int qty,int price,string finding){
         var i=Open();
-        var row=EfLiveProtectionMonitor.Assess(i,"BANKNIFTY",90,150,null,
+        var row=EfLiveProtectionMonitor.Assess(i,"SENSEX",90,150,null,
             [new(i.SourceId,Now.AddSeconds(-3),StopComparison.Kind.Ack,price,qty,order)],Now);
         Assert.Equal(finding,row.Finding);Assert.Equal(finding!="Last confirmed match",row.NeedsAttention);
     }
