@@ -101,7 +101,8 @@ internal sealed partial class WorkspaceFuturesStream(IServiceScopeFactory scopes
                         () => pressure.Reset("Groww"),
                         _ => failures = 0, (instrument, kind, at) => pressure.InvalidateGroww(instrument.Market, kind, at),
                         AddMissingAsync, token, (instrument, kind, at) =>
-                            pressure.Renew(instrument.Market, instrument.TradingSymbol, "Groww", kind, at));
+                            pressure.Renew(instrument.Market, instrument.TradingSymbol, "Groww", kind, at),
+                        pressure.QuietGroww);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
@@ -117,7 +118,8 @@ internal sealed partial class WorkspaceFuturesStream(IServiceScopeFactory scopes
         if (kind == "depth")
             pressure.Observe(instrument.Market, instrument.TradingSymbol, "Groww", received,
                 null, null, null, null, point.SourceAtUtc, point.BidQuantity > 0 ? point.Bid : null,
-                point.OfferQuantity > 0 ? point.Offer : null);
+                point.OfferQuantity > 0 ? point.Offer : null,
+                bidSize: point.BidQuantity, askSize: point.OfferQuantity);
         else if (kind == "price")
             pressure.Observe(instrument.Market, instrument.TradingSymbol, "Groww", received,
                 point.SourceAtUtc, point.Last, point.Volume, null, null, null, null, instrument.LotSize);

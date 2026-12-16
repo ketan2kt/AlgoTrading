@@ -11,6 +11,19 @@ public sealed class PaperDataFallbackTests
     private static readonly DateTimeOffset At = new(2026, 11, 16, 5, 0, 0, TimeSpan.Zero);
 
     [Theory]
+    [InlineData("NSE", "NIFTY")]
+    [InlineData("BSE", "SENSEX")]
+    public void RootCashSymbolsUseTheSameFallbackAndRejectStaleMinutes(string exchange, string symbol)
+    {
+        var cash = $"{exchange}-{symbol}";
+        Assert.Equal(symbol, PaperMarketDataGateway.Market(cash));
+        Assert.Equal(symbol, PaperMarketDataGateway.Market(cash + "-29Dec26-FUT"));
+        Assert.Null(PaperMarketDataGateway.Market(cash + "OTHER"));
+        var request = new GrowwHistoricalCandleRequest(exchange, "CASH", cash, At.AddHours(-1), At, "1minute");
+        Assert.Throws<GrowwApiException>(() => PaperMarketDataGateway.ValidateCurrentHistory(request, new([], null, 1), At));
+    }
+
+    [Theory]
     [InlineData("NIFTY")]
     [InlineData("SENSEX")]
     public void SuccessfulButStaleHistoryTriggersFallbackForEveryIndex(string symbol)

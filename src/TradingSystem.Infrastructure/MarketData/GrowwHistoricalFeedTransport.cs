@@ -50,7 +50,8 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
         Action onGap, Action<DateTimeOffset> onSubscribed,
         Action<HistoricalFeedInstrument, string, DateTimeOffset> onInvalidPoint,
         Func<CancellationToken, Task<HistoricalFeedInstrument[]>>? addMissingFutures, CancellationToken cancellationToken,
-        Action<HistoricalFeedInstrument, string, DateTimeOffset>? onRenewal = null)
+        Action<HistoricalFeedInstrument, string, DateTimeOffset>? onRenewal = null,
+        Func<HistoricalFeedInstrument, DateTimeOffset, bool>? quietPrice = null)
     {
         _ = SubscriptionCount(instruments); // Fail before auth or any partial subscription.
         using var key = KeyPair.CreatePair(PrefixByte.User);
@@ -84,7 +85,7 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
             while (await tick.WaitForNextTickAsync(lifetime.Token))
             {
                 // Late contract discovery must not disconnect or clear a warm peer.
-                if (addMissingFutures != null && groups.Count < 6 && clock.GetUtcNow() >= retryMissing)
+                if (addMissingFutures != null && groups.Count < 2 * DerivativeChannels.Length && clock.GetUtcNow() >= retryMissing)
                 {
                     var extra = await addMissingFutures(lifetime.Token);
                     retryMissing = clock.GetUtcNow().AddSeconds(30);
@@ -97,6 +98,8 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
                 foreach (var group in groups)
                 {
                     var now = clock.GetUtcNow();
+                    if (group.Pressure && group.Kind == "price" &&
+                        quietPrice?.Invoke(group.Instruments[0], now) == true) continue;
                     if (group.Recovery?.TryStartRenewal(group.Pressure ? group.Opened : subscribed, now) != true) continue;
                     if (logger is not null) RenewingOptionChannel(logger, group.Instruments[0].Market, group.Kind, null);
                     // Release old subjects first: never use a second connection or

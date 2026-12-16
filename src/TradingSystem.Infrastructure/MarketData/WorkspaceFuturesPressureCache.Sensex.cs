@@ -47,7 +47,14 @@ internal sealed partial class WorkspaceFuturesPressureCache
     internal void StartLeg(SensexPressureLeg leg)
     {
         lock (gate)
-            optionSeries[leg.Key] = (leg, new Series(leg.Label, clock.GetUtcNow().ToOffset(India).Date, "Upstox"));
+        {
+            // The watchdog already withdrew invalid depth. A resubscription to the
+            // same contract must keep the previous counter and completed minutes.
+            var date = clock.GetUtcNow().ToOffset(India).Date;
+            if (optionSeries.TryGetValue(leg.Key, out var current) &&
+                current.Leg == leg && current.Data.Date == date) return;
+            optionSeries[leg.Key] = (leg, new Series(leg.Label, date, "Upstox"));
+        }
     }
 
     internal void StopLeg(SensexPressureLeg leg)

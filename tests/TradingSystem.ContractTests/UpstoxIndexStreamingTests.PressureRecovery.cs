@@ -135,6 +135,159 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.False(cache.Decision(market, clock.Now).UpstoxReady);
     }
 
+    [Theory]
+    [InlineData("nifty", "quiet")]
+    [InlineData("sensex", "quiet")]
+    [InlineData("nifty", "missed")]
+    [InlineData("sensex", "missed")]
+    [InlineData("nifty", "frozen")]
+    [InlineData("sensex", "frozen")]
+    [InlineData("nifty", "disconnect")]
+    [InlineData("sensex", "disconnect")]
+    [InlineData("nifty", "stale")]
+    [InlineData("sensex", "stale")]
+    public void QuietBookConfirmsContinuityNotTrades(string market, string scenario)
+    {
+        var clock = new Clock();
+        var cache = new WorkspaceFuturesPressureCache(clock);
+        var contracts = new ThreeFutures().Subscriptions();
+        var (key, contract) = contracts.Single(p => p.Value.Market == market);
+        var f = Future(market);
+        var seen = new Dictionary<string, DateTimeOffset>();
+        var trade = At.AddSeconds(-5);
+        var volume = 100 * f.LotSize;
+        for (int i = -5; i < 300; i++)
+        {
+            var now = clock.Now = At.AddSeconds(i);
+            var quiet = i % 60 is >= 10 and < 23 || scenario == "stale" && i >= 290;
+            if (!quiet)
+            {
+                trade = now;
+                volume += f.LotSize * (i % 60 == 23 && scenario == "missed" ? 2 : 1);
+            }
+            if (quiet && scenario == "disconnect") continue;
+            var size = quiet && scenario == "frozen" ? 10 : 10 + i % 2;
+            UpstoxIndexStreamCodec.ObserveFutures(FullFrame(now, key, 99, volume, f.LotSize,
+                trade, size), now, contracts, cache, seen);
+            if (!quiet) WorkspaceFuturesStream.ObserveGroww(cache, f, "price",
+                new(now,99,volume,null,null,null,null,null),now);
+            WorkspaceFuturesStream.ObserveGroww(cache, f, "depth",
+                new(now,null,null,null,99,size,101,10),now);
+            if (i == 21)
+            {
+                Assert.Equal(trade,seen[key]);
+                Assert.Equal(scenario != "frozen",cache.QuietUpstox(contract,now));
+                Assert.Equal(scenario != "frozen",cache.QuietGroww(f,now));
+                Assert.Null(cache.Read(market));
+            }
+        }
+        var end = clock.Now = At.AddMinutes(5);
+        var d = cache.Decision(market,end);
+        Assert.Equal(scenario == "quiet",d.UpstoxReady);
+        Assert.Equal(scenario == "quiet",d.GrowwReady);
+        foreach (var provider in new[] { "Upstox","Groww" })
+        {
+            var minute = cache.Inspect(market,provider,end);
+            Assert.Equal(scenario is "quiet" or "stale" ? 1 : 0, minute.VerifiedPauses);
+            if (scenario == "quiet")
+            {
+                Assert.Equal(47,minute.Samples);
+                Assert.Equal(100,minute.ClassifiedPercent);
+            }
+            else if (scenario == "stale") Assert.Equal("StaleTrade",minute.State);
+            else Assert.Equal("TradeGapOverEightSeconds",minute.Detail);
+        }
+        clock.Now = end.AddMilliseconds(12001);
+        Assert.Null(cache.AtClose(market,end));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SparseSevenMinuteRunNeedsContinuousBooksEvenWithEnoughPrintsAndCoverage(bool loseBook)
+    {
+        // Observed sample counts, coverage percentages and decision offsets (16 Dec,
+        // 13:37–13:43 IST). Synthetic timing and size, not reconstructed executions.
+        int[] samples = [16, 12, 9, 8, 9, 8, 8];
+        int[] coverage = [40, 44, 78, 61, 64, 76, 60];
+        int[] delay = [6113, 1084, 2941, 770, 2709, 2979, 2725];
+        var clock = new Clock();
+        var cache = new WorkspaceFuturesPressureCache(clock);
+        var contracts = new ThreeFutures().Subscriptions();
+        var lot = Future("nifty").LotSize;
+        var start = At.AddMinutes(126);
+        var last = start.AddSeconds(-1);
+        var volume = 100 * lot;
+        int qty = lot, price = 101, ready = 0;
+        void Send(DateTimeOffset now, int size) => UpstoxIndexStreamCodec.ObserveFutures(
+            FullFrame(now, "NSE_FO|123", price, volume, qty, last, size),now,contracts,cache);
+        Send(last, 10);
+        for (int minute = 0; minute < samples.Length; minute++)
+        {
+            var open = start.AddMinutes(minute);
+            var count = samples[minute];
+            int printed = 0;
+            for (int second = 0; second < 60; second++)
+            {
+                var now = open.AddSeconds(second);
+                if (loseBook && minute == 3 && second is >= 1 and < 12) continue;
+                if (second == 0)
+                {
+                    last = now;
+                    price = 100; // Inside spread, included only in the denominator.
+                    qty = (100 - coverage[minute]) * lot;
+                    volume += qty;
+                }
+                else if (second == 13 + printed * 46 / (count - 1))
+                {
+                    last = now;
+                    price = 101;
+                    qty = (++printed == count ? coverage[minute] - count + 1 : 1) * lot;
+                    volume += qty;
+                }
+                Send(now,100 + second);
+            }
+            var end = open.AddMinutes(1);
+            clock.Now = end.AddMilliseconds(delay[minute]);
+            var health = cache.Inspect("nifty","Upstox",end);
+            Assert.Equal(count,health.Samples);
+            Assert.Equal(coverage[minute],health.ClassifiedPercent);
+            if (cache.Decision("nifty",end).UpstoxReady) ready++;
+        }
+        Assert.Equal(loseBook ? 0 : 3, ready);
+    }
+
+    [Fact]
+    public void AQuietBookCannotKeepAChangedOrConflictingContractAlive()
+    {
+        var clock = new Clock();
+        var cache = new WorkspaceFuturesPressureCache(clock);
+        var f = Future("nifty");
+        var contract = new FuturesDisplayContract(f.Market, f.TradingSymbol);
+        var contracts = new ThreeFutures().Subscriptions();
+        const string key = "NSE_FO|123";
+        for (int i = 0; i <= 35; i++)
+        {
+            var time = clock.Now = At.AddSeconds(i);
+            var count = (100 + Math.Min(i,3)) * f.LotSize;
+            UpstoxIndexStreamCodec.ObserveFutures(
+                FullFrame(time,key,99,count,f.LotSize,At.AddSeconds(Math.Min(i,3)),10+i),
+                time,contracts,cache);
+            if (i <= 3) GrowwTick(cache,f,time,count);
+            else WorkspaceFuturesStream.ObserveGroww(cache,f,"depth",
+                new(time,null,null,null,99,10+i,101,10),time);
+        }
+        Assert.True(cache.QuietUpstox(contract,clock.Now));
+        Assert.True(cache.QuietGroww(f,clock.Now));
+        Assert.False(cache.QuietUpstox(contract with { Symbol = "NIFTY27JANFUT" },clock.Now));
+        Assert.False(cache.QuietGroww(f,clock.Now.AddSeconds(5)));
+        var now = clock.Now.AddSeconds(1);
+        // A newer trade timestamp with the same counter is inconsistent, not quiet.
+        UpstoxIndexStreamCodec.ObserveFutures(FullFrame(now,key,99,103*f.LotSize,f.LotSize),now,contracts,cache);
+        Assert.False(cache.QuietUpstox(contract,now));
+        Assert.False(cache.QuietGroww(f,now));
+    }
+
     [Fact]
     public void SensexCloseDisplacesCachedResponseAndMissingMinuteGetsOneTimelyRetry()
     {

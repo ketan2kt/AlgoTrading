@@ -121,7 +121,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                     continue;
                 }
                 stage = "HistoryImport";
-                if (await RefreshPairAsync(market, future, index, provider, start, now,
+                if (await RefreshPairAsync(db, market, future, index, provider, start, now,
                     scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>(), timeout.Token, bootstrap)
                     && PaperDataSource.Of(gateway, market.Code) == provider)
                 {
@@ -141,18 +141,23 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     private static string FailureType(Exception error) =>
         error is OperationCanceledException or TimeoutException ? "Timeout" : "Failed";
 
-    private async Task<bool> RefreshPairAsync(TradingMarketDefinition market, Instrument future, Instrument? index,
+    private async Task<bool> RefreshPairAsync(TradingDbContext db, TradingMarketDefinition market,
+        Instrument future, Instrument? index,
         string provider, DateTimeOffset start, DateTimeOffset now, GrowwHistoricalCandleImporter importer,
         CancellationToken token, bool bootstrap = false)
     {
         timings.Requested(market.Code, provider, now);
-        async Task<GrowwHistoricalCandles> Fetch(string segment, string symbol)
+        var expected = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(-1);
+        async Task<GrowwHistoricalCandles> Fetch(string segment, string symbol, bool repair = false)
         {
             GrowwHistoricalCandles result;
             try
             {
-                result = await gateway.GetHistoricalCandlesAsync(new(market.Exchange, segment,
-                    symbol, bootstrap && segment == "CASH" ? start.AddDays(-7) : start, now, "1minute"), token);
+                var from = repair ? expected : bootstrap && segment == "CASH" ? start.AddDays(-7) : start;
+                var request = new GrowwHistoricalCandleRequest(market.Exchange, segment, symbol, from, now, "1minute");
+                result = repair && gateway is PaperMarketDataGateway paper
+                    ? await paper.ReadNativeHistoryAsync(provider, request, token)
+                    : await gateway.GetHistoricalCandlesAsync(request, token);
             }
             catch (Exception error)
             {
@@ -175,13 +180,43 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             indexHistory != null && (indexHistory.Source != provider || indexHistory.IntervalInMinutes != 1)) return false;
         // Persist futures first, so observing the new spot never implies a future from the other source.
         await importer.ImportAsync(future, history, now, token);
-        var expected = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(-1);
         bool Current(GrowwHistoricalCandles bars) => bars.Candles.Any(x =>
             GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == expected);
         var active = Current(history);
-        timings.Record(market.Code, provider, now, spot: false, saved: true, current: active);
-        if (indexHistory == null) return active;
-        await importer.ImportAsync(index!, indexHistory, now, token);
+        if (indexHistory != null || !active)
+            timings.Record(market.Code, provider, now, spot: false, saved: true, current: active);
+        if (indexHistory == null)
+        {
+            // Groww normally closes cash bars on the next quote. Never declare the
+            // pair ready on futures alone when that quote is delayed or absent.
+            if (!active || PaperDataSource.Of(gateway, market.Code) != provider) return false;
+            var cash = await db.Instruments.AsNoTracking().Where(i => i.Exchange == market.Exchange &&
+                    i.Type == InstrumentType.Index && i.IsActive && i.TradingSymbol == market.UnderlyingSymbol)
+                .Select(i => new
+                {
+                    Instrument = i,
+                    Stored = db.Candles.Any(c => c.InstrumentId == i.Id && c.IntervalSeconds == 60 &&
+                        c.Source == provider && c.OpenTimeUtc == expected)
+                }).SingleOrDefaultAsync(token);
+            // Publish readiness only after the cash lookup. If a repair is needed,
+            // mark it outstanding before publishing the futures completion.
+            if (cash?.Stored != true) timings.RequestSpot(market.Code, provider, now);
+            timings.Record(market.Code, provider, now, spot: false, saved: true, current: true);
+            if (cash?.Stored == true) return true;
+            index = cash?.Instrument;
+            if (index?.GrowwSymbol == null)
+            {
+                timings.Failed(market.Code,provider,now,"MissingIndexInstrument");
+                return false;
+            }
+            indexHistory = await Fetch("CASH", index.GrowwSymbol, repair: true);
+            if (indexHistory.Source != provider || indexHistory.IntervalInMinutes != 1 ||
+                PaperDataSource.Of(gateway,market.Code) != provider) return false;
+        }
+        if (spot == null)
+            await importer.ImportAsync(index!, indexHistory, now, token, expected, expected.AddMinutes(1));
+        else
+            await importer.ImportAsync(index!, indexHistory, now, token);
         var currentSpot = Current(indexHistory);
         timings.Record(market.Code, provider, now, spot: true, saved: true, current: currentSpot);
         return active && currentSpot;

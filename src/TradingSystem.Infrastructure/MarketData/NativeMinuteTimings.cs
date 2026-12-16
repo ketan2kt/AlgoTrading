@@ -21,6 +21,11 @@ internal sealed record NativeMinuteAttempt(int BeganMs, int? RequestedMs)
 internal sealed record NativeMinuteTrace(string Provider, DateTimeOffset EndUtc,
     NativeMinuteAttempt First, NativeMinuteAttempt? Retry = null)
 {
+    // Snapshot only the other route's timings for this same close. No candle,
+    // price or eligibility is ever transferred between providers.
+    public string? OtherProvider { get; init; }
+    public int? OtherStartedMs { get; init; }
+    public string? OtherOutcome { get; init; }
     public string Stage
     {
         get
@@ -28,7 +33,12 @@ internal sealed record NativeMinuteTrace(string Provider, DateTimeOffset EndUtc,
             var last = Retry ?? First;
             var limit = FuturesPressureEntryPolicy.Validity.TotalMilliseconds;
             if (last.ProviderMismatch) return "ProviderChanged";
-            if (last.BeganMs > limit) return Retry == null ? "LateWorkerStart" : "RetryStartedLate";
+            if (last.BeganMs > limit)
+            {
+                if (First.ProviderMismatch && First.BeganMs <= limit) return "ProviderChanged";
+                if (OtherStartedMs <= limit) return "LateProviderSwitch";
+                return Retry == null ? "LateWorkerStart" : "RetryStartedLate";
+            }
             if (last.Failure != null && last.FailureMs <= limit) return last.Failure;
             if (last.RequestedMs is null || last.RequestedMs > limit) return "InstrumentLookupLate";
             if (last.FutureReturnedMs is null || last.FutureReturnedMs > limit) return "FuturesHistoryPendingAtDeadline";
@@ -67,6 +77,9 @@ internal sealed class NativeMinuteTimings(TimeProvider clock)
     internal void Requested(string market, string provider, DateTimeOffset began) =>
         Update(market, provider, began, (a, at) => a with { RequestedMs = at });
 
+    internal void RequestSpot(string market, string provider, DateTimeOffset began) =>
+        Update(market, provider, began, (a, _) => a with { RequestedSpot = true });
+
     internal void Failed(string market, string provider, DateTimeOffset began, string reason) =>
         Update(market, provider, began, (a, at) => a.Failure != null ? a : a with { Failure = reason, FailureMs = at });
 
@@ -97,6 +110,14 @@ internal sealed class NativeMinuteTimings(TimeProvider clock)
     internal NativeMinuteTrace? Read(string market, string provider, DateTimeOffset end)
     {
         lock (sync)
-            return latest.TryGetValue((market,provider), out var trace) && trace.EndUtc == end ? trace : null;
+        {
+            if (!latest.TryGetValue((market,provider), out var trace) || trace.EndUtc != end) return null;
+            var peer = provider == "Groww" ? "Upstox" : "Groww";
+            if (!latest.TryGetValue((market,peer), out var other) || other.EndUtc != end) return trace;
+            return trace with
+            {
+                OtherProvider = peer, OtherStartedMs = other.First.BeganMs, OtherOutcome = other.Stage
+            };
+        }
     }
 }

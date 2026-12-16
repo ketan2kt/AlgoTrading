@@ -74,8 +74,13 @@ public sealed partial class UpstoxIndexStreamingTests
                     var buy = (dir > 0) != leg.IsPut;
                     if (fault == "turn" && second is >= 180 and < 240) buy = !buy;
                     if (fault == "bothBuy" || test && fault == "conflict") buy = true;
-                    var volume = (second + 500) * (test && fault == "batched" ? 60 : 20);
-                    UpstoxIndexStreamCodec.ObserveFutures(FullFrame(at, leg.Key, buy ? 101 : 99, volume, 20),
+                    var quiet = test && fault == "quiet";
+                    var repeat = quiet && second is >= 251 and < 264;
+                    var traded = repeat ? At.AddSeconds(250) : at;
+                    var counter = !quiet ? second : second >= 264 ? second - 13 : Math.Min(250,second);
+                    var volume = (counter + 500) * (test && fault == "batched" ? 60 : 20);
+                    UpstoxIndexStreamCodec.ObserveFutures(FullFrame(at, leg.Key, buy ? 101 : 99, volume, 20,
+                        traded, repeat ? second : 10),
                         at, contracts, Cache);
                 }
             }
@@ -83,6 +88,21 @@ public sealed partial class UpstoxIndexStreamingTests
             var stamp = OptionEnd.AddSeconds(fault == "spot" ? -5 : -1);
             Cache.SensexSpot(new("sensex", 84500, "Upstox stream", stamp, stamp));
         }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void QuietOptionCanRecoverButStillNeedsEveryLegAndStockConfirmation(int direction)
+    {
+        var s = new OptionSession(direction,"quiet",7);
+        var frame = s.Cache.AtClose("sensex",OptionEnd);
+        Assert.NotNull(frame);
+        Assert.True(frame.QualifiedAt(OptionEnd));
+        Assert.Equal(47,frame.Samples);
+        Assert.Equal(direction > 0 ? 100 : 0,frame.Buy);
+        var rejected = new OptionSession(direction,"quiet",6);
+        Assert.Null(rejected.Cache.AtClose("sensex",OptionEnd));
     }
 
     [Theory]
@@ -251,7 +271,9 @@ public sealed partial class UpstoxIndexStreamingTests
     [InlineData(10, true)]
     [InlineData(31, true)]
     [InlineData(10, false)]
-    public async Task PriceAndPressureSilenceAreIndependentOnASharedLeg(int seconds, bool priceFresh)
+    [InlineData(10, false, true)]
+    [InlineData(31, false, true)]
+    public async Task PriceAndPressureSilenceAreIndependentOnASharedLeg(int seconds, bool priceFresh, bool bookActive = false)
     {
         var sub = new SensexSubscriptions();
         var clock = new Clock();
@@ -271,9 +293,18 @@ public sealed partial class UpstoxIndexStreamingTests
         // Market price is still published but LTQ is unavailable: this
         // update must not keep the independent pressure watchdog alive.
         if (priceFresh) socket.Enqueue(FullFrame(t,leg.Key,101,320,0), true, () => clock.Now = t);
+        else if (bookActive)
+        {
+            for (var i = 0; i <= seconds; i++)
+            {
+                var tick = At.AddSeconds(i);
+                socket.Enqueue(FullFrame(tick,leg.Key,101,320,20,At,100+i), true, () => clock.Now = tick);
+            }
+        }
         else socket.Enqueue(FullFrame(At,leg.Key,101,320,20), true, () => clock.Now = t);
         var task = stream.ConsumeAsync("test-only", _ => { }, stop.Token);
         await Task.Delay(1500, stop.Token);
+        var quiet = cache.QuietUpstox(new("sensex",leg.Label,leg), t);
         await stop.CancelAsync();
         try { await task; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         Assert.Equal(priceFresh, quotes.Read(request,t,At) != null);
@@ -281,10 +312,41 @@ public sealed partial class UpstoxIndexStreamingTests
             .Where(m => m.GetProperty("data").GetProperty("instrumentKeys").EnumerateArray()
                 .Any(k => k.GetString() == leg.Key))
             .Select(m => m.GetProperty("method").GetString() ?? "").ToArray();
-        if (!priceFresh) Assert.Equal(["sub","unsub","sub"],methods);
+        if (bookActive)
+        {
+            Assert.Equal(["sub"],methods);
+            Assert.True(quiet);
+        }
+        else if (!priceFresh) Assert.Equal(["sub","unsub","sub"],methods);
         else if (seconds >= 30) Assert.Equal(["sub","change_mode"],methods);
         else Assert.Equal(["sub"],methods);
         Assert.Equal(1, factory.Calls);
+    }
+
+    [Fact]
+    public void SameOptionRenewalPreservesTheClosedWindowButInvalidatesTheInterruptedMinute()
+    {
+        var s = new OptionSession();
+        var leg = s.Legs.First(l => l.Strike == 84500);
+        s.Cache.RenewLeg(leg, OptionEnd);
+        s.Cache.StartLeg(leg);
+        Assert.NotNull(s.Cache.AtClose("sensex", OptionEnd));
+        s.Time.Now = OptionEnd.AddMinutes(1);
+        var spotAt = s.Time.Now.AddSeconds(-1);
+        s.Cache.SensexSpot(new("sensex",84500,"Upstox stream",spotAt,spotAt));
+        foreach (var active in s.Legs)
+        {
+            var price = active.IsPut ? 99 : 101;
+            for (var i = 0; i < 60; i++)
+            {
+                var t = OptionEnd.AddSeconds(i);
+                s.Cache.Observe("sensex",active.Label,"Upstox",t,t,price,(800+i)*20,20,t,99,101,
+                    option:active,bidSize:10,askSize:10);
+            }
+        }
+        Assert.Null(s.Cache.Decision("sensex",s.Time.Now,out var check).Selected);
+        Assert.Equal("DepthRenewal",check?.Cause);
+        Assert.Equal(leg.Label,check?.Leg);
     }
 
     [Fact]
@@ -370,6 +432,35 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.Contains("first outcome LatestFuturesBarMissing", report.LastDetail);
         Assert.Contains("scan 15000", report.LastDetail);
         Assert.Equal(0,summary.RatedScans);
+    }
+
+    [Theory]
+    [InlineData("nifty","Upstox","Groww")]
+    [InlineData("sensex","Groww","Upstox")]
+    public void LateRouteChangeIsNotReportedAsTheWorkerSleeping(string market,string active,string earlier)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(1408) };
+        var times = new NativeMinuteTimings(clock);
+        times.Begin(market,earlier,clock.Now);
+        times.Requested(market,earlier,clock.Now);
+        times.Record(market,earlier,clock.Now,false,false,mismatch:true);
+        clock.Now = At.AddMilliseconds(22408);
+        times.Begin(market,active,clock.Now);
+        var trace = times.Read(market,active,At);
+        Assert.NotNull(trace);
+        Assert.Equal("LateProviderSwitch", trace.Stage);
+        var scan = new PressureObservation(market,Guid.NewGuid(),At,At.AddSeconds(23),100,
+            null,null,new("Unrated","InsufficientPressure",null)) { MinuteArrival = trace };
+        var report = DailyPressureReviewReader.Summarize(market,[scan],[],[],[]);
+        var row = Assert.Single(report.FeedDetails,d => d.Provider == "Late scan · " + active);
+        Assert.Contains(earlier + " began 1408, ProviderChanged",row.LastDetail);
+        times.Begin(market,earlier,clock.Now);
+        Assert.Equal("ProviderChanged",times.Read(market,earlier,At)?.Stage);
+        clock.Now = clock.Now.AddMinutes(1);
+        times.Begin(market,active,clock.Now);
+        var next = times.Read(market,active,At.AddMinutes(1));
+        Assert.Equal("LateWorkerStart",next?.Stage);
+        Assert.Null(next?.OtherProvider);
     }
 
     [Theory]

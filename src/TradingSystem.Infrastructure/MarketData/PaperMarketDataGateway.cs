@@ -12,8 +12,13 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
     public string Source => state.Source;
     public string GetSource(string market) => state.GetSource(market);
     public string GetSource(Guid instrumentId) => state.GetSource(instrumentId);
-    // A single missing option minute is not evidence that an index feed failed.
     internal Task<GrowwHistoricalCandles> ReadPremiumHistoryAsync(string source,
+        GrowwHistoricalCandleRequest request, CancellationToken token) =>
+        ReadNativeHistoryAsync(source, request, token);
+
+    // Supplemental reads are pinned to the requested provider. A missing
+    // premium or cash minute must not switch the chart or management feed.
+    internal Task<GrowwHistoricalCandles> ReadNativeHistoryAsync(string source,
         GrowwHistoricalCandleRequest request, CancellationToken token) =>
         source == "Upstox" ? backup.GetHistoryAsync(request, token) : primary.GetHistoricalCandlesAsync(request, token);
 
@@ -92,9 +97,11 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
     }
     public Task<GrowwOptionChain> GetOptionChainAsync(GrowwOptionChainRequest request, CancellationToken token) =>
         ReadAsync(Market(request.Underlying), primaryToken => primary.GetOptionChainAsync(request, primaryToken), () => backup.GetChainAsync(request, token), token);
+    // Cash history uses the exchange-qualified root with no expiry suffix.
+    // It must use the same market route and freshness check as its future.
     internal static string? Market(string symbol) =>
-        symbol.StartsWith("SENSEX", StringComparison.Ordinal) || symbol.StartsWith("BSE-SENSEX-", StringComparison.Ordinal) ? "SENSEX" :
-        symbol.StartsWith("NIFTY", StringComparison.Ordinal) || symbol.StartsWith("NSE-NIFTY-", StringComparison.Ordinal) ? "NIFTY" : null;
+        symbol == "BSE-SENSEX" || symbol.StartsWith("SENSEX", StringComparison.Ordinal) || symbol.StartsWith("BSE-SENSEX-", StringComparison.Ordinal) ? "SENSEX" :
+        symbol == "NSE-NIFTY" || symbol.StartsWith("NIFTY", StringComparison.Ordinal) || symbol.StartsWith("NSE-NIFTY-", StringComparison.Ordinal) ? "NIFTY" : null;
     public Task<GrowwUserProfile> GetUserProfileAsync(CancellationToken token) => primary.GetUserProfileAsync(token);
     public Task<IReadOnlyList<GrowwPosition>> GetPositionsAsync(string segment, CancellationToken token) => primary.GetPositionsAsync(segment, token);
     public Task<IReadOnlyList<GrowwInstrumentRecord>> GetInstrumentMasterAsync(CancellationToken token) => primary.GetInstrumentMasterAsync(token);

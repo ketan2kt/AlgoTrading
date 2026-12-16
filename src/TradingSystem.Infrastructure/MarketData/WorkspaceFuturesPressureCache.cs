@@ -5,7 +5,7 @@ namespace TradingSystem.Infrastructure.MarketData;
 
 internal sealed record PressureMinuteHealth(string State, int Samples = 0, int ClassifiedPercent = 0,
     int IncompleteSize = 0, int MissingBook = 0, int InsideSpread = 0, int SingleStep = 0,
-    string? Detail = null);
+    string? Detail = null, int VerifiedPauses = 0);
 
 // Separate counters per contract and provider. Never treat resting quantities as
 // traded volume. Only the most recent execution within a volume jump is known.
@@ -55,10 +55,34 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
         }
     }
 
-    // Only a forward-moving native counter can refresh the price watchdog.
+    // Watchdog only. Never advance the last-classified clock or borrow another
+    // provider's prices, prints or depth. A held option has a separate LTP check.
+    internal bool QuietUpstox(FuturesDisplayContract contract, DateTimeOffset now)
+    {
+        lock (gate)
+        {
+            if (contract.Option is { } leg)
+                return optionSeries.TryGetValue(leg.Key, out var active) && active.Leg == leg &&
+                    active.Data.Quiet(now);
+            return series.TryGetValue((contract.Market, "Upstox"), out var state) &&
+                state.Contract == contract.Symbol && state.Quiet(now);
+        }
+    }
+
+    internal bool QuietGroww(HistoricalFeedInstrument instrument, DateTimeOffset now)
+    {
+        lock (gate)
+            return series.TryGetValue((instrument.Market, "Groww"), out var groww) &&
+                series.TryGetValue((instrument.Market, "Upstox"), out var peer) &&
+                groww.Contract == instrument.TradingSymbol && peer.Contract == groww.Contract &&
+                groww.Quiet(now) && peer.Quiet(now) && groww.SameCounter(peer);
+    }
+
+    // Only a forward-moving native counter can refresh the trade clock.
     internal bool Observe(string market, string contract, string provider, DateTimeOffset received,
         DateTimeOffset? tradeAt, decimal? price, decimal? cumulative, decimal? quantity,
-        DateTimeOffset? bookAt, decimal? bid, decimal? ask, int lotSize = 1, SensexPressureLeg? option = null)
+        DateTimeOffset? bookAt, decimal? bid, decimal? ask, int lotSize = 1, SensexPressureLeg? option = null,
+        long? bidSize = null, long? askSize = null)
     {
         if (!InSession(received) || market is not ("nifty" or "sensex") ||
             provider is not ("Upstox" or "Groww") || string.IsNullOrWhiteSpace(contract)) return false;
@@ -91,7 +115,7 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
             if (bookAt is { } stamp && stamp >= state.BookAt && stamp <= received &&
                 received - stamp <= TimeSpan.FromSeconds(4))
             {
-                state.UpdateBook(stamp, bid, ask);
+                state.UpdateBook(stamp, bid, ask, bidSize, askSize, tradeAt, price, cumulative, quantity);
                 if (bid > 0 && ask > bid && NiftyClosedMinuteRefresh.CloseAt(stamp) ==
                     NiftyClosedMinuteRefresh.CloseAt(received)) state.NoteDepth(stamp);
             }
@@ -211,8 +235,35 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
         private int nextBook, bookCount;
         public DateTimeOffset BookAt => bookCount == 0 ? default : PriorBook(1).At;
         private Book PriorBook(int offset) => books[(nextBook - offset + books.Length) % books.Length];
-        public void UpdateBook(DateTimeOffset at, decimal? bid, decimal? ask)
+        // A changing book can prove transport continuity, never a print. For a
+        // full stream the native last trade and cumulative counter must also
+        // agree. Groww depth runs separately: require proven lot units and an
+        // exact one-lot increment before accepting a subsequent quiet interval.
+        private DateTimeOffset quietThrough;
+        private (long? Bid, long? Ask) sizes;
+
+        internal bool Quiet(DateTimeOffset now) =>
+            Date == now.ToOffset(India).Date && quietThrough > last && now >= quietThrough &&
+            now - quietThrough <= TimeSpan.FromSeconds(4);
+
+        internal bool SameCounter(Series peer) =>
+            matchedCounters == 3 && volume > 0 && volume == peer.volume &&
+            counterCount > 0 && peer.counterCount > 0 && PriorCounter(1).Price == peer.PriorCounter(1).Price;
+
+        public void UpdateBook(DateTimeOffset at, decimal? bid, decimal? ask,
+            long? bidSize = null, long? askSize = null, DateTimeOffset? tradeAt = null,
+            decimal? price = null, decimal? cumulative = null, decimal? quantity = null)
         {
+            var previous = bookCount > 0 ? PriorBook(1) : default;
+            var changed = previous.Bid != bid || previous.Ask != ask || sizes != (bidSize, askSize);
+            sizes = (bidSize, askSize);
+            if (bid is not > 0 || ask is null || ask <= bid || bidSize is not > 0 || askSize is not > 0 ||
+                counterCount == 0 || source == "Upstox" && (tradeAt != last || cumulative != volume ||
+                    price != PriorCounter(1).Price || quantity is not > 0 || quantity != PriorCounter(1).LastQuantity))
+                quietThrough = default;
+            else if (changed && at > previous.At && at > last &&
+                at - quietThrough <= TimeSpan.FromSeconds(8))
+                quietThrough = at;
             if (at == BookAt && bookCount > 0)
             {
                 books[(nextBook + books.Length - 1) % books.Length] = new(at, bid, ask);
@@ -260,7 +311,7 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
         private sealed class Minute
         {
             public decimal Buy, Sell, Total;
-            public int Samples;
+            public int Samples, VerifiedPauses;
             public int IncompleteSize, MissingBook, InsideSpread, SingleStep;
             public DateTimeOffset Last;
             public string? IncompleteReason;
@@ -282,7 +333,7 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                 m.Coverage < 40 ? "InsufficientVolume" :
                 Closed(end, source)?.QualifiedAt(end) == true ? "Ready" : "NeedsFiveMinutes";
             return new(reason, m.Samples, m.Coverage, m.IncompleteSize, m.MissingBook, m.InsideSpread, m.SingleStep,
-                m.IncompleteReason);
+                m.IncompleteReason, m.VerifiedPauses);
         }
 
         public PressureWindow? Closed(DateTimeOffset end, string provider)
@@ -388,7 +439,14 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                     book.Bid > 0 && book.Ask > book.Bid;
                 var buy = valid && price >= book.Ask ? observed : 0;
                 var sell = valid && price <= book.Bid ? observed : 0;
-                foreach (var bucket in buckets) bucket.Add(last, at, delta, buy, sell);
+                // Even after a chain of book updates the first returning trade must
+                // explain the entire delta. Batches, lost frames, and stale books fail closed.
+                var gap = at - last > TimeSpan.FromSeconds(8);
+                var verifiedPause = gap && quietThrough > last && quietThrough < at &&
+                    at - quietThrough <= TimeSpan.FromSeconds(8) && valid && observed == delta &&
+                    (source == "Upstox" || matchedCounters == 3);
+                var broken = gap && !verifiedPause;
+                foreach (var bucket in buckets) bucket.Add(last, at, delta, buy, sell, broken);
                 var end = DateTimeOffset.FromUnixTimeSeconds(at.ToUnixTimeSeconds() / 60 * 60 + 60);
                 // Never revise an already closed reading with a delayed tick.
                 if (received < end)
@@ -401,11 +459,12 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                         };
                     }
                     minute.Total += delta;
+                    if (verifiedPause) minute.VerifiedPauses++;
                     if (observed < delta) minute.IncompleteSize++;
                     if (!valid) minute.MissingBook++;
                     else if (price > book.Bid && price < book.Ask) minute.InsideSpread++;
                     if (source == "Groww") minute.SingleStep = single;
-                    if (at - last > TimeSpan.FromSeconds(8)) minute.IncompleteReason ??= "TradeGapOverEightSeconds";
+                    if (broken) minute.IncompleteReason ??= "TradeGapOverEightSeconds";
                     if (buy + sell > 0)
                     {
                         minute.Samples++;
@@ -416,7 +475,7 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                 }
             }
             volume = current;
-            last = at;
+            last = quietThrough = at;
             counters[nextCounter] = new(at, current, price, quantity);
             nextCounter = (nextCounter + 1) % counters.Length;
             counterCount = Math.Min(counters.Length, counterCount + 1);
@@ -434,7 +493,7 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
         private int samples;
         private bool partial;
         public void Clear() => open = default;
-        public void Add(DateTimeOffset previous, DateTimeOffset at, decimal delta, decimal buy, decimal sell)
+        public void Add(DateTimeOffset previous, DateTimeOffset at, decimal delta, decimal buy, decimal sell, bool broken)
         {
             // IST 09:15 aligns to all three UTC minute buckets.
             if (open == default || at >= open.AddMinutes(minutes))
@@ -445,7 +504,7 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                 lastClassified = default;
                 partial = previous > open.AddSeconds(2);
             }
-            partial |= at - previous > TimeSpan.FromSeconds(8);
+            partial |= broken;
             total += delta;
             if (buy + sell <= 0) return;
             buys += buy;

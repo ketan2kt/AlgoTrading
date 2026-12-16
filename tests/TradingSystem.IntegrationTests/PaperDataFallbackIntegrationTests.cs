@@ -140,7 +140,7 @@ public sealed class PaperDataFallbackIntegrationTests
         foreach (var (market, exchange, lot) in new[] { ("NIFTY", "NSE", 65), ("SENSEX", "BSE", 20) })
         {
             var index = new Instrument(Guid.NewGuid(), exchange, market, InstrumentSegment.Cash, InstrumentType.Index, clock.Now);
-            index.UpdateIndexBrokerMetadata((instruments.Count + 1).ToString(CultureInfo.InvariantCulture), market + "-INDEX");
+            index.UpdateIndexBrokerMetadata((instruments.Count + 1).ToString(CultureInfo.InvariantCulture), exchange + "-" + market);
             instruments.Add(index);
             catalog.Add(new { instrument_type = "INDEX", segment = exchange + "_INDEX", instrument_key = UpstoxReplayBackupCapture.IndexKey(market) });
             foreach (var type in new[] { InstrumentType.Future, InstrumentType.CallOption, InstrumentType.PutOption })
@@ -190,7 +190,8 @@ public sealed class PaperDataFallbackIntegrationTests
                 instrument.TradingSymbol), CancellationToken.None);
             Assert.Equal("Upstox", quote.Source);
             if (instrument.Type != InstrumentType.Index) { Assert.Equal(500, quote.BidQuantity); Assert.Equal(600, quote.OfferQuantity); }
-            var history = await gateway.GetHistoricalCandlesAsync(new(instrument.Exchange, "FNO", instrument.GrowwSymbol!,
+            var history = await gateway.GetHistoricalCandlesAsync(new(instrument.Exchange,
+                instrument.Type == InstrumentType.Index ? "CASH" : "FNO", instrument.GrowwSymbol!,
                 clock.Now.AddMinutes(-2), clock.Now, "1minute"), CancellationToken.None);
             Assert.Equal("Upstox", history.Source); Assert.Single(history.Candles);
             await using var scope = provider.CreateAsyncScope();
@@ -212,6 +213,19 @@ public sealed class PaperDataFallbackIntegrationTests
         await restarted.InitializeAsync(CancellationToken.None);
         Assert.Equal("Upstox", restarted.Source);
         primary.Available = true;
+        // Groww is responsive again but the durable route is still Upstox.
+        // Cash and futures must both use the selected source before failback.
+        var pinned = new PaperMarketDataGateway(primary, client, restarted, clock);
+        var readsBefore = primary.HistoryCalls;
+        foreach (var item in instruments.Where(i => i.Type is InstrumentType.Index or InstrumentType.Future))
+        {
+            var result = await pinned.GetHistoricalCandlesAsync(new(item.Exchange,
+                item.Type == InstrumentType.Index ? "CASH" : "FNO", item.GrowwSymbol!,
+                clock.Now.AddMinutes(-2), clock.Now, "1minute"), CancellationToken.None);
+            Assert.Equal("Upstox", result.Source);
+            Assert.Single(result.Candles);
+        }
+        Assert.Equal(readsBefore, primary.HistoryCalls);
         using var continuity = new PaperDataContinuityService(client, primary, restarted, scopes,
             new GrowwQuoteNormalizer(), clock, NullLogger<PaperDataContinuityService>.Instance);
         await continuity.WarmAsync("SENSEX", false, CancellationToken.None);
@@ -307,12 +321,72 @@ public sealed class PaperDataFallbackIntegrationTests
         Assert.Equal(partialEntry, await restoredBroker.GetOrderAsync(orderRequest.ClientReference, CancellationToken.None));
         primary.Available = false;
         await Assert.ThrowsAsync<GrowwApiException>(() => freshGateway.GetUserProfileAsync(CancellationToken.None));
+        handler.StaleHistory = false;
+        await VerifyNativeBackupMinutesAsync(scopes, restarted, freshGateway, primary, clock);
         clock.Now = clock.Now.AddDays(1);
         await restarted.InitializeAsync(CancellationToken.None);
         Assert.Equal("Groww", restarted.Source);
         await VerifyRouteIsolationAsync(restarted, primary, freshGateway, pause, instruments);
         Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
         await VerifyMinuteIsolationAsync(scopes, primary, clock);
+    }
+
+    private static async Task VerifyNativeBackupMinutesAsync(IServiceScopeFactory scopes, PaperDataSource state,
+        PaperMarketDataGateway gateway, FailedPrimary primary, Clock clock)
+    {
+        var close = NiftyClosedMinuteRefresh.CloseAt(clock.Now).AddMinutes(1);
+        clock.Now = close.AddSeconds(2);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        foreach (var market in new[] { "nifty", "sensex" })
+            await state.UseBackupAsync(market, limit.Token);
+        var timing = new NativeMinuteTimings(clock);
+        var config = Microsoft.Extensions.Options.Options.Create(new LiveNiftyOptions { Enabled = true });
+        using var worker = new GrowwSensexFuturesMarketDataService(scopes, gateway, new GrowwQuoteNormalizer(),
+            config, clock, NullLogger<GrowwSensexFuturesMarketDataService>.Instance, timing);
+        await worker.StartAsync(limit.Token);
+        try
+        {
+            foreach (var market in new[] { "nifty", "sensex" })
+            {
+                while (timing.Read(market, "Upstox", close)?.Stage != "HistoryReadyWithinDeadline")
+                    await Task.Delay(50,limit.Token);
+                var trace = timing.Read(market, "Upstox", close)!;
+                Assert.False(trace.First.ProviderMismatch);
+                Assert.Null(trace.Retry);
+                Assert.Equal("Upstox",state.GetSource(market));
+            }
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            var saved = await db.Candles.Where(c => c.Source == "Upstox" && c.OpenTimeUtc == close.AddMinutes(-1))
+                .Join(db.Instruments, c => c.InstrumentId, i => i.Id, (_, i) => i.TradingSymbol)
+                .ToArrayAsync(limit.Token);
+            Assert.Equal(["NIFTY","NIFTY26NOV100FUT","SENSEX","SENSEX26NOV100FUT"],saved.Order(StringComparer.Ordinal));
+
+            // Both markets start the next close on a broken primary. Hold quote
+            // requests so only the history request can trigger the failover.
+            primary.HoldQuotes = true;
+            foreach (var market in new[] { "nifty", "sensex" })
+                await state.UsePrimaryAsync(market, limit.Token);
+            var rollover = close.AddMinutes(1);
+            clock.Now = rollover.AddSeconds(2);
+            foreach (var market in new[] { "nifty", "sensex" })
+            {
+                while (timing.Read(market, "Upstox", rollover)?.Stage != "HistoryReadyWithinDeadline")
+                    await Task.Delay(50,limit.Token);
+                Assert.Equal("ProviderChanged",timing.Read(market,"Groww",rollover)?.Stage);
+                var recovered = timing.Read(market,"Upstox",rollover)!;
+                Assert.Equal("ProviderChanged",recovered.OtherOutcome);
+                Assert.True(recovered.First.CurrentSpot);
+                Assert.True(recovered.First.CurrentFuture);
+                Assert.Equal("Upstox",state.GetSource(market));
+            }
+            primary.HoldQuotes = false;
+            var recoveredPair = await db.Candles.Where(c => c.OpenTimeUtc == close)
+                .Select(c => c.Source).ToArrayAsync(limit.Token);
+            Assert.Equal(["Upstox","Upstox","Upstox","Upstox"],recoveredPair);
+            Assert.Empty(await db.LiveExecutionIntents.ToArrayAsync(limit.Token));
+        }
+        finally { await worker.StopAsync(CancellationToken.None); }
     }
 
     private sealed class RouteSavePause : SaveChangesInterceptor
@@ -387,7 +461,7 @@ public sealed class PaperDataFallbackIntegrationTests
             config, new FuturesFeedHealthMonitor(), clock, NullLogger<GrowwNiftyFuturesMarketDataService>.Instance);
         using var worker = new GrowwSensexFuturesMarketDataService(scopes, primary, new GrowwQuoteNormalizer(),
             config, clock, NullLogger<GrowwSensexFuturesMarketDataService>.Instance, timing);
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(18));
         await ticker.StartAsync(limit.Token);
         await worker.StartAsync(limit.Token);
         try
@@ -403,8 +477,49 @@ public sealed class PaperDataFallbackIntegrationTests
             var symbols = await db.Candles.Where(c => c.Source == "Groww" && c.OpenTimeUtc == close.AddMinutes(-1))
                 .Join(db.Instruments, c => c.InstrumentId, i => i.Id, (_, i) => i.TradingSymbol)
                 .ToArrayAsync(limit.Token);
-            Assert.Equal(["NIFTY","NIFTY26NOV100FUT","SENSEX26NOV100FUT"],
+            Assert.Equal(["NIFTY","NIFTY26NOV100FUT","SENSEX","SENSEX26NOV100FUT"],
                 symbols.Order(StringComparer.Ordinal));
+            // A working startup minute is not evidence that a later stall is covered.
+            var next = close.AddMinutes(1);
+            clock.Now = next.AddSeconds(2);
+            while (markets.Any(m => timing.Read(m, "Groww", next)?.Stage != "HistoryReadyWithinDeadline"))
+                await Task.Delay(50, limit.Token);
+            var ordinary = await db.Candles.Where(c => c.Source == "Groww" && c.OpenTimeUtc == close)
+                .Join(db.Instruments, c => c.InstrumentId, i => i.Id, (_, i) => i.TradingSymbol)
+                .ToArrayAsync(limit.Token);
+            Assert.Equal(["NIFTY","NIFTY26NOV100FUT","SENSEX","SENSEX26NOV100FUT"],
+                ordinary.Order(StringComparer.Ordinal));
+            Assert.Equal(["BSE-SENSEX","NSE-NIFTY"], primary.CashRepairs
+                .Where(x => x.StartUtc == close).Select(x => x.GrowwSymbol).Order(StringComparer.Ordinal));
+
+            // Existing Nifty cash needs no read. A same-minute Upstox row does
+            // not satisfy Sensex on Groww; reject a stale repair and retry.
+            var other = next.AddMinutes(1);
+            var indexes = await db.Instruments.Where(i => i.Type == InstrumentType.Index).ToArrayAsync(limit.Token);
+            foreach (var index in indexes)
+                db.Candles.Add(new Candle(Guid.NewGuid(),index.Id,next,60,100,110,90,107,0,
+                    index.TradingSymbol == "NIFTY" ? "Groww" : "Upstox"));
+            await db.SaveChangesAsync(limit.Token);
+            primary.StaleCash = true;
+            clock.Now = other.AddSeconds(2);
+            while (timing.Read("nifty","Groww",other)?.Stage != "HistoryReadyWithinDeadline" ||
+                   timing.Read("sensex","Groww",other)?.Stage != "LatestIndexBarMissing")
+                await Task.Delay(50,limit.Token);
+            Assert.Equal("BSE-SENSEX",Assert.Single(primary.CashRepairs, x => x.StartUtc == next).GrowwSymbol);
+            var sensexId = indexes.Single(x => x.TradingSymbol == "SENSEX").Id;
+            Assert.False(await db.Candles.AnyAsync(c => c.OpenTimeUtc == next && c.Source == "Groww" &&
+                c.InstrumentId == sensexId,limit.Token));
+            primary.StaleCash = false;
+            clock.Now = other.AddSeconds(6);
+            while (timing.Read("sensex","Groww",other)?.Stage != "HistoryReadyWithinDeadline")
+                await Task.Delay(50,limit.Token);
+            Assert.True(timing.Read("sensex","Groww",other)?.Retry?.CurrentSpot);
+            Assert.Equal(["BSE-SENSEX","BSE-SENSEX"],primary.CashRepairs
+                .Where(x => x.StartUtc == next).Select(x => x.GrowwSymbol));
+            var prices = await db.Candles.AsNoTracking().Where(c => c.OpenTimeUtc == next)
+                .Join(db.Instruments.Where(i => i.Type == InstrumentType.Index), c => c.InstrumentId,
+                    i => i.Id, (c,i) => c.Close).ToArrayAsync(limit.Token);
+            Assert.Equal([105m,107m,107m],prices.Order());
             // The quote loops are still stalled. Advance to 15:30:02 IST: both native
             // series for every market should include the last actual minute of the day.
             var end = new DateTimeOffset(close.UtcDateTime.Date.AddHours(10), TimeSpan.Zero);
@@ -438,10 +553,10 @@ public sealed class PaperDataFallbackIntegrationTests
         public bool QuoteFailure;
         public DateTimeOffset? HistoricalMinute;
         public bool StaleHistory;
-        public List<HttpMethod> Methods { get; } = [];
+        public System.Collections.Concurrent.ConcurrentQueue<HttpMethod> Methods { get; } = new();
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Methods.Add(request.Method);
+            Methods.Enqueue(request.Method);
             var uri = request.RequestUri!;
             if (uri.Host == "assets.upstox.com")
             {
@@ -487,6 +602,8 @@ public sealed class PaperDataFallbackIntegrationTests
     private sealed class FailedPrimary(Clock clock, List<Instrument> instruments) : IGrowwReadOnlyGateway
     {
         public bool HoldQuotes;
+        public bool StaleCash;
+        public System.Collections.Concurrent.ConcurrentQueue<GrowwHistoricalCandleRequest> CashRepairs { get; } = new();
         public System.Collections.Concurrent.ConcurrentDictionary<string, bool> BlockedQuotes { get; } = new();
         public int QuoteCalls;
         public bool Available;
@@ -513,7 +630,10 @@ public sealed class PaperDataFallbackIntegrationTests
             if (!Available) throw Outage();
             HistoryCalls++;
             var closed = HoldQuotes ? NiftyClosedMinuteRefresh.CloseAt(clock.Now) : clock.Now;
-            return Task.FromResult(new GrowwHistoricalCandles([new((HistoricalMinute ?? closed.AddMinutes(StaleHistory ? -10 : -1)).ToOffset(TimeSpan.FromHours(5.5))
+            if (request.Segment == "CASH" && request.StartUtc == closed.AddMinutes(-1))
+                CashRepairs.Enqueue(request);
+            var stale = StaleHistory || StaleCash && request.Segment == "CASH";
+            return Task.FromResult(new GrowwHistoricalCandles([new((HistoricalMinute ?? closed.AddMinutes(stale ? -10 : -1)).ToOffset(TimeSpan.FromHours(5.5))
                 .ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), 100, 110, 90, 105, 200, 100)], 105, 1));
         }
         public Task<GrowwOptionChain> GetOptionChainAsync(GrowwOptionChainRequest request, CancellationToken token)

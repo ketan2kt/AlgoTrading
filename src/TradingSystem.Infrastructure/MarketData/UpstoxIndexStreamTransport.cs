@@ -192,6 +192,9 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 {
                     if (!contracts.TryGetValue(key, out var next) || full[key] != next) return true;
                     if (!seen.TryGetValue(key, out var last) || checkAt - last < SilenceLimit) return false;
+                    // A held option can go untraded while its native book keeps moving.
+                    // Leave the price stale, but don't tear down a verified full feed.
+                    if (pressure.QuietUpstox(next, checkAt)) return false;
                     if (!shared.Contains(key)) return checkAt - last >= TimeSpan.FromSeconds(30);
                     var mark = optionQuotes!.ForDisplay(held![key], checkAt, DateTimeOffset.MinValue);
                     if (mark == null || checkAt - mark.Source >= SilenceLimit) return true;
@@ -212,9 +215,12 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 {
                     if (full.TryRemove(key, out var old))
                     {
-                        if (old.Option != null) pressure.StopLeg(old.Option);
-                        else if (contracts.TryGetValue(key, out var currentContract) && old == currentContract)
-                            pressure.Renew(old.Market, old.Symbol, "Upstox", "full", clock.GetUtcNow());
+                        if (contracts.TryGetValue(key, out var currentContract) && old == currentContract)
+                        {
+                            if (old.Option is { } option) pressure.RenewLeg(option, checkAt);
+                            else pressure.Renew(old.Market, old.Symbol, "Upstox", "full", checkAt);
+                        }
+                        else if (old.Option != null) pressure.StopLeg(old.Option);
                         else pressure.Reset("Upstox", old.Market);
                     }
                     seen.TryRemove(key, out _);

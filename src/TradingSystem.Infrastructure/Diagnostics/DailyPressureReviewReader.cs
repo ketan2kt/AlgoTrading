@@ -133,6 +133,8 @@ internal static class DailyPressureReviewReader
             var attempt = trace.Retry ?? trace.First;
             var time = row.EndUtc.ToOffset(TimeSpan.FromMinutes(330));
             var description = FormattableString.Invariant($"{time:HH:mm} IST · ms after close · first request {Ms(trace.First.RequestedMs)}");
+            if (trace.OtherProvider != null && trace.OtherStartedMs.HasValue)
+                description += $" · {trace.OtherProvider} began {Ms(trace.OtherStartedMs)}, {trace.OtherOutcome}";
             if (trace.Retry != null)
             {
                 description += $" · retry {Ms(attempt.RequestedMs)}";

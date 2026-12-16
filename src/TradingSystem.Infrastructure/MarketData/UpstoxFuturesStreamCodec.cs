@@ -51,10 +51,12 @@ internal static partial class UpstoxIndexStreamCodec
                 var ltpc = Message(market, 1);
                 var book = Message(Message(market, 2), 1);
                 var last = Number(ltpc, 2);
-                var stamp = last > 0 && last <= published && now - last <= 4000
+                var stamp = last > 0 && last <= published
                     ? DateTimeOffset.FromUnixTimeMilliseconds(last) : (DateTimeOffset?)null;
-                var bid = Number(book, 1) > 0 ? Price(book, 2) : null;
-                var ask = Number(book, 3) > 0 ? Price(book, 4) : null;
+                var bidSize = Number(book, 1);
+                var askSize = Number(book, 3);
+                var bid = bidSize > 0 ? Price(book, 2) : null;
+                var ask = askSize > 0 ? Price(book, 4) : null;
                 var price = Price(ltpc, 1);
                 var volume = Number(market, 6);
                 var quantity = Number(ltpc, 3);
@@ -64,7 +66,7 @@ internal static partial class UpstoxIndexStreamCodec
                 if (contract.Option is { } leg && leg.Key != identity) continue;
                 var advanced = cache.Observe(contract.Market, contract.Symbol, "Upstox", received,
                     stamp, price, volume, quantity, DateTimeOffset.FromUnixTimeMilliseconds(published), bid, ask,
-                    option: contract.Option);
+                    option: contract.Option, bidSize: bidSize, askSize: askSize);
                 if (advanced && seen != null && stamp is { } trade && price > 0 && quantity > 0 &&
                     volume >= quantity && bid > 0 && ask > bid &&
                     (!seen.TryGetValue(identity, out var prior) || trade > prior))
