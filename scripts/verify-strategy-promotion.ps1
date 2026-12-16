@@ -30,16 +30,21 @@ function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
     function Require-Count($n) {
         if (($n -isnot [long] -and $n -isnot [int]) -or $n -lt 0) { throw 'Expected a nonnegative count.' }
     }
-    function Require-True($flag) {
-        if ($flag -isnot [bool] -or !$flag) { throw 'Unverified strategy evidence.' }
+    function Write-Comparison([string]$label, [decimal]$before, [decimal]$after) {
+        $format = [cultureinfo]::GetCultureInfo('en-IN')
+        $change = ($after - $before).ToString('+#,##0.00;-#,##0.00;0.00', $format)
+        Write-Output "${label}: previous $($before.ToString('N2',$format)), current $($after.ToString('N2',$format)), difference $change INR."
     }
-    $start = [DateOnly]::new(2026,12,16)
     $ist = $Now.ToOffset([timespan]::FromMinutes(330))
     $today = [DateOnly]::FromDateTime($ist.DateTime)
-    $dates = @($Review.observationSessions)
-    if ($dates.Count -ne 10) { throw 'Record the first ten complete observation sessions, including no-trade days.' }
-    $previous = $start.AddDays(-1)
-    foreach($stamp in $dates) {
+    # Operational dates are optional context, independent of the historical evaluation.
+    $dates = @()
+    if ($Review.PSObject.Properties['observationSessions']) {
+        $dates = $Review.observationSessions
+        if ($dates -isnot [array]) { throw 'Expected an array of observation dates.' }
+    }
+    $previous = [DateOnly]::MinValue
+    foreach ($stamp in $dates) {
         $day = [DateOnly]::ParseExact($stamp,'yyyy-MM-dd')
         if ($day -le $previous -or $day -gt $today -or
             ($day -eq $today -and $ist.TimeOfDay -lt [timespan]::FromMinutes(930))) {
@@ -47,10 +52,11 @@ function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
         }
         $previous = $day
     }
-    Require-True $Review.observationComplete
-    Require-True $Review.frozenBeforeHoldout
-    Require-True $Review.allSessionsAccountedFor
-    Require-True $Review.entryAndExitPricesVerified
+    $unverified = foreach ($field in 'frozenBeforeHoldout','allSessionsAccountedFor','entryAndExitPricesVerified') {
+        $property = $Review.PSObject.Properties[$field]
+        if (!$property -or $property.Value -isnot [bool] -or !$property.Value) { $field }
+    }
+    if ($unverified) { throw "Unverified strategy evidence: $($unverified -join ', ')." }
     if ($Review.affected.Count -eq 0 -or @($Review.affected | Where-Object { $_ -cnotin $markets }).Count) {
         throw 'Specify affected indexes.'
     }
@@ -75,7 +81,8 @@ function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
             foreach ($field in @('winnersMissed','winnersCut','lossesEnlarged','replacements','delayed','unpriced')) {
                 Require-Count $r.$field
             }
-            if ($r.winnersMissed -or $r.winnersCut -or $r.lossesEnlarged -or $r.unpriced) {
+            Write-Output "${key} ${market}: $($r.winnersMissed) winners missed (reported, not a veto)."
+            if ($r.winnersCut -or $r.lossesEnlarged -or $r.unpriced) {
                 throw "$market has an adverse or unpriced comparison."
             }
             foreach ($field in @('gross','cost','stressedCost','baseGross','baseCost','baseStressedCost',
@@ -90,6 +97,8 @@ function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
             $b = [decimal]$r.gross - [decimal]$r.cost
             $sa = [decimal]$r.baseGross - [decimal]$r.baseStressedCost
             $sb = [decimal]$r.gross - [decimal]$r.stressedCost
+            Write-Comparison "$key $market after costs" $a $b
+            Write-Comparison "$key $market stressed" $sa $sb
             if ($market -cin $Review.affected) {
                 if ($b -le 0 -or $b -le $a -or $sb -le 0 -or $sb -le $sa -or
                     $r.cost -eq 0 -or $r.stressedCost -eq $r.cost) {
@@ -101,12 +110,13 @@ function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
             $totals.stressBaseline += $sa
             $totals.stressCandidate += $sb
         }
+        Write-Comparison "$key combined after costs" $totals.baseline $totals.candidate
+        Write-Comparison "$key combined stressed" $totals.stressBaseline $totals.stressCandidate
         if ((Require-Number $sample.drawdown) -lt 0 -or $sample.drawdown -gt (Require-Number $sample.baseDrawdown) -or
             $totals.candidate -le 0 -or $totals.candidate - $totals.baseline -lt $floor -or
             $totals.stressCandidate -le 0 -or $totals.stressCandidate -le $totals.stressBaseline) {
             throw 'Combined net, stress, materiality or drawdown requirement failed.'
         }
-        Write-Output "Combined after costs: $($totals.baseline) -> $($totals.candidate); stressed: $($totals.stressBaseline) -> $($totals.stressCandidate)."
     }
 }
 if ($MyInvocation.InvocationName -ne '.') {

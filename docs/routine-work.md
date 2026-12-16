@@ -326,7 +326,7 @@ It must never target a production database or start trading hosted services.
 
 ## Daily production analysis
 
-Start with [the ten-session baseline, sizing checks and promotion criteria](strategy-review.md).
+Start with [the operational baseline, sizing checks and promotion criteria](strategy-review.md).
 
 After the diagnostics-capable build has been deployed, query production directly
 without opening the UI or exposing PostgreSQL:

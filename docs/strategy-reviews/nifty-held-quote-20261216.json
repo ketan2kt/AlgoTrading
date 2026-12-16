@@ -1,0 +1,9 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "No entry path removed. Existing Nifty positions can use a qualifying fresh held book while the broker quote call is pending. Bound the wait, time management phases and use the existing minute key for snapshot lookup. A fresher observation can affect management timing; no changes to entry criteria, stops, protection, exits, sizing, routing or arming. Release policy changes affect reviews only.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/EntryQuoteAcquisitionTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.cs"
+  ]
+}

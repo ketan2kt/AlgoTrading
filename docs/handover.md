@@ -1,5 +1,16 @@
 # Current handover — 16 December 2026
 
+## 16 Dec close — Nifty position latency (engineering release)
+
+- 13:36:37 and 13:37:33 IST: Nifty cycles during the first PE reported PositionManagement, longest whole cycle 13.088s. Legacy timings cannot apportion that time or prove a different exit. During a quote miss, management awaited broker fallback even if an eligible book arrived. It now maintains held demand and races that read against validated exact-contract observations from either feed, retaining both entry-time checks on cached receipts. Four-second limit aligned with the two 2s held-worker attempts; stale/missing data remains unmonitored, independent committed stops unchanged. New timing stages isolate quote, samples, extremes, underlying, protection and close. The minute snapshot uses the existing market/time index. No migration, rules, live switches, sizing or exit changes.
+- Local backend: 2,001 passed; 32 conditional skips. All nine FastPositionProtectionTests previously passed on isolated PostgreSQL, including one snapshot over two cycles and a fresh Upstox bid during a stalled broker call. Entry-path review: 2/2 Nifty entries on surviving paths. Strategy and retirement policy tests passed. No trading rules changed. Check PositionQuote and PositionUnmonitored in the next session. [Main CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) must pass before [dispatch](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml); rollout not verified here.
+
+## 16 Dec — rejected Nifty EMA and Sensex PE changes
+
+- Both entry experiments and candidate-only tests removed before release. Application and unit-test trees match 30eca61. Historical findings remain in .local/sarthico-review/entry-20261216/entry-followup.md on the main checkout.
+- Report previous net, current net, then difference, never a gain alone. At 10 lots after modeled costs, Nifty (607 paired dates) −₹641,763.85 → −₹516,316.26 (+₹125,447.59; 56 winners missed, 28 replacements); Sensex (546 paired dates) −₹2,628,541.46 → −₹2,158,931.78 (+₹469,609.68; 450 winners missed, 398 replacements). Both remain negative. Different samples, not a portfolio or actual account result.
+- Reviews no longer require a fixed observation period or zero missed winners. Disclose missed winners and compare previous, current and difference. Independent validation, profitability, pricing, drawdown and retained-trade protections remain required. CI runs policy regressions.
+
 ## 16 Dec afternoon — pressure continuity and routing correction
 
 - [Rollout 49743933348](https://github.com/ketan2kt/AlgoTrading/actions/runs/49743933348) verified f054319. From 13:07–14:05 IST no eligible pressure in 59 Nifty or 45 Sensex scans. Sensex had 17 late provider mismatches and four late worker starts. These are pre-correction observations.

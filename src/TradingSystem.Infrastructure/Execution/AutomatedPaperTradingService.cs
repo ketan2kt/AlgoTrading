@@ -240,6 +240,7 @@ internal sealed partial class AutomatedPaperTradingService(
         {
             foreach (var open in tradeState.OpenPositions)
             {
+                cycleTiming.Enter("PositionInstrument");
                 var optionInstrument = await db.Instruments.AsNoTracking()
                     .SingleOrDefaultAsync(value => value.Id == open.Entry.InstrumentId,
                         cancellationToken);
@@ -265,12 +266,14 @@ internal sealed partial class AutomatedPaperTradingService(
                 }
 
                 GrowwQuote optionQuote;
+                cycleTiming.Enter("PositionQuote");
                 try
                 {
                     var groww = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
                     var quoteRequest = new GrowwQuoteRequest(optionInstrument.Exchange, "FNO", optionInstrument.TradingSymbol);
-                    optionQuote = protectionQuotes?.TryGet(quoteRequest, timeProvider.GetUtcNow(), out var cachedQuote, open.Entry.UpdatedAtUtc) == true
-                        ? cachedQuote : await groww.GetQuoteAsync(quoteRequest, cancellationToken);
+                    protectionQuotes?.WatchHeld("nifty", quoteRequest, timeProvider.GetUtcNow());
+                    optionQuote = await EntryQuoteAcquisition.ReadHeldAsync(groww.GetQuoteAsync,
+                        protectionQuotes, quoteRequest, timeProvider, open.Entry.UpdatedAtUtc, cancellationToken);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -280,6 +283,7 @@ internal sealed partial class AutomatedPaperTradingService(
                     continue;
                 }
 
+                cycleTiming.Enter("PositionMark");
                 // LTP is the position's market mark shown on the dashboard. The bid remains the
                 // conservative executable value used for exits and protective-price evaluation.
                 var displayPrice = optionQuote.LastPrice > 0
@@ -1206,15 +1210,18 @@ internal sealed partial class AutomatedPaperTradingService(
             return true;
         }
 
+        cycleTiming.Enter("PositionManualExitCheck");
         var researchDb = services.GetRequiredService<TradingDbContext>();
         var manualExitRequested = await ManualTradeExitRequest.ExistsAsync(researchDb, "nifty",
             open.Signal.SignalId, cancellationToken);
+        cycleTiming.Enter("PositionPriceSample");
         await PersistTradePriceSampleAsync(researchDb, open.Signal.SignalId,
             optionInstrument.Id, price, cancellationToken);
 
         var multiplier = open.Entry.Direction == Direction.Buy ? 1m : -1m;
         var entryPrice = open.AverageEntryPrice;
         var exitPlan = ProfessionalExitPolicy.For(ProfessionalExitPolicy.From(open.Signal.Regime));
+        cycleTiming.Enter("PositionExtremes");
         var persistedPrices = researchDb.PaperTradePriceSamples.AsNoTracking()
             .Where(value => value.SignalId == open.Signal.SignalId);
         var peakPoint = open.Entry.Direction == Direction.Buy
@@ -1235,6 +1242,7 @@ internal sealed partial class AutomatedPaperTradingService(
             : Math.Min(favourable, persistedFavourable);
         favourable = open.Entry.Direction == Direction.Buy ? Math.Max(favourable, price) : Math.Min(favourable, price);
         favourablePriceBySignal[open.Signal.SignalId] = favourable;
+        cycleTiming.Enter("PositionTrendCheck");
         var invalidation = options.Value.UnderlyingTrendInvalidationEnabled && underlyingFresh
             ? await EvaluateUnderlyingInvalidationAsync(services, open, underlyingInstrumentId,
                 sessionStart, sessionEnd, cancellationToken)
@@ -1260,6 +1268,7 @@ internal sealed partial class AutomatedPaperTradingService(
             open.Entry.FilledQuantity, "NSE", differentiatedRunner,
             PaperProtectiveStopPolicy.NiftyMinimumPeakGainLockFraction);
         var unrealised = (price - entryPrice) * open.RemainingQuantity * multiplier;
+        cycleTiming.Enter("PositionProtectionSnapshot");
         await PersistProfitProtectionSnapshotAsync(researchDb, open, underlyingInstrumentId,
             price, effectiveStop, peakPoint?.OptionPrice ?? price,
             peakPoint?.ObservedAtUtc ?? timeProvider.GetUtcNow(),
@@ -1281,9 +1290,11 @@ internal sealed partial class AutomatedPaperTradingService(
             };
         }
 
+        cycleTiming.Enter("PositionProtectionSync");
         effectiveStop = await PersistLiveProtectionDesiredAsync(researchDb, open.Signal.SignalId,
             underlyingInstrumentId, open.Entry.Direction, open.StopLoss, optionInstrument.TickSize, effectiveStop, open.RemainingQuantity, cancellationToken);
 
+        cycleTiming.Enter("PositionExitEvaluation");
         var extendBeyondTarget = options.Value.TargetExtensionEnabled && underlyingFresh &&
                                  runnerPlanAllows &&
                                  !invalidation.ShouldExit &&
@@ -1343,6 +1354,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 initialRiskPerUnit, favourable, open.Entry.UpdatedAtUtc,
                 timeProvider.GetUtcNow()))
         {
+            cycleTiming.Enter("PositionFailureConfirmation");
             var latestUnderlying = await researchDb.MarketObservations.AsNoTracking()
                 .Where(value => value.InstrumentId == underlyingInstrumentId && value.Source == DataSource)
                 .OrderByDescending(value => value.ReceivedAtUtc).FirstOrDefaultAsync(cancellationToken);
@@ -1407,6 +1419,7 @@ internal sealed partial class AutomatedPaperTradingService(
                     confirmedFailedSetup, true);
         }
 
+        cycleTiming.Enter("PositionPartialCheck");
         var partialQuantity = NiftyOpenPositionDecisionPolicy.PartialQuantity(
             open.Entry.Direction, price, entryPrice, open.StopLoss,
             open.TotalQuantity, optionInstrument.LotSize, exitPlan, options.Value.PartialProfitEnabled,
@@ -1453,6 +1466,7 @@ internal sealed partial class AutomatedPaperTradingService(
             return false;
         }
 
+        cycleTiming.Enter("PositionClose");
         return await CompleteCloseAsync(services, tradeState, open, optionInstrument, price, exitReason,
             underlyingFresh, extendBeyondTarget, invalidation, cancellationToken);
     }
@@ -1650,8 +1664,11 @@ internal sealed partial class AutomatedPaperTradingService(
         var minute = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0,
             TimeSpan.Zero);
         var outcome = $"ProfitProtection:{open.Signal.SignalId:N}:{minute:yyyyMMddHHmm}";
+        // This snapshot is stored at the UTC minute encoded in the outcome.
+        // Use the existing (market, candle time) index even on the first miss.
         if (await db.MarketStrategyAudits.AsNoTracking().AnyAsync(value =>
-                value.Market == "nifty" && value.Outcome == outcome, cancellationToken)) return;
+                value.Market == "nifty" && value.CandleTimeUtc == minute &&
+                value.Outcome == outcome, cancellationToken)) return;
 
         var entry = open.AverageEntryPrice;
         var multiplier = open.Entry.Direction == Direction.Buy ? 1m : -1m;

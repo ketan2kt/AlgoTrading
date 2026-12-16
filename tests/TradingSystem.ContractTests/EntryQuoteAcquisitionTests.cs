@@ -6,6 +6,104 @@ namespace TradingSystem.ContractTests;
 public sealed class EntryQuoteAcquisitionTests
 {
     [Theory]
+    [InlineData("Groww")]
+    [InlineData("Upstox")]
+    public async Task NiftyHeldQuoteDoesNotWaitForStalledGatewayOrRevivePreEntryBook(string provider)
+    {
+        var clock = new Clock();
+        var cache = new ProtectionQuoteCache();
+        var request = new GrowwQuoteRequest("NSE", "FNO", "NIFTY26DEC25750PE");
+        var entry = clock.Now;
+        var before = Quote(entry.AddSeconds(-1)) with { Source = provider };
+        cache.ObserveBrokerBook(request, before, entry);
+        var blocked = new TaskCompletionSource<GrowwQuote>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        CancellationToken pending = default;
+        var read = EntryQuoteAcquisition.ReadHeldAsync((_, token) =>
+        {
+            calls++;
+            pending = token;
+            return blocked.Task;
+        }, cache, request, clock, entry, default);
+        clock.Now = entry.AddMilliseconds(125);
+        var fresh = Quote(clock.Now) with { Source = provider };
+        cache.ObserveBrokerBook(new("NSE", "FNO", "NIFTY26DEC25750CE"), fresh, clock.Now);
+        cache.ObserveBrokerBook(request, before, clock.Now);
+        cache.ObserveBrokerBook(request, fresh with { BidQuantity = 0 }, clock.Now);
+        Assert.False(read.IsCompleted);
+        clock.Now = entry.AddMilliseconds(225);
+        var valid = Quote(clock.Now) with { Source = provider };
+        cache.ObserveBrokerBook(request, valid, clock.Now);
+        Assert.Same(valid, await read.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.True(pending.IsCancellationRequested);
+        Assert.Equal(1, calls);
+        blocked.SetException(new TimeoutException());
+        Assert.Same(valid, await EntryQuoteAcquisition.ReadHeldAsync((_, _) =>
+            throw new InvalidOperationException(), cache, request, clock, entry, default));
+    }
+
+    [Fact]
+    public async Task NiftyHeldQuoteIgnoresLateReturnAndRecoversNextCycle()
+    {
+        var clock = new Clock();
+        var cache = new ProtectionQuoteCache();
+        var request = new GrowwQuoteRequest("NSE", "FNO", "NIFTY26DEC25750PE");
+        var opened = clock.Now;
+        await Assert.ThrowsAsync<TimeoutException>(() => EntryQuoteAcquisition.ReadHeldAsync((_, _) =>
+        {
+            clock.Now = opened.AddSeconds(13.088);
+            return Task.FromResult(Quote(clock.Now));
+        }, cache, request, clock, opened, default));
+        var recovered = Quote(clock.Now);
+        Assert.Same(recovered, await EntryQuoteAcquisition.ReadHeldAsync((_, _) =>
+            Task.FromResult(recovered), cache, request, clock, opened, default));
+    }
+
+    [Fact]
+    public async Task NiftyHeldBookWinsEvenIfRestFailsAtTheSameInstant()
+    {
+        var clock = new Clock();
+        var cache = new ProtectionQuoteCache();
+        var request = new GrowwQuoteRequest("NSE", "FNO", "NIFTY26DEC25750PE");
+        var valid = Quote(clock.Now) with { Source = "Upstox" };
+        var quote = await EntryQuoteAcquisition.ReadHeldAsync((contract, _) =>
+        {
+            cache.ObserveBrokerBook(contract, valid, clock.Now);
+            return Task.FromException<GrowwQuote>(new TimeoutException());
+        }, cache, request, clock, clock.Now, default);
+        Assert.Same(valid, quote);
+    }
+
+    [Fact]
+    public async Task NiftyHeldQuoteBudgetEndsEvenWhenTheGatewayNeverReturns()
+    {
+        var stalled = new TaskCompletionSource<GrowwQuote>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken provider = default;
+        var read = EntryQuoteAcquisition.ReadHeldAsync((_, ct) =>
+        {
+            provider = ct;
+            return stalled.Task;
+        }, new ProtectionQuoteCache(), new("NSE", "FNO", "NIFTY26DEC25750PE"),
+            TimeProvider.System, DateTimeOffset.UtcNow, default);
+        Assert.Same(read, await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(8))));
+        await Assert.ThrowsAsync<TimeoutException>(() => read);
+        Assert.True(provider.IsCancellationRequested);
+        stalled.SetCanceled();
+    }
+
+    [Fact]
+    public async Task NiftyHeldQuoteCancelsEvenWhenProviderIgnoresShutdown()
+    {
+        using var shutdown = new CancellationTokenSource();
+        var stalled = new TaskCompletionSource<GrowwQuote>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = EntryQuoteAcquisition.ReadHeldAsync((_, _) => stalled.Task, new ProtectionQuoteCache(),
+            new("NSE","FNO","NIFTY26DEC25750PE"), TimeProvider.System, DateTimeOffset.UtcNow, shutdown.Token);
+        shutdown.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=> read.WaitAsync(TimeSpan.FromSeconds(1)));
+        stalled.SetCanceled();
+    }
+
+    [Theory]
     [InlineData("NSE","NIFTY26DEC26000PE","Groww")]
     [InlineData("NSE","BANKNIFTY26DEC63200CE","Upstox")]
     [InlineData("BSE","SENSEX26DEC84000PE","Groww")]

@@ -15,6 +15,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Check strategy review policy regressions
+        shell: pwsh
+        run: ./scripts/test-strategy-promotion.ps1
       - name: Require historical entry-path impact review for entry-code changes
         shell: pwsh
         run: ./scripts/verify-entry-path-review.ps1 -Base '${{ github.event.pull_request.base.sha || github.event.before }}' -Head '${{ github.event.pull_request.head.sha || github.sha }}'

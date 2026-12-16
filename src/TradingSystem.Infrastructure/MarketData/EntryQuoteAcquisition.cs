@@ -9,10 +9,29 @@ internal static class EntryQuoteAcquisition
 {
     internal sealed record Receipt(GrowwQuote Quote, DateTimeOffset ReceivedAtUtc, bool CacheHit);
 
-    internal static async Task<Receipt> ReadAsync(
+    // Match the held-book worker's two 2s attempts. The independent stop
+    // observer stays active; never use a stale receipt to meet this budget.
+    internal static async Task<GrowwQuote> ReadHeldAsync(
         Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>> fetch,
         ProtectionQuoteCache? cache, GrowwQuoteRequest request, TimeProvider clock,
-        TimeSpan maximumWait, DateTimeOffset? expiresAt, CancellationToken token, string? requiredSource = null)
+        DateTimeOffset openedAt, CancellationToken token)
+    {
+        var receipt = await ReadCoreAsync(fetch, cache, request, clock, TimeSpan.FromSeconds(4),
+            null, null, openedAt, token);
+        return receipt.Quote;
+    }
+
+    internal static Task<Receipt> ReadAsync(
+        Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>> fetch,
+        ProtectionQuoteCache? cache, GrowwQuoteRequest request, TimeProvider clock,
+        TimeSpan maximumWait, DateTimeOffset? expiresAt, CancellationToken token, string? requiredSource = null) =>
+        ReadCoreAsync(fetch, cache, request, clock, maximumWait, expiresAt, requiredSource, null, token);
+
+    private static async Task<Receipt> ReadCoreAsync(
+        Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>> fetch,
+        ProtectionQuoteCache? cache, GrowwQuoteRequest request, TimeProvider clock,
+        TimeSpan maximumWait, DateTimeOffset? expiresAt, string? requiredSource,
+        DateTimeOffset? openedAt, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var now = clock.GetUtcNow();
@@ -21,7 +40,7 @@ internal static class EntryQuoteAcquisition
         if (maximumWait <= TimeSpan.Zero)
             throw new TimeoutException("The original entry opportunity expired before quote acquisition.");
         var requestDeadline = now + maximumWait;
-        if (cache is not null && cache.TryGetObservation(request, now, out var saved, requiredSource: requiredSource))
+        if (cache is not null && cache.TryGetObservation(request, now, out var saved, openedAt, requiredSource))
             return new(saved.Quote, saved.ReceivedAtUtc, true);
 
         using var budget = new CancellationTokenSource(maximumWait, clock);
@@ -30,12 +49,14 @@ internal static class EntryQuoteAcquisition
         var available = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Notify(GrowwQuoteRequest changed, string source)
         {
-            if (changed == request && source == requiredSource) available.TrySetResult();
+            if (changed == request && (requiredSource is null || source == requiredSource))
+                Volatile.Read(ref available).TrySetResult();
         }
-        if (cache is not null && requiredSource is not null) cache.BookUpdated += Notify;
+        var watch = requiredSource is not null || openedAt is not null;
+        if (cache is not null && watch) cache.BookUpdated += Notify;
         try
         {
-            if (cache is not null && requiredSource is not null)
+            if (cache is not null && watch)
             {
                 // Subscribe before the second lookup so a tick between the
                 // initial miss and registration cannot be lost.
@@ -43,31 +64,39 @@ internal static class EntryQuoteAcquisition
                 {
                     var at = clock.GetUtcNow();
                     linked.Token.ThrowIfCancellationRequested();
-                    if (at >= requestDeadline) throw new TimeoutException("Entry quote window closed.");
-                    if (cache.TryGetObservation(request, at, out var fresh, requiredSource: requiredSource))
+                    if (at >= requestDeadline) throw new TimeoutException("Quote window closed.");
+                    if (cache.TryGetObservation(request, at, out var fresh, openedAt, requiredSource))
                         return new(fresh.Quote, fresh.ReceivedAtUtc, true);
                     pending ??= fetch(request, linked.Token);
                     if (pending.IsCompleted) break;
                     await Task.WhenAny(pending, available.Task).WaitAsync(linked.Token);
                     if (pending.IsCompleted) break;
-                    available = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Volatile.Write(ref available, new(TaskCreationOptions.RunContinuationsAsynchronously));
                 }
             }
-            var quote = await (pending ?? fetch(request, linked.Token));
+            // A failing REST task and the other feed can complete together.
+            // Check the book once more without reviving a cancelled read.
+            if (openedAt.HasValue && pending is { IsCompletedSuccessfully: false } &&
+                cache is not null && !linked.IsCancellationRequested &&
+                clock.GetUtcNow() is var checkedAt && checkedAt < requestDeadline &&
+                cache.TryGetObservation(request, checkedAt, out var alternative, openedAt))
+                return new(alternative.Quote, alternative.ReceivedAtUtc, true);
+            pending ??= fetch(request, linked.Token);
+            var quote = openedAt.HasValue ? await pending.WaitAsync(linked.Token) : await pending;
             // A provider which finishes after cancellation cannot revive an
             // expired request merely by returning a successful payload.
             if (budget.IsCancellationRequested || clock.GetUtcNow() > requestDeadline)
-                throw new TimeoutException("Entry quote acquisition exceeded its existing freshness budget.");
+                throw new TimeoutException("Quote acquisition exceeded its freshness budget.");
             token.ThrowIfCancellationRequested();
             return new(quote, clock.GetUtcNow(), false);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            throw new TimeoutException("Entry quote acquisition exceeded its existing freshness budget.");
+            throw new TimeoutException("Quote acquisition exceeded its freshness budget.");
         }
         finally
         {
-            if (cache is not null && requiredSource is not null) cache.BookUpdated -= Notify;
+            if (cache is not null && watch) cache.BookUpdated -= Notify;
             if (pending is not null && !pending.IsCompletedSuccessfully)
             {
                 _ = pending.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,

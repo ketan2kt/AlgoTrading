@@ -22,6 +22,42 @@ namespace TradingSystem.IntegrationTests;
 public sealed class FastPositionProtectionTests
 {
     [DockerFact]
+    public async Task NiftyManagementUsesArrivingBackupBidAndWritesOneMinuteSnapshot()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stalled = new TaskCompletionSource<GrowwQuote>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        CancellationToken pending = default;
+        await using var f = await Fixture.CreateAsync((_, token) =>
+        {
+            calls++;
+            pending = token;
+            started.SetResult();
+            return stalled.Task;
+        });
+        var (signal, option) = await f.AddNiftyAsync();
+        var run = typeof(AutomatedPaperTradingService).GetMethod("RunCycleAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Task Cycle() => (Task)run.Invoke(f.Nifty, [CancellationToken.None])!;
+        var first = Cycle();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(6));
+        f.Observe(option, 107, 104);
+        await first.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(pending.IsCancellationRequested);
+        stalled.SetCanceled();
+        await Cycle();
+        Assert.Equal(1, calls);
+        await using var scope = f.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var prefix = $"ProfitProtection:{signal.Id:N}:";
+        var trace = await db.MarketStrategyAudits.SingleAsync(a => a.Outcome.StartsWith(prefix));
+        using var json = JsonDocument.Parse(trace.ReasonsJson);
+        Assert.Equal(104m, json.RootElement.GetProperty("currentPrice").GetDecimal());
+        Assert.Empty(await db.PaperTradeResults.ToArrayAsync());
+        Assert.Empty(await db.LiveExecutionIntents.ToArrayAsync());
+    }
+
+    [DockerFact]
     public async Task BlockedSensexEntryDoesNotStopNiftyAndRecoversSafely()
         => await VerifyEntryIsolationAsync(1, "sensex");
 
@@ -272,9 +308,10 @@ public sealed class FastPositionProtectionTests
         public Task AppendAsync(PaperBrokerJournalEntry entry, CancellationToken token) { Records.Add(entry); return Task.CompletedTask; }
     }
     private sealed class Audit : IAuditWriter { public Task WriteAsync(AuditEntry entry, CancellationToken token) => Task.CompletedTask; }
-    private sealed class NoNetwork : IGrowwReadOnlyGateway
+    private sealed class NoNetwork(Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>>? fetch = null) : IGrowwReadOnlyGateway
     {
-        public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token) => throw new InvalidOperationException("Protection must use warm observations, not wait for HTTP.");
+        public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token) =>
+            fetch?.Invoke(request, token) ?? throw new InvalidOperationException("Protection must use warm observations, not wait for HTTP.");
         public Task<GrowwUserProfile> GetUserProfileAsync(CancellationToken token) => throw new NotSupportedException();
         public Task<IReadOnlyList<DateOnly>> GetHistoricalExpiriesAsync(string exchange, string symbol, int year, int? month, CancellationToken token) => throw new NotSupportedException();
         public Task<IReadOnlyList<string>> GetHistoricalContractsAsync(string exchange, string symbol, DateOnly expiry, CancellationToken token) => throw new NotSupportedException();
@@ -302,7 +339,7 @@ public sealed class FastPositionProtectionTests
             await broker.SubmitAsync(request,default);
             await broker.ProcessNextFillAsync(request.ClientReference,default);
         }
-        public static async Task<Fixture> CreateAsync()
+        public static async Task<Fixture> CreateAsync(Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>>? fetch = null)
         {
             var f = new Fixture();
             var local = Environment.GetEnvironmentVariable("PAPER_BACKUP_TEST_CONNECTION");
@@ -310,6 +347,7 @@ public sealed class FastPositionProtectionTests
             if (local is null) { f.container = new PostgreSqlBuilder("postgres:18.4-alpine").Build(); await f.container.StartAsync(); local = f.container.GetConnectionString(); }
             var connection = new Npgsql.NpgsqlConnectionStringBuilder(local) { Database = "protection_" + Guid.NewGuid().ToString("N") };
             f.Services = new ServiceCollection().AddSingleton<TimeProvider>(f.Clock).AddSingleton(f.Quotes)
+                .AddSingleton<IGrowwReadOnlyGateway>(new NoNetwork(fetch))
                 .AddSingleton<ITradingLotConfigurationService>(f.Lots)
                 .AddSingleton(Options.Create(new LiveNiftyOptions()))
                 .AddSingleton<IAuditWriter, Audit>().AddDbContext<TradingDbContext>(x => x.UseNpgsql(connection.ConnectionString)).BuildServiceProvider();
