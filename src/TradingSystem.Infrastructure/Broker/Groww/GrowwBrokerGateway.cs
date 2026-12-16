@@ -145,15 +145,24 @@ public sealed partial class GrowwBrokerGateway(
     {
         if (string.IsNullOrWhiteSpace(brokerProtectionId) || quantity <= 0 || stopLoss <= .05m)
             throw new ArgumentException("Groww stop modification fields are invalid.");
-        var payload = await SendAsync<CreatePayload>(HttpMethod.Post, "/v1/order/modify", new
+        CreatePayload payload;
+        try
         {
-            groww_order_id = brokerProtectionId,
-            segment = "FNO",
-            quantity,
-            order_type = "SL",
-            trigger_price = stopLoss,
-            price = ProtectiveLimit(stopLoss)
-        }, cancellationToken);
+            payload = await SendAsync<CreatePayload>(HttpMethod.Post, "/v1/order/modify", new
+            {
+                groww_order_id = brokerProtectionId,
+                segment = "FNO",
+                quantity,
+                order_type = "SL",
+                trigger_price = stopLoss,
+                price = ProtectiveLimit(stopLoss)
+            }, cancellationToken);
+        }
+        catch (Exception ex) when (UncertainStopResponse(ex, cancellationToken))
+        {
+            // A lost reply is not a failed modification. Only read back the original order.
+            return await ConfirmProtectionAsync(brokerProtectionId, quantity, stopLoss, cancellationToken);
+        }
         if (string.IsNullOrWhiteSpace(payload.OrderStatus) ||
             payload.OrderStatus.Equals("REJECTED", StringComparison.OrdinalIgnoreCase) ||
             payload.OrderStatus.Equals("FAILED", StringComparison.OrdinalIgnoreCase) ||
@@ -165,6 +174,10 @@ public sealed partial class GrowwBrokerGateway(
             throw new BrokerOrderOutcomeUnknownException(brokerProtectionId);
         return await ConfirmProtectionAsync(brokerProtectionId, quantity, stopLoss, cancellationToken);
     }
+
+    private static bool UncertainStopResponse(Exception ex, CancellationToken token) =>
+        !token.IsCancellationRequested && ex is (HttpRequestException or OperationCanceledException or
+            IOException or JsonException or GrowwApiException { StatusCode: 408 or >= 500 });
 
     public async Task<BrokerProtectionSnapshot> ConfirmProtectionAsync(string id, int quantity,
         decimal stopLoss, CancellationToken cancellationToken)
@@ -180,6 +193,7 @@ public sealed partial class GrowwBrokerGateway(
                     $"/v1/order/detail/{Uri.EscapeDataString(id)}?segment=FNO", null, cancellationToken);
             }
             catch (GrowwApiException ex) when (ex.StatusCode == 404) { }
+            catch (Exception ex) when (UncertainStopResponse(ex, cancellationToken)) { }
             if (detail is not null && detail.OrderId == id && detail.OrderType == "SL" &&
                 detail.TransactionType == "SELL" && detail.OrderStatus is ("TRIGGER_PENDING" or "OPEN") &&
                 detail.Quantity == quantity && detail.FilledQuantity == 0 &&

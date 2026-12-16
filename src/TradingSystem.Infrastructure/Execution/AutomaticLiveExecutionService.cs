@@ -95,7 +95,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                 value.Status == "ResidualStopSubmitting" || value.Status == "ResidualProtected" ||
                 value.Status == "PartialProtectionResizing" || value.Status == "PartialSubmitting" || value.Status == "AddOnSubmitting" || value.Status == "ProtectedScaleMismatch" ||
                 value.Status == "ReconciliationRequired" || value.Status == "EntrySubmitting" ||
-                value.Status == "ProtectionSubmitting" ||
+                value.Status == "ProtectionSubmitting" || value.Status == "ProtectionRecoverySubmitting" ||
                 value.ExternalReconciliationPending || (value.Status == "Protected" && value.LastError != null))
             .ToListAsync(cancellationToken);
         foreach (var stale in blockers.Where(IsDefinitivePreSubmissionRejection))
@@ -103,7 +103,7 @@ internal sealed partial class AutomaticLiveExecutionService(
         if (db.ChangeTracker.HasChanges()) await db.SaveChangesAsync(cancellationToken);
         if (blockers.Any(value => value.Status is "SwingExitReady" or "SwingExitSubmitting" or "FinalExitPending" or "FinalSellSubmitting" or "ResidualStopSubmitting" or
                                   "ResidualProtected" or "PartialProtectionResizing" or "PartialSubmitting" or "AddOnSubmitting" or "ProtectedScaleMismatch" or
-                                  "ReconciliationRequired" or "EntrySubmitting" or "ProtectionSubmitting" ||
+                                  "ReconciliationRequired" or "EntrySubmitting" or "ProtectionSubmitting" or "ProtectionRecoverySubmitting" ||
                                   value.Status == "Protected" && value.LastError is not null))
         {
             await NoteDeferredEntriesAsync(db, arm, "Live discovery deferred: an unresolved managed order blocked new entries.", cancellationToken);
@@ -362,16 +362,23 @@ internal sealed partial class AutomaticLiveExecutionService(
         }
     }
 
-    private async Task RecoverSubmittedProtectionAsync(TradingDbContext db,
+    internal async Task RecoverSubmittedProtectionAsync(TradingDbContext db,
         CancellationToken cancellationToken)
     {
         var pending = await OwnIntents(db).Where(value =>
-                value.Status == "ProtectionSubmitting")
+                value.Status == "ProtectionSubmitting" || value.Status == "ProtectionRecoverySubmitting" ||
+                (value.ExecutionBroker == "Groww" && !value.IsSwing &&
+                 (value.Status == "FilledUnprotected" || value.Status == "PartiallyFilled")))
             .ToListAsync(cancellationToken);
         foreach (var intent in pending)
         {
             try
             {
+                if (intent.ExecutionBroker == "Groww" && !intent.IsSwing)
+                {
+                    await RecoverGrowwStopAsync(db, intent, cancellationToken);
+                    continue;
+                }
                 var reference = ProtectionReference(intent);
                 BrokerOrderSnapshot? stop = null;
                 for (var attempt = 0; attempt < 10 && stop is null; attempt++)
@@ -394,9 +401,13 @@ internal sealed partial class AutomaticLiveExecutionService(
             {
                 throw;
             }
+            catch (DbUpdateException) { throw; }
             catch (Exception exception)
             {
-                intent.RequireReconciliation("Broker protection needs operator reconciliation after restart.");
+                if (intent.ExecutionBroker == "Groww" && !intent.IsSwing)
+                    await HoldStopRecoveryAsync(db, intent, cancellationToken);
+                else
+                    intent.RequireReconciliation("Broker protection needs operator reconciliation after restart.");
                 await db.SaveChangesAsync(cancellationToken);
                 LogCycleFailed(logger, exception);
             }
@@ -1338,7 +1349,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                 }
                 if (order.FilledQuantity <= 0) throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
             }
-            if (order.FilledQuantity < order.RequestedQuantity)
+            if (order.FilledQuantity < order.RequestedQuantity && order.State != OrderState.Cancelled)
             {
                 var cancelled = await broker.CancelAsync(intent.ClientReference, cancellationToken);
                 if (cancelled.State is not (OrderState.Cancelled or OrderState.Filled))
@@ -1384,6 +1395,14 @@ internal sealed partial class AutomaticLiveExecutionService(
         {
             intent.Reject(exception.Message, timeProvider.GetUtcNow());
             await db.SaveChangesAsync(cancellationToken);
+            throw;
+        }
+        catch (DbUpdateException) { throw; }
+        catch (Exception) when (intent.Status == "ProtectionSubmitting" && !intent.IsSwing &&
+                                intent.ExecutionBroker == "Groww" && !cancellationToken.IsCancellationRequested)
+        {
+            // The broker may already hold this stop. Retain its recoverable phase and reference.
+            await HoldStopRecoveryAsync(db, intent, cancellationToken);
             throw;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)

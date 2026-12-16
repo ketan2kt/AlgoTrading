@@ -184,6 +184,17 @@ public sealed class LiveExecutionIntent : MutableEntity
         Status = "ProtectionSubmitting";
     }
 
+    public void ReserveInitialStopRecovery()
+    {
+        if (Status is not ("ProtectionSubmitting" or "FilledUnprotected" or "PartiallyFilled") ||
+            ExecutionBroker != "Groww" || IsSwing || Direction != Direction.Buy ||
+            FilledQuantity <= 0 || FilledQuantity > Quantity || ProtectionId != null ||
+            ExternalReconciliationPending || string.IsNullOrWhiteSpace(BrokerOrderId))
+            throw new InvalidOperationException("Not an eligible initial stop recovery.");
+        // Persist before touching the broker. A second restart may only read this attempt.
+        Status = "ProtectionRecoverySubmitting";
+    }
+
     public void BeginFinalExit()
     {
         if (Status is not ("Protected" or "ProtectedScaleMismatch")) throw new InvalidOperationException("Cannot start final exit.");

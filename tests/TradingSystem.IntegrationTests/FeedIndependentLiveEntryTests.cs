@@ -22,7 +22,10 @@ public sealed class FeedIndependentLiveEntryTests
     [DockerFact]
     public Task SwingEntriesSubmitAndProtectAllThreeAndKeepFreshnessArmingAndDuplicateGuards() => VerifyEntryAsync(true);
 
-    private static async Task VerifyEntryAsync(bool swing)
+    [DockerFact]
+    public Task RestartRecoversGrowwStopsOnceForBothMarketsWhileDisarmed() => VerifyEntryAsync(false, recovery: true);
+
+    private static async Task VerifyEntryAsync(bool swing, bool recovery = false)
     {
         var local = Environment.GetEnvironmentVariable("PAPER_BACKUP_TEST_CONNECTION");
         if (local is not null && !local.StartsWith("Host=127.0.0.1;", StringComparison.Ordinal))
@@ -30,7 +33,7 @@ public sealed class FeedIndependentLiveEntryTests
         await using var container = local is null ? new PostgreSqlBuilder("postgres:18.4-alpine").Build() : null;
         if (container is not null) await container.StartAsync(CancellationToken.None);
         var connection = new NpgsqlConnectionStringBuilder(local ?? container!.GetConnectionString());
-        if (local is not null) connection.Database += swing ? "_swing_execution" : "_execution";
+        if (local is not null) connection.Database += recovery ? "_stop_recovery" : swing ? "_swing_execution" : "_execution";
         var clock = new Clock();
         var arms = new Arms(clock);
         var data = new Data(clock);
@@ -49,6 +52,12 @@ public sealed class FeedIndependentLiveEntryTests
         using var worker = new AutomaticLiveExecutionService(services.GetRequiredService<IServiceScopeFactory>(),
             broker, wake, Options.Create(new LiveExecutionOptions { BuildEnabled = true }), clock,
             NullLogger<AutomaticLiveExecutionService>.Instance);
+
+        if (recovery)
+        {
+            await VerifyStopRecoveryAsync(db, worker, broker, arms, clock, CreateAsync);
+            return;
+        }
 
         foreach (var market in Markets)
         {
@@ -120,6 +129,108 @@ public sealed class FeedIndependentLiveEntryTests
         }
     }
 
+    private static async Task VerifyStopRecoveryAsync(TradingDbContext db, AutomaticLiveExecutionService worker,
+        ExecutionBroker broker, Arms arms, Clock clock, Func<string, bool, Task<(LiveExecutionIntent, MarketPaperPosition)>> create)
+    {
+        async Task<LiveExecutionIntent> Restart(Guid id)
+        {
+            db.ChangeTracker.Clear();
+            await worker.RecoverSubmittedProtectionAsync(db, CancellationToken.None);
+            db.ChangeTracker.Clear();
+            return await db.LiveExecutionIntents.SingleAsync(x => x.Id == id);
+        }
+
+        foreach (var market in Markets)
+        {
+            var now = clock.GetUtcNow();
+            var (intent, _) = await create(market, false);
+            var contract = await db.Instruments.SingleAsync(i => i.Id == intent.InstrumentId);
+            var reference = AutomaticLiveExecutionService.ProtectionReference(intent);
+            var n = intent.Quantity;
+            arms.Armed = true;
+            broker.LoseStopReply = true;
+            await Assert.ThrowsAsync<BrokerOrderOutcomeUnknownException>(() =>
+                worker.SubmitAndProtectAsync(db, intent, CancellationToken.None));
+            arms.Armed = false;
+            var stops = broker.Stops.Count;
+            var purchases = broker.Orders.Count;
+            var entry = new LiveAccountOrder(intent.BrokerOrderId!, intent.ClientReference, contract.TradingSymbol,
+                contract.Exchange, "NRML", Direction.Buy, n, n, OrderState.Filled, now);
+            var held = new LiveAccountPosition(entry.Symbol, entry.Exchange, entry.Product, n);
+            var buy = new BrokerOrderSnapshot(entry.Reference, entry.Id, contract.Id, Direction.Buy,
+                n, n, 100, OrderState.Filled, now);
+            var stop = new LiveAccountOrder("owned-stop", reference, entry.Symbol, entry.Exchange, "NRML",
+                Direction.Sell, n, 0, OrderState.BrokerAcknowledged, now, 90);
+            broker.Lookup = r => r == entry.Reference ? buy : null;
+            broker.Snapshot = null; // account read failed, not an empty account
+            Assert.Equal("ProtectionSubmitting", (await Restart(intent.Id)).Status);
+            broker.Snapshot = new([entry, stop], [held], now); // reference index lags the order book
+            var restored = await Restart(intent.Id);
+            Assert.Equal("Protected", restored.Status);
+            Assert.Equal(stop.Id, restored.ProtectionId);
+            Assert.Null(restored.LastError);
+            Assert.Equal(stops, broker.Stops.Count);
+            Assert.Equal(purchases, broker.Orders.Count);
+
+            // Interrupted between saving a cancelled partial buy and sending its first stop.
+            var (seed, _) = await create(market, false);
+            var partialContract = await db.Instruments.SingleAsync(i => i.Id == seed.InstrumentId);
+            var partial = new LiveExecutionIntent(Guid.NewGuid(), "MARKET_POSITION", Guid.NewGuid(), market,
+                partialContract.Id, Direction.Buy, n * 2, 100, 90, 120, "LE" + Guid.NewGuid().ToString("N")[..16], now);
+            seed.Reject("Unused fixture", now);
+            partial.Submitted("partial-entry", now);
+            partial.Filled(n, 100);
+            db.LiveExecutionIntents.Add(partial);
+            await db.SaveChangesAsync();
+            var first = entry with { Reference = partial.ClientReference, Id = partial.BrokerOrderId!,
+                Symbol = partialContract.TradingSymbol, State = OrderState.Cancelled, Quantity = 2 * n };
+            var partialRef = AutomaticLiveExecutionService.ProtectionReference(partial);
+            broker.Snapshot = new([first], [held with { Symbol = first.Symbol }], now);
+            broker.Lookup = r => r == first.Reference ? buy with { BrokerOrderId = first.Id, ClientReference = r,
+                RequestedQuantity = 2 * n, State = OrderState.Cancelled, InstrumentId = partialContract.Id } : null;
+            Assert.Equal("ProtectionRecoverySubmitting", (await Restart(partial.Id)).Status);
+            Assert.Equal(stops + 1, broker.Stops.Count);
+            var request = broker.Stops.Last();
+            Assert.Equal(partialRef, request.ClientReference);
+            Assert.Equal(n, request.Quantity);
+            Assert.Equal(90m, request.StopLoss);
+            Assert.Equal(first.Symbol, request.TradingSymbol);
+            Assert.Equal(first.Exchange, request.Exchange);
+            Assert.Equal("ProtectionRecoverySubmitting", (await Restart(partial.Id)).Status);
+            broker.Snapshot = broker.Snapshot with { Orders = [first, stop with { Reference = partialRef, Symbol = first.Symbol }] };
+            var found = await Restart(partial.Id);
+            Assert.Equal("Protected", found.Status);
+            Assert.Contains("partially filled", found.LastError);
+            Assert.Equal(stops + 1, broker.Stops.Count);
+            Assert.Equal(purchases, broker.Orders.Count);
+
+            // Saved the stop reservation but died before sending. An older worker
+            // holding the same row must lose its claim before it can post.
+            var (missing, _) = await create(market, false);
+            var option = await db.Instruments.SingleAsync(i => i.Id == missing.InstrumentId);
+            missing.Submitted("filled-buy", now);
+            missing.Filled(n, 100);
+            missing.BeginProtection();
+            await db.SaveChangesAsync();
+            var original = entry with { Symbol = option.TradingSymbol, Id = missing.BrokerOrderId!, Reference = missing.ClientReference };
+            broker.Snapshot = new([original], [held with { Symbol = original.Symbol }], now);
+            broker.Lookup = r => r == original.Reference ? buy with { BrokerOrderId = original.Id, ClientReference = r, InstrumentId = option.Id } : null;
+            broker.LoseStopReply = false;
+            var repaired = await Restart(missing.Id);
+            Assert.Equal("Protected", repaired.Status);
+            Assert.Null(repaired.LastError);
+            Assert.Equal(AutomaticLiveExecutionService.ProtectionReference(missing), broker.Stops.Last().ClientReference);
+            Assert.Equal("Protected", (await Restart(missing.Id)).Status);
+            Assert.Equal(stops + 2, broker.Stops.Count);
+            Assert.Equal(purchases, broker.Orders.Count);
+            db.ChangeTracker.Clear();
+            db.Attach(missing);
+            missing.ReserveInitialStopRecovery();
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => db.SaveChangesAsync());
+            db.ChangeTracker.Clear();
+        }
+    }
+
     private sealed class Clock : TimeProvider
     { public override DateTimeOffset GetUtcNow() => new(2026, 11, 25, 4, 30, 0, TimeSpan.Zero); }
     private sealed class Arms(Clock clock) : ILiveTradingArmService
@@ -156,6 +267,9 @@ public sealed class FeedIndependentLiveEntryTests
         public string Account => "primary";
         public TradingMode Mode => TradingMode.Live;
         public bool UnknownOutcome;
+        public bool LoseStopReply;
+        public LiveAccountSnapshot? Snapshot;
+        public Func<string, BrokerOrderSnapshot?>? Lookup;
         public List<BrokerOrderRequest> Orders { get; } = [];
         public List<BrokerProtectionRequest> Stops { get; } = [];
         public decimal ProtectionLimit(decimal stopLoss) => stopLoss - 1;
@@ -167,15 +281,21 @@ public sealed class FeedIndependentLiveEntryTests
                 Direction.Buy, request.Quantity, request.Quantity, 100, OrderState.Filled, clock.GetUtcNow()));
         }
         public Task<BrokerProtectionSnapshot> CreateProtectionAsync(BrokerProtectionRequest request, CancellationToken token)
-        { Stops.Add(request); return Task.FromResult(new BrokerProtectionSnapshot(request.ClientReference, "stop-" + Stops.Count, "TRIGGER_PENDING", request.Quantity, request.StopLoss, clock.GetUtcNow())); }
+        {
+            Stops.Add(request);
+            if (LoseStopReply) throw new BrokerOrderOutcomeUnknownException(request.ClientReference);
+            return Task.FromResult(new BrokerProtectionSnapshot(request.ClientReference, "stop-" + Stops.Count, "TRIGGER_PENDING", request.Quantity, request.StopLoss, clock.GetUtcNow()));
+        }
         public Task<IReadOnlyList<BrokerPositionSnapshot>> GetPositionsAsync(CancellationToken token) => Task.FromResult<IReadOnlyList<BrokerPositionSnapshot>>([]);
-        public Task<BrokerOrderSnapshot?> GetOrderAsync(string reference, CancellationToken token) => Task.FromResult<BrokerOrderSnapshot?>(null);
+        public Task<BrokerOrderSnapshot?> GetOrderAsync(string reference, CancellationToken token) => Task.FromResult(Lookup?.Invoke(reference));
         public Task<BrokerOrderSnapshot> CancelAsync(string reference, CancellationToken token) => throw new NotSupportedException();
         public Task<BrokerReconciliationResult> ReconcileAsync(IReadOnlyCollection<ExpectedBrokerPosition> expectedPositions, CancellationToken token) => throw new NotSupportedException();
         public Task CancelProtectionAsync(string id, CancellationToken token) => throw new NotSupportedException();
         public Task<BrokerProtectionSnapshot> ModifyProtectionAsync(string id, int quantity, decimal stopLoss, CancellationToken token) => throw new NotSupportedException();
-        public Task<BrokerProtectionSnapshot> ConfirmProtectionAsync(string id, int quantity, decimal stopLoss, CancellationToken token) => throw new NotSupportedException();
-        public Task<LiveAccountSnapshot> ReadAccountAsync(CancellationToken token) => throw new NotSupportedException();
+        public Task<BrokerProtectionSnapshot> ConfirmProtectionAsync(string id, int quantity, decimal stopLoss, CancellationToken token) =>
+            Task.FromResult(new BrokerProtectionSnapshot("", id, "TRIGGER_PENDING", quantity, stopLoss, clock.GetUtcNow()));
+        public Task<LiveAccountSnapshot> ReadAccountAsync(CancellationToken token) =>
+            Task.FromResult(Snapshot ?? throw new IOException("Snapshot unavailable."));
         public Task<ExternalExitFill> ReadExternalFillAsync(string id, int expectedQuantity, CancellationToken token) => throw new NotSupportedException();
     }
 }

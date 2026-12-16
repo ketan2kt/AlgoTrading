@@ -259,6 +259,33 @@ public sealed class GrowwExecutionContractTests
         Assert.Contains("\"quantity\":40", body, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("NIFTY", 65)]
+    [InlineData("SENSEX", 20)]
+    public async Task LostStopUpdateReplyReadsSameOrderWithoutAnotherWrite(string market, int quantity)
+    {
+        var writes = 0;
+        var reads = 0;
+        var gateway = CreateGateway(request =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                writes++;
+                throw new HttpRequestException("Lost modification response.");
+            }
+            Assert.Equal("/v1/order/detail/" + market, request.RequestUri!.AbsolutePath);
+            if (++reads == 1) return Task.FromResult(Json(HttpStatusCode.BadGateway, "{}"));
+            return Task.FromResult(Json(HttpStatusCode.OK,
+                $$$"""{"status":"SUCCESS","payload":{"groww_order_id":"{{{market}}}","order_status":"TRIGGER_PENDING","transaction_type":"SELL","order_type":"SL","quantity":{{{quantity}}},"filled_quantity":0,"price":95.55,"trigger_price":97.5}}"""));
+        });
+        var result = await gateway.ModifyProtectionAsync(market, quantity, 97.5m, CancellationToken.None);
+        Assert.Equal(market, result.BrokerProtectionId);
+        Assert.Equal(97.5m, result.StopLoss);
+        Assert.Equal(quantity, result.Quantity);
+        Assert.Equal(1, writes);
+        Assert.Equal(2, reads);
+    }
+
     [Fact]
     public async Task RequestedModificationWithStaleDetailIsNotConfirmation()
     {
