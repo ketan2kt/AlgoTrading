@@ -14,6 +14,7 @@ export interface WorkspaceValuationSnapshot {
 export interface WorkspaceFuturesPressure {
   minutes:number; openUtc:string; asOfUtc:string; provider:string; contract:string;
   buyPercent:number|null; confidence:'Low'|'Medium'|'High'; coveragePercent:number; samples:number;
+  optionsConfirmed?:boolean;
 }
 export interface WorkspaceIndexQuote {
   market:string;price:number;provider:string;sourceAtUtc:string;receivedAtUtc:string;

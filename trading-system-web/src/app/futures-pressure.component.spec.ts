@@ -37,6 +37,18 @@ describe('futures pressure', () => {
       expect(read()).not.toContain('42%');
     });
   }
+  it('distinguishes confirmed Sensex options and never extends their source freshness', () => {
+    const {read,set,fixture}=setup('sensex',1,{optionsConfirmed:true,contract:'SENSEX 84500 CE/PE'});
+    expect(read()).not.toContain('Bull');
+    set('now', open+60_000);
+    expect(read()).toContain('Opt. + stocks');
+    expect(read()).toContain('Bull 63%');
+    fixture.nativeElement.querySelector('button').click();
+    expect(read()).toContain('Last minute minimum per leg');
+    set('now', tick+8001);
+    expect(read()).not.toContain('Bull');
+    expect(read()).not.toContain('63%');
+  });
   it('labels standby and does not invent a split during warmup', () => {
     const {read,fixture}=setup('sensex',1,{provider:'Groww',confidence:'Low',samples:1,buyPercent:null});
     expect(read()).toContain('Sampling');

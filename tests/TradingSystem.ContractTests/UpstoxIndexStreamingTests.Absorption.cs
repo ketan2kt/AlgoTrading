@@ -148,7 +148,12 @@ public sealed partial class UpstoxIndexStreamingTests
     {
         using var bar = new MemoryStream();
         B(bar, 1, Encoding.UTF8.GetBytes(interval));
-        if (close.HasValue) { V(bar,41); bar.Write(BitConverter.GetBytes(close.Value)); }
+        if (close.HasValue)
+        {
+            V(bar,17); bar.Write(BitConverter.GetBytes(close.Value - 1));
+            V(bar,25); bar.Write(BitConverter.GetBytes(close.Value + 1));
+            V(bar,41); bar.Write(BitConverter.GetBytes(close.Value));
+        }
         V(bar, 48); V(bar, (ulong)volume);
         V(bar, 56); V(bar, (ulong)open.ToUnixTimeMilliseconds());
         using var rows = new MemoryStream();

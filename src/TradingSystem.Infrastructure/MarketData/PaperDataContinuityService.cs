@@ -17,6 +17,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
     GrowwQuoteNormalizer normalizer, TimeProvider clock, ILogger<PaperDataContinuityService> logger) : BackgroundService
 {
     private static readonly string[] Markets = ["NIFTY", "SENSEX"];
+    private readonly NativeHistoryWindow historyWindow = new();
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!backup.Enabled) return;
@@ -32,7 +33,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
             {
                 using var prepare = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 prepare.CancelAfter(TimeSpan.FromMinutes(2));
-                await source.InitializeAsync(prepare.Token);
+                await source.EnsureMarketAsync(market, prepare.Token);
                 var now = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5));
                 if (now.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
                     now.TimeOfDay >= new TimeSpan(9, 0, 0) && now.TimeOfDay <= new TimeSpan(15, 30, 0))
@@ -90,15 +91,19 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
             .OrderBy(x => x.ExpiryDate).FirstOrDefaultAsync(token);
         if (index?.GrowwSymbol is null || future?.GrowwSymbol is null)
             throw new InvalidDataException("Paper index/futures identity is unavailable.");
-        var start = new DateTimeOffset(local.Date.AddDays(-7).AddHours(9).AddMinutes(15), local.Offset).ToUniversalTime();
+        var session = new DateTimeOffset(local.Date.AddHours(9).AddMinutes(15), local.Offset).ToUniversalTime();
+        var provider = useBackup ? "Upstox" : "Groww";
         foreach (var instrument in new[] { index, future })
         {
-            var request = new GrowwHistoricalCandleRequest(exchange, instrument.Type == InstrumentType.Index ? "CASH" : "FNO",
+            var segment = instrument.Type == InstrumentType.Index ? "CASH" : "FNO";
+            var start = historyWindow.Start(market, provider, segment, instrument.Id, session, now);
+            var request = new GrowwHistoricalCandleRequest(exchange, segment,
                 instrument.GrowwSymbol!, start, now, "1minute");
             var history = useBackup ? await backup.GetHistoryAsync(request, token) : await primary.GetHistoricalCandlesAsync(request, token);
             if (history.Source != (useBackup ? "Upstox" : "Groww") || history.IntervalInMinutes != 1)
                 throw new InvalidDataException("Unexpected paper history provider or interval.");
             await new GrowwHistoricalCandleImporter(db).ImportAsync(instrument, history, now, token);
+            historyWindow.Saved(market, provider, segment, instrument.Id, session, now, start, history);
             if (local.TimeOfDay >= new TimeSpan(9, 17, 0) && !history.Candles.Any(x =>
                 GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) is var at &&
                 at.AddMinutes(1) <= now && now - at.AddMinutes(1) <= TimeSpan.FromSeconds(90)))

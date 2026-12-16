@@ -5,6 +5,28 @@ namespace TradingSystem.ContractTests;
 public sealed class NiftyClosedMinuteRefreshTests
 {
     [Fact]
+    public void BothMarketsCanImportAll375ClosedMinutesWithoutPollingAfterTheFinalMinute()
+    {
+        var open = new DateTimeOffset(2026, 12, 15, 9, 15, 0, TimeSpan.FromMinutes(330));
+        foreach (var market in new[] { TradingMarketCatalog.Nifty, TradingMarketCatalog.Sensex })
+        {
+            var gate = new NiftyClosedMinuteRefresh(4);
+            var closes = new List<DateTimeOffset>();
+            for (int second = -1; second <= 376 * 60; second++)
+            {
+                var at = open.AddSeconds(second);
+                if (!GrowwSensexFuturesMarketDataService.MinuteDue(market, at, out var final) ||
+                    !gate.Begin(at, "Groww")) continue;
+                Assert.Equal(second >= 375 * 60, final);
+                closes.Add(NiftyClosedMinuteRefresh.CloseAt(at));
+                gate.Confirm();
+            }
+            Assert.Equal(Enumerable.Range(1, 375).Select(i => open.AddMinutes(i)), closes);
+            Assert.False(GrowwSensexFuturesMarketDataService.MinuteDue(market, open.AddDays(4).AddMinutes(375), out _));
+        }
+    }
+
+    [Fact]
     public void PreviousMinutePollingDoesNotDelayTheNextSignalAndLatePublicationGetsOneRetry()
     {
         var close = new DateTimeOffset(2026,12,9,8,5,0,TimeSpan.Zero);

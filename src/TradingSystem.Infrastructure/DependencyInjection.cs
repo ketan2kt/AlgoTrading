@@ -197,6 +197,7 @@ public static class DependencyInjection
         services.AddSingleton<IWorkspaceValuationSnapshots>(p => p.GetRequiredService<WorkspaceValuationSnapshots>());
         services.AddSingleton<WorkspaceFuturesPressureCache>();
         services.AddSingleton<PeerTurnVolumeCache>();
+        services.AddSingleton<NativeMinuteTimings>();
         services.AddHttpClient("GrowwFuturesDisplay", (provider, client) =>
         {
             var groww = provider.GetRequiredService<IOptions<GrowwOptions>>().Value;

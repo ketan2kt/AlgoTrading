@@ -16,13 +16,16 @@ internal sealed record PressureObservation(string Market, Guid Underlying, DateT
     public bool? GrowwReady { get; init; }
     public PressureMinuteHealth? UpstoxMinute { get; init; }
     public PressureMinuteHealth? GrowwMinute { get; init; }
+    public SensexOptionCheck? SensexOptions { get; init; }
+    public NativeMinuteTrace? MinuteArrival { get; init; }
     public bool DecisionLate { get; init; }
 }
 
 // No broker calls, DB operations or waits in the entry path. This observer has no
 // permission to approve, reject, submit or modify trades. The ledger confirms fills.
 internal sealed partial class PressureShadowObserver(WorkspaceFuturesPressureCache cache, TimeProvider clock,
-    TradingEngineEvidenceRecorder evidence, ILogger<PressureShadowObserver> logger) : BackgroundService
+    TradingEngineEvidenceRecorder evidence, ILogger<PressureShadowObserver> logger,
+    NativeMinuteTimings? arrivals = null, PaperDataSource? sources = null) : BackgroundService
 {
     private readonly Channel<PressureObservation> pending = Channel.CreateBounded<PressureObservation>(
         new BoundedChannelOptions(96) { SingleReader = true, AllowSynchronousContinuations = false });
@@ -38,13 +41,16 @@ internal sealed partial class PressureShadowObserver(WorkspaceFuturesPressureCac
             var end = bar.OpenTimeUtc.AddMinutes(1);
             var seen = clock.GetUtcNow();
             if (seen < end || seen >= end.AddMinutes(1)) return null;
-            var (window, upstoxReady, growwReady) = cache.Decision(market, end);
+            var (window, upstoxReady, growwReady) = cache.Decision(market, end, out var options);
             var opinion = PressureShadowPolicy.Evaluate(bars, end, selected, window);
             if (delay != null) opinion = new("Deferred",opinion.Reason,selected);
             else if (intent?.PressureTrigger != null) opinion = new("Advanced","PullbackTurn",selected);
             var scan = new PressureObservation(market, underlying, end, seen, bar.Close, selected, window, opinion)
             {
                 UpstoxReady = upstoxReady, GrowwReady = growwReady,
+                SensexOptions = options,
+                MinuteArrival = sources != null
+                    ? arrivals?.Read(market, sources.GetSource(market), end) : null,
                 DecisionLate = seen - end > FuturesPressureEntryPolicy.Validity,
                 UpstoxMinute = cache.Inspect(market, "Upstox", end),
                 GrowwMinute = cache.Inspect(market, "Groww", end)

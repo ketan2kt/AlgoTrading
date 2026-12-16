@@ -31,7 +31,7 @@ internal static partial class UpstoxIndexStreamCodec
             else if (field == 2 && wire == 2)
             {
             if (entries.Count >= 256) throw new InvalidDataException("Unexpected index frame capacity.");
-                entries.Add(Entry(reader.Bytes()));
+                entries.Add(Entry(reader.Bytes(), allowPublicationClock ? null : permitted));
             }
             else reader.Skip(wire);
         }
@@ -54,7 +54,8 @@ internal static partial class UpstoxIndexStreamCodec
         return rows;
     }
 
-    private static (string Key, double Price, long At) Entry(ReadOnlySpan<byte> bytes)
+    private static (string Key, double Price, long At) Entry(ReadOnlySpan<byte> bytes,
+        IReadOnlyDictionary<string, string>? held)
     {
         var reader = new Reader(bytes); string key = ""; ReadOnlySpan<byte> feed = default;
         while (reader.Next(out var field, out var wire))
@@ -66,6 +67,17 @@ internal static partial class UpstoxIndexStreamCodec
         var value = new Reader(feed); ReadOnlySpan<byte> ltpc = default;
         while (value.Next(out var field, out var wire))
             if (field == 1 && wire == 2) ltpc = value.Bytes(); else value.Skip(wire);
+        // A held option can also be a pressure leg. Full mode embeds the
+        // same LTPC; never substitute the book's timestamp for a trade.
+        if (ltpc.IsEmpty && held?.ContainsKey(key) == true)
+        {
+            try
+            {
+                var nested = Message(Message(Message(feed, 2), 1), 1);
+                return (key, (double)(Price(nested, 1) ?? 0), Number(nested, 2));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or OverflowException) { return (key, 0, 0); }
+        }
         var quote = new Reader(ltpc); double price = 0; long at = 0;
         while (quote.Next(out var field, out var wire))
             if (field == 1 && wire == 1) price = quote.Double();

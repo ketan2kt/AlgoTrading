@@ -20,8 +20,7 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
     ILogger<GrowwNiftyFuturesMarketDataService> logger) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
-    private readonly Dictionary<string, DateOnly> bootstrapped = new(StringComparer.Ordinal);
-    private readonly NiftyClosedMinuteRefresh refresh = new(retrySeconds: 4);
+    // The shared per-index minute worker refreshes candles independently.
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -32,7 +31,12 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
             try
             {
                 var now = timeProvider.GetUtcNow();
-                if (IsMarketWindow(now)) await ProcessAsync(now, stoppingToken);
+                if (IsMarketWindow(now))
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                    timeout.CancelAfter(FuturesFeedPollingCycle.QuoteTimeout);
+                    await ProcessAsync(now, timeout.Token);
+                }
                 else delay = TimeSpan.FromSeconds(30);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -59,50 +63,12 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var indiaNow = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
         var session = DateOnly.FromDateTime(indiaNow.Date);
-        var index = await db.Instruments.SingleOrDefaultAsync(value =>
-            value.Exchange == "NSE" && value.Type == InstrumentType.Index &&
-            value.TradingSymbol == "NIFTY" && value.IsActive, cancellationToken);
-        var future = await db.Instruments.Where(value => value.Exchange == "NSE" &&
+        var future = await db.Instruments.AsNoTracking().Where(value => value.Exchange == "NSE" &&
                 value.Type == InstrumentType.Future && value.TradingSymbol.StartsWith("NIFTY") &&
                 value.ExpiryDate >= session && value.IsActive)
             .OrderBy(value => value.ExpiryDate).ThenBy(value => value.TradingSymbol)
             .FirstOrDefaultAsync(cancellationToken);
-        if (index?.GrowwSymbol is null || future?.GrowwSymbol is null) return;
-
-        var sessionStartIndia = indiaNow.Date.AddHours(9).AddMinutes(15);
-        var sessionStart = new DateTimeOffset(sessionStartIndia,
-            IndiaTimeZone.GetUtcOffset(sessionStartIndia)).ToUniversalTime();
-        var historyRefreshed = false;
-        var provider = PaperDataSource.Of(gateway);
-        var close = NiftyClosedMinuteRefresh.CloseAt(now);
-        if (close > sessionStart && refresh.Begin(now, provider))
-        {
-            var importer = scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>();
-            var bootstrap = bootstrapped.GetValueOrDefault(provider) != session;
-            var needSpot = bootstrap || provider == "Upstox";
-            // Independent gateway reads; a single DbContext still imports sequentially.
-            var futureTask = gateway.GetHistoricalCandlesAsync(new("NSE", "FNO",
-                future.GrowwSymbol, sessionStart, now, "1minute"), cancellationToken);
-            var spotTask = needSpot ? gateway.GetHistoricalCandlesAsync(new("NSE", "CASH",
-                index.GrowwSymbol, bootstrap ? sessionStart.AddDays(-7) : sessionStart, now, "1minute"),
-                cancellationToken) : null;
-            if (spotTask is not null) await Task.WhenAll(futureTask, spotTask);
-            var futureHistory = await futureTask;
-            await importer.ImportAsync(future, futureHistory, now, cancellationToken);
-            historyRefreshed = true;
-            var expectedOpen = TimeZoneInfo.ConvertTime(close.AddMinutes(-1), IndiaTimeZone)
-                .ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-            var current = futureHistory.Source == provider && futureHistory.Candles.Any(x => x.SourceTimestamp == expectedOpen);
-            if (spotTask is not null)
-            {
-                var indexHistory = await spotTask;
-                await importer.ImportAsync(index, indexHistory, now, cancellationToken);
-                if (bootstrap && indexHistory.Source == provider && indexHistory.Candles.Count > 0)
-                    bootstrapped[provider] = session;
-                current &= indexHistory.Source == provider && indexHistory.Candles.Any(x => x.SourceTimestamp == expectedOpen);
-            }
-            if (current && PaperDataSource.Of(gateway) == provider) refresh.Confirm();
-        }
+        if (future?.GrowwSymbol is null) return;
 
         var quote = await gateway.GetQuoteAsync(new("NSE", "FNO", future.TradingSymbol),
             cancellationToken);
@@ -110,7 +76,7 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
         var processor = scope.ServiceProvider.GetRequiredService<MarketDataProcessor>();
         var result = await processor.ProcessAsync(observation, cancellationToken,
             aggregateCandles: false);
-        if (historyRefreshed || result.Validation.Accepted)
+        if (result.Validation.Accepted)
             feedHealth.RecordSuccess(now);
     }
 

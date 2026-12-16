@@ -94,12 +94,58 @@ internal static class DailyPressureReviewReader
                     (Provider:"Groww", State:s.GrowwMinute?.Detail ?? s.GrowwMinute?.State ?? "Unverified") })
                 .GroupBy(x => x)
                 .Select(g => new PressureFeedSummary(g.Key.Provider, g.Key.State, g.Count()))
+                .Concat(scans.Where(s => s.SensexOptions != null)
+                    .GroupBy(s => s.SensexOptions!.Cause ?? s.SensexOptions.State)
+                    .Select(g =>
+                    {
+                        var last = g.MaxBy(s => s.EndUtc)!.SensexOptions!;
+                        var detail = last.Leg;
+                        if (last.Samples != null)
+                            detail = FormattableString.Invariant($"{detail} · {last.Samples} classified trades · {last.ClassifiedPercent}% volume");
+                        else if (last.Votes != null)
+                            detail = FormattableString.Invariant($"{last.Votes}/10 stocks · {last.Core}/3 core");
+                        return new PressureFeedSummary("Options + stocks", g.Key, g.Count())
+                            { LastBlockedMinuteEndUtc = last.BlockedMinuteEndUtc, LastDetail = detail };
+                    }))
+                .Concat(LateHistory(scans))
                 .OrderByDescending(g => g.Provider,StringComparer.Ordinal).ThenByDescending(g => g.Count)
                 .ThenBy(g => g.State, StringComparer.Ordinal).ToArray(),
             UpstoxReady = scans.Count(s => s.UpstoxReady == true),
+            OptionRescues = scans.Count(s => market == "sensex" && s.SensexOptions?.State == "Ready" &&
+                s.UpstoxReady == false && s.GrowwReady == false && s.Window?.QualifiedAt(s.EndUtc) == true),
             GrowwReady = scans.Count(s => s.GrowwReady == true),
             GrowwRescues = scans.Count(s => s.GrowwReady == true && s.UpstoxReady == false)
         };
+    }
+
+    private static IEnumerable<PressureFeedSummary> LateHistory(PressureObservation[] scans)
+    {
+        static string Ms(int? value) => value.HasValue
+            ? value.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "—";
+        var late = scans.Where(s => s.SeenUtc - s.EndUtc > FuturesPressureEntryPolicy.Validity).ToArray();
+        var unknown = late.Count(s => s.MinuteArrival?.EndUtc != s.EndUtc || s.MinuteArrival.First is null);
+        if (unknown > 0) yield return new("Late scan · unknown", "TimingUnavailable", unknown);
+        foreach (var group in late.Where(s => s.MinuteArrival?.EndUtc == s.EndUtc && s.MinuteArrival.First != null)
+                 .GroupBy(s => (s.MinuteArrival!.Provider, s.MinuteArrival.Stage)))
+        {
+            var row = group.MaxBy(s => s.EndUtc)!;
+            var trace = row.MinuteArrival!;
+            var attempt = trace.Retry ?? trace.First;
+            var time = row.EndUtc.ToOffset(TimeSpan.FromMinutes(330));
+            var description = FormattableString.Invariant($"{time:HH:mm} IST · ms after close · first request {Ms(trace.First.RequestedMs)}");
+            if (trace.Retry != null)
+            {
+                description += $" · retry {Ms(attempt.RequestedMs)}";
+                description += $" · first outcome {(trace with { Retry = null }).Stage}";
+                if (trace.First.FailureMs != null) description += $" at {Ms(trace.First.FailureMs)}";
+            }
+            if (attempt.FailureMs != null) description += $" · {attempt.Failure} at {Ms(attempt.FailureMs)}";
+            description += $" · futures returned/saved {Ms(attempt.FutureReturnedMs)}/{Ms(attempt.FutureSavedMs)}";
+            if (attempt.RequestedSpot)
+                description += $" · index returned/saved {Ms(attempt.SpotReturnedMs)}/{Ms(attempt.SpotSavedMs)}";
+            description += FormattableString.Invariant($" · scan {(int)(row.SeenUtc-row.EndUtc).TotalMilliseconds}");
+            yield return new($"Late scan · {group.Key.Provider}", group.Key.Stage, group.Count()) { LastDetail = description };
+        }
     }
 
     private static decimal Drawdown(IEnumerable<DailyTradingTrade> trades)

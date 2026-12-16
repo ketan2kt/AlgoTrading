@@ -5,13 +5,13 @@ import {WorkspaceIndexQuote} from './workspace-valuation';
   selector: 'app-futures-pressure',
   template: `
     @let flow = reading();
-    <button type="button" [attr.aria-expanded]="expanded()" title="Estimated futures pressure · Show sample details"
+    <button type="button" [attr.aria-expanded]="expanded()" title="Estimated market pressure · Show sample details"
       (click)="openFor.set(expanded() ? '' : context())" (blur)="openFor.set('')" (keydown.escape)="openFor.set('')">
       @if (flow && flow.buyPercent !== null) {
-        <span class="caption">Fut.</span>
-        <span class="buy">Buy {{flow.buyPercent}}%</span>
+        <span class="caption">{{flow.optionsConfirmed ? 'Opt. + stocks' : 'Fut.'}}</span>
+        <span class="buy">{{flow.optionsConfirmed ? 'Bull' : 'Buy'}} {{flow.buyPercent}}%</span>
         <span class="meter" aria-hidden="true"><i [style.width.%]="flow.buyPercent"></i></span>
-        <span class="sell">Sell {{100-flow.buyPercent}}%</span>
+        <span class="sell">{{flow.optionsConfirmed ? 'Bear' : 'Sell'}} {{100-flow.buyPercent}}%</span>
         <span class="grade">{{flow.confidence}} conf.</span>
       } @else {
         <span>Flow · {{flow ? 'Sampling' : '—'}}</span>
@@ -19,11 +19,16 @@ import {WorkspaceIndexQuote} from './workspace-valuation';
     </button>
     @if (expanded()) {
       <div class="explanation">
-        <strong>Futures pressure · {{minutes()}}m</strong>
+        <strong>{{flow?.optionsConfirmed ? 'Options + stocks · last closed' : 'Futures pressure ·'}} {{minutes()}}m</strong>
         @if (flow) {
           <span>{{flow.contract}} · {{flow.provider}}</span>
-          <span>{{flow.samples}} classified samples · {{flow.coveragePercent || '<1'}}% of observed volume</span>
-          <span>Buy and sell are estimates from classified volume only. Confidence measures data quality, not direction.</span>
+          @if (flow.optionsConfirmed) {
+            <span>Three call/put pairs confirmed by heavyweight stocks. Put pressure is reversed.</span>
+            <span>Last minute minimum per leg: {{flow.samples}} classified samples · {{flow.coveragePercent}}% coverage.</span>
+          } @else {
+            <span>{{flow.samples}} classified samples · {{flow.coveragePercent || '<1'}}% of observed volume</span>
+          }
+          <span>Confidence measures data quality, not the chance of a winning trade.</span>
         } @else {
           <span>Waiting for fresh trades and bid/ask data for this candle.</span>
         }
@@ -62,7 +67,11 @@ export class FuturesPressureComponent {
     if (!row) return null;
     const at = Date.parse(row.asOfUtc), start = Date.parse(row.openUtc);
     const now = Math.max(this.now(), Date.parse(quote.receivedAtUtc));
-    return at >= start && at <= now && now-at <= 8000 && now < start + this.minutes()*60000 &&
+    const end = start + this.minutes()*60000;
+    const valid = row.optionsConfirmed
+      ? this.market() === 'sensex' && at < end && now >= end && row.confidence !== 'Low'
+      : now < end;
+    return at >= start && at <= now && now-at <= 8000 && valid &&
       (row.buyPercent === null || (Number.isInteger(row.buyPercent) && row.buyPercent >= 0 && row.buyPercent <= 100))
       ? row : null;
   });

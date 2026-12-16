@@ -889,7 +889,7 @@
                   </details>
                 }
                 @if (a.pressureReview?.length) {
-                  <details class="daily-analysis-section"><summary>Futures pressure · entry timing</summary><app-daily-pressure-review [rows]="a.pressureReview ?? []" /></details>
+                  <details class="daily-analysis-section"><summary>Market pressure · entry timing</summary><app-daily-pressure-review [rows]="a.pressureReview ?? []" /></details>
                 }
                 <details class="daily-analysis-section"><summary>Profit protection · entry and exit review</summary><app-daily-profit-review [report]="a" /></details>
                 <details class="daily-analysis-section daily-analysis-flags"><summary>Entry decisions · review flags · data quality @if(a.telemetryWarnings.length){<strong> · {{a.telemetryWarnings.length}} warnings</strong>}</summary>

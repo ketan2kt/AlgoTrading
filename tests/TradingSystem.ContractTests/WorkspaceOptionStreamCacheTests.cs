@@ -6,6 +6,34 @@ namespace TradingSystem.ContractTests;
 public sealed class WorkspaceOptionStreamCacheTests
 {
     [Theory]
+    [InlineData("nifty", "NSE", "NIFTYCE")]
+    [InlineData("sensex", "BSE", "SENSEXCE")]
+    public void TokenRotationDropsThePreviousMarkEvenWhenTheDisplaySymbolHasNotChanged(
+        string market, string exchange, string symbol)
+    {
+        var now = new DateTimeOffset(2026, 12, 8, 4, 0, 0, TimeSpan.Zero);
+        var cache = new WorkspaceOptionStreamCache();
+        var request = new GrowwQuoteRequest(exchange, "FNO", symbol);
+        var first = exchange + "_FO|123";
+        var second = exchange + "_FO|456";
+        cache.SetActive(market, [(first, request)]);
+        cache.Observe(request, 100, now, now);
+        cache.SetActive(market, [(second, request)]);
+        Assert.Null(cache.ForDisplay(request, now, now));
+        cache.Observe(request, 99, now, now, first);
+        Assert.Null(cache.ForDisplay(request, now, now));
+        cache.Observe(request, 110, now, now, second);
+        var snapshot = cache.Active();
+        cache.SetActive(market, [(second, request)]);
+        Assert.Same(snapshot, cache.Active());
+        Assert.Equal(110m, cache.Read(request, now, now)!.Price);
+        cache.SetActive(market, [(first, request), (second, request)]);
+        Assert.Empty(cache.Active());
+        cache.SetActive(market, [(second, request)]);
+        Assert.Null(cache.Read(request, now, now));
+    }
+
+    [Theory]
     [InlineData("nifty", "NSE", "NIFTY26DEC26000CE", "123")]
     [InlineData("sensex", "BSE", "SENSEX26DEC84000CE", "789")]
     public void LiveMarksRequireTheExactActiveContractAndOriginalFreshTradeClock(string market, string exchange, string symbol, string token)

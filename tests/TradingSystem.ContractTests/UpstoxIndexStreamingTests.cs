@@ -37,7 +37,7 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
-    public async Task ExistingConnectionSubscribesOpenOptionsAcrossAllThreeWithoutChangingTradingBooks()
+    public async Task ExistingConnectionSubscribesOpenOptionsAcrossBothMarketsWithoutChangingTradingBooks()
     {
         var clock = new Clock(); var socket = new Socket(); var optionCache = new WorkspaceOptionStreamCache();
         var nifty = new GrowwQuoteRequest("NSE", "FNO", "NIFTYCE");
@@ -142,7 +142,7 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
-    public async Task OneBinarySubscriptionAndFragmentedFramesUpdateAllThreeWithoutAnyBrokerOrdersOrChartReads()
+    public async Task OneBinarySubscriptionAndFragmentedFramesUpdateBothMarketsWithoutAnyBrokerOrdersOrChartReads()
     {
         var clock = new Clock(); using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var socket = new Socket(); var frame = Frame(At, All());
@@ -164,6 +164,8 @@ public sealed partial class UpstoxIndexStreamingTests
     {
         var clock = new Clock(); var cache = new WorkspaceIndexQuoteCache(clock); var socket = new Socket();
         socket.Enqueue(Frame(At, All()), true);
+        // A repeated source timestamp four seconds later must not restart the watchdog.
+        socket.Enqueue(Frame(At.AddSeconds(4), All()), true, () => clock.Now = At.AddSeconds(4));
         socket.Enqueue(Frame(At.AddSeconds(8), [(All()[0].Key, 150, At.AddSeconds(8).ToUnixTimeMilliseconds())]), true, () =>
         {
             clock.Now = At.AddSeconds(8);
@@ -204,6 +206,9 @@ public sealed partial class UpstoxIndexStreamingTests
         var optionKey = exchange + "_FO|123";
         cache.SetActive(market, [(optionKey, option)]);
         socket.Enqueue(Frame(At, All()), true);
+        socket.Enqueue(Frame(At, [(optionKey, 120, At.ToUnixTimeMilliseconds())]), true);
+        socket.Enqueue(Frame(At.AddSeconds(4), [(optionKey, 120, At.ToUnixTimeMilliseconds())]),
+            true, () => clock.Now = At.AddSeconds(4));
         socket.Enqueue(Frame(At.AddSeconds(9), All(At.AddSeconds(9).ToUnixTimeMilliseconds())), true,
             () => clock.Now = At.AddSeconds(9));
         using var stop = new CancellationTokenSource();
@@ -223,14 +228,17 @@ public sealed partial class UpstoxIndexStreamingTests
         stop.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
     }
 
-    [Fact]
-    public async Task StuckSubscriptionSendAbortsSocketAndEscalatesForReconnect()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task StuckSubscriptionSendAbortsSocketAndEscalatesForReconnect(int stalledSend)
     {
-        var cache = new WorkspaceOptionStreamCache(); var socket = new Socket { StallOnSend = 2 };
+        var cache = new WorkspaceOptionStreamCache(); var socket = new Socket { StallOnSend = stalledSend };
         cache.SetActive("sensex", [("BSE_FO|1", new("BSE", "FNO", "SENSEXCE"))]);
         var transport = new UpstoxIndexStreamTransport(new Clients(new Api()), new Sockets(socket), new Clock(), cache);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-        await Assert.ThrowsAsync<TimeoutException>(() => transport.ConsumeAsync("test-only", _ => { }, deadline.Token));
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            transport.ConsumeAsync("test-only", _ => { }, deadline.Token).WaitAsync(deadline.Token));
         Assert.False(deadline.IsCancellationRequested); Assert.True(socket.Disposed);
     }
 
@@ -253,7 +261,7 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
-    public async Task ReconnectGetsAFreshAuthorizationAndResubscribesAllThree()
+    public async Task ReconnectGetsAFreshAuthorizationAndResubscribesBothMarkets()
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5)); var first = new Socket(); var second = new Socket();
         first.Enqueue([], true, type: WebSocketMessageType.Close); second.Enqueue(Frame(At, All()), true);
@@ -267,7 +275,7 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
-    public async Task HostedReconnectRecoversAllThreeThroughTheExistingCacheAndStopsCleanly()
+    public async Task HostedReconnectRecoversBothMarketsThroughTheExistingCacheAndStopsCleanly()
     {
         var clock = new FastClock(); var cache = new WorkspaceIndexQuoteCache(clock); using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var transport = new RecoveringTransport(clock, cache, stop);

@@ -105,6 +105,7 @@ internal sealed partial class GrowwAdditionalMarketDataService(
     private async Task BootstrapHistoryAsync(TradingMarketDefinition market, CancellationToken stoppingToken)
     {
         DateOnly? completedSession = null;
+        var window = new NativeHistoryWindow();
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -127,12 +128,16 @@ internal sealed partial class GrowwAdditionalMarketDataService(
                         value.IsActive && value.TradingSymbol == market.UnderlyingSymbol, timeout.Token);
                     if (instrument?.GrowwSymbol is not null)
                     {
-                        var start = new DateTimeOffset(local.Date.AddDays(-7).AddHours(9).AddMinutes(15), local.Offset).ToUniversalTime();
+                        var session = new DateTimeOffset(local.Date.AddHours(9).AddMinutes(15), local.Offset).ToUniversalTime();
+                        var provider = PaperDataSource.Of(gateway, market.Code);
+                        var start = window.Start(market.Code, provider, market.QuoteSegment, instrument.Id, session, now);
                         var history = await gateway.GetHistoricalCandlesAsync(new(market.Exchange, market.QuoteSegment,
                             instrument.GrowwSymbol, start, now, "1minute"), timeout.Token);
                         await scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>()
                             .ImportAsync(instrument, history, now, timeout.Token);
-                        completedSession = today;
+                        window.Saved(market.Code, provider, market.QuoteSegment, instrument.Id, session, now, start, history);
+                        if (history.Source == provider && history.IntervalInMinutes == 1 && history.Candles.Count > 0)
+                            completedSession = today;
                         refreshQueue.Request(market.Code);
                     }
                 }

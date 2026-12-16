@@ -86,6 +86,9 @@ internal sealed class UpstoxHistoricalCandleBackup(IHttpClientFactory clients, I
     }
 
     internal static GrowwHistoricalCandles Parse(JsonElement root, DateOnly date)
+        => Parse(root, date, date);
+
+    internal static GrowwHistoricalCandles Parse(JsonElement root, DateOnly first, DateOnly last)
     {
         if (Text(root, "status") != "success" || !root.TryGetProperty("data", out var data) ||
             !data.TryGetProperty("candles", out var candles) || candles.ValueKind != JsonValueKind.Array)
@@ -98,7 +101,8 @@ internal sealed class UpstoxHistoricalCandleBackup(IHttpClientFactory clients, I
                 at.Second != 0 || at.Ticks % TimeSpan.TicksPerMinute != 0)
                 throw new InvalidDataException("Upstox minute timestamp is invalid.");
             var local = at.ToOffset(TimeSpan.FromHours(5.5));
-            if (DateOnly.FromDateTime(local.DateTime) != date || local.TimeOfDay < new TimeSpan(9, 15, 0) || local.TimeOfDay >= new TimeSpan(15, 30, 0)) continue;
+            var day = DateOnly.FromDateTime(local.DateTime);
+            if (day < first || day > last || local.TimeOfDay < new TimeSpan(9, 15, 0) || local.TimeOfDay >= new TimeSpan(15, 30, 0)) continue;
             var open = row[1].GetDecimal(); var high = row[2].GetDecimal(); var low = row[3].GetDecimal(); var close = row[4].GetDecimal();
             var volume = row[5].GetInt64(); decimal? oi = row.GetArrayLength() > 6 && row[6].ValueKind != JsonValueKind.Null ? row[6].GetDecimal() : null;
             if (open <= 0 || close <= 0 || low <= 0 || high < Math.Max(open, close) || low > Math.Min(open, close) || volume < 0 || oi < 0)

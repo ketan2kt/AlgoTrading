@@ -21,7 +21,7 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
         (IGrowwReadOnlyGateway?)services.GetService<PaperMarketDataGateway>() ?? services.GetRequiredService<IGrowwReadOnlyGateway>();
     private async Task<T> ReadAsync<T>(string? market, Func<CancellationToken, Task<T>> groww, Func<Task<T>> upstox, CancellationToken token)
     {
-        await state.InitializeAsync(token);
+        await state.EnsureMarketAsync(market, token);
         if (market is null) return await groww(token);
         if (state.GetSource(market) == "Groww")
         {

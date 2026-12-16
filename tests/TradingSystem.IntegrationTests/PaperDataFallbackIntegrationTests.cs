@@ -4,6 +4,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -121,12 +122,14 @@ public sealed class PaperDataFallbackIntegrationTests
         var connection = local ?? container!.GetConnectionString();
         var clock = new Clock();
         var services = new ServiceCollection().AddSingleton<TimeProvider>(clock);
-        services.AddDbContext<TradingDbContext>(o => o.UseNpgsql(connection));
+        var pause = new RouteSavePause();
+        services.AddDbContext<TradingDbContext>(o => o.UseNpgsql(connection).AddInterceptors(pause));
         services.AddSingleton(new MarketDataValidator(clock, TimeSpan.FromSeconds(30)));
         services.AddSingleton(new CandleAggregator(60));
         services.AddSingleton<MarketDataHealthMonitor>();
         services.AddScoped<IMarketDataPersistence, EfMarketDataPersistence>();
         services.AddScoped<MarketDataProcessor>();
+        services.AddScoped<GrowwHistoricalCandleImporter>();
         services.AddSingleton<PaperBrokerStateStore>();
         services.AddSingleton<IPaperBrokerJournal, EfPaperBrokerJournal>();
         services.AddSingleton<PaperBrokerGateway>();
@@ -307,7 +310,119 @@ public sealed class PaperDataFallbackIntegrationTests
         clock.Now = clock.Now.AddDays(1);
         await restarted.InitializeAsync(CancellationToken.None);
         Assert.Equal("Groww", restarted.Source);
+        await VerifyRouteIsolationAsync(restarted, primary, freshGateway, pause, instruments);
         Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
+        await VerifyMinuteIsolationAsync(scopes, primary, clock);
+    }
+
+    private sealed class RouteSavePause : SaveChangesInterceptor
+    {
+        public bool Enabled;
+        public TaskCompletionSource Blocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData data,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Enabled)
+            {
+                Blocked.TrySetResult();
+                await Resume.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    private static async Task VerifyRouteIsolationAsync(PaperDataSource state, FailedPrimary primary,
+        PaperMarketDataGateway gateway, RouteSavePause pause, List<Instrument> instruments)
+    {
+        primary.Available = true;
+        primary.MissingDepth = false;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        pause.Enabled = true;
+        var switching = state.UseBackupAsync("sensex", limit.Token);
+        try
+        {
+            await pause.Blocked.Task.WaitAsync(limit.Token);
+            var sameMarket = state.EnsureMarketAsync("SENSEX", limit.Token);
+            Assert.False(sameMarket.IsCompleted);
+            Assert.Equal("Groww", state.GetSource("sensex"));
+            foreach (var symbol in new[] { "NIFTY" })
+            {
+                var index = instruments.Single(i => i.TradingSymbol == symbol);
+                var quote = await gateway.GetQuoteAsync(new(index.Exchange, "CASH", symbol), limit.Token);
+                Assert.Equal("Groww", quote.Source);
+            }
+            Assert.False(sameMarket.IsCompleted);
+            using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
+            var queued = state.UseBackupAsync("nifty", cancelled.Token);
+            var queuedRead = state.EnsureMarketAsync("NIFTY", limit.Token);
+            Assert.False(queuedRead.IsCompleted);
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued);
+            await state.EnsureMarketAsync("nifty", limit.Token);
+            Assert.Equal("Groww", state.GetSource("nifty"));
+            pause.Resume.TrySetResult();
+            await sameMarket;
+            await queuedRead;
+            Assert.Equal("Upstox", state.GetSource("SENSEX"));
+        }
+        finally
+        {
+            pause.Enabled = false;
+            pause.Resume.TrySetResult();
+            await switching;
+        }
+    }
+
+    private static async Task VerifyMinuteIsolationAsync(IServiceScopeFactory scopes, FailedPrimary primary, Clock clock)
+    {
+        var close = NiftyClosedMinuteRefresh.CloseAt(clock.Now);
+        clock.Now = close.AddSeconds(2);
+        primary.Available = true;
+        primary.StaleHistory = false;
+        primary.HoldQuotes = true;
+        var timing = new NativeMinuteTimings(clock);
+        var config = Microsoft.Extensions.Options.Options.Create(new LiveNiftyOptions { Enabled = true });
+        using var ticker = new GrowwNiftyFuturesMarketDataService(scopes, primary, new GrowwQuoteNormalizer(),
+            config, new FuturesFeedHealthMonitor(), clock, NullLogger<GrowwNiftyFuturesMarketDataService>.Instance);
+        using var worker = new GrowwSensexFuturesMarketDataService(scopes, primary, new GrowwQuoteNormalizer(),
+            config, clock, NullLogger<GrowwSensexFuturesMarketDataService>.Instance, timing);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await ticker.StartAsync(limit.Token);
+        await worker.StartAsync(limit.Token);
+        try
+        {
+            var markets = new[] { "nifty", "sensex" };
+            while (primary.BlockedQuotes.Count < markets.Length ||
+                   markets.Any(m => timing.Read(m, "Groww", close)?.Stage != "HistoryReadyWithinDeadline"))
+                await Task.Delay(50, limit.Token);
+            Assert.Equal(["NIFTY26NOV100FUT", "SENSEX26NOV100FUT"],
+                primary.BlockedQuotes.Keys.Order(StringComparer.Ordinal));
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            var symbols = await db.Candles.Where(c => c.Source == "Groww" && c.OpenTimeUtc == close.AddMinutes(-1))
+                .Join(db.Instruments, c => c.InstrumentId, i => i.Id, (_, i) => i.TradingSymbol)
+                .ToArrayAsync(limit.Token);
+            Assert.Equal(["NIFTY","NIFTY26NOV100FUT","SENSEX26NOV100FUT"],
+                symbols.Order(StringComparer.Ordinal));
+            // The quote loops are still stalled. Advance to 15:30:02 IST: both native
+            // series for every market should include the last actual minute of the day.
+            var end = new DateTimeOffset(close.UtcDateTime.Date.AddHours(10), TimeSpan.Zero);
+            clock.Now = end.AddSeconds(2);
+            while (markets.Any(m => timing.Read(m, "Groww", end)?.Stage != "HistoryReadyWithinDeadline"))
+                await Task.Delay(50, limit.Token);
+            var final = await db.Candles.Where(c => c.Source == "Groww" && c.OpenTimeUtc == end.AddMinutes(-1))
+                .Join(db.Instruments, c => c.InstrumentId, i => i.Id, (_, i) => i.TradingSymbol)
+                .ToArrayAsync(limit.Token);
+            Assert.Equal(["NIFTY", "NIFTY26NOV100FUT", "SENSEX", "SENSEX26NOV100FUT"],
+                final.Order(StringComparer.Ordinal));
+            Assert.False(await db.Candles.AnyAsync(c => c.OpenTimeUtc >= end, limit.Token));
+            Assert.Empty(await db.LiveExecutionIntents.ToArrayAsync(limit.Token));
+        }
+        finally
+        {
+            await Task.WhenAll(ticker.StopAsync(CancellationToken.None), worker.StopAsync(CancellationToken.None));
+        }
     }
 
     private sealed class Clock : TimeProvider
@@ -371,6 +486,8 @@ public sealed class PaperDataFallbackIntegrationTests
     }
     private sealed class FailedPrimary(Clock clock, List<Instrument> instruments) : IGrowwReadOnlyGateway
     {
+        public bool HoldQuotes;
+        public System.Collections.Concurrent.ConcurrentDictionary<string, bool> BlockedQuotes { get; } = new();
         public int QuoteCalls;
         public bool Available;
         public bool MissingDepth;
@@ -381,6 +498,11 @@ public sealed class PaperDataFallbackIntegrationTests
         private static GrowwApiException Outage() => new("Primary authentication unavailable", "AUTH", 429);
         public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token)
         {
+            if (HoldQuotes)
+            {
+                BlockedQuotes[request.TradingSymbol] = true;
+                return new TaskCompletionSource<GrowwQuote>().Task.WaitAsync(token);
+            }
             QuoteCalls++;
             QuotedSymbols.Add(request.TradingSymbol);
             if (!Available) throw Outage();
@@ -390,7 +512,8 @@ public sealed class PaperDataFallbackIntegrationTests
         {
             if (!Available) throw Outage();
             HistoryCalls++;
-            return Task.FromResult(new GrowwHistoricalCandles([new((HistoricalMinute ?? clock.Now.AddMinutes(StaleHistory ? -10 : -1)).ToOffset(TimeSpan.FromHours(5.5))
+            var closed = HoldQuotes ? NiftyClosedMinuteRefresh.CloseAt(clock.Now) : clock.Now;
+            return Task.FromResult(new GrowwHistoricalCandles([new((HistoricalMinute ?? closed.AddMinutes(StaleHistory ? -10 : -1)).ToOffset(TimeSpan.FromHours(5.5))
                 .ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), 100, 110, 90, 105, 200, 100)], 105, 1));
         }
         public Task<GrowwOptionChain> GetOptionChainAsync(GrowwOptionChainRequest request, CancellationToken token)

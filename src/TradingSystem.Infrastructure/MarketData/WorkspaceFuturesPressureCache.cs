@@ -9,7 +9,7 @@ internal sealed record PressureMinuteHealth(string State, int Samples = 0, int C
 
 // Separate counters per contract and provider. Never treat resting quantities as
 // traded volume. Only the most recent execution within a volume jump is known.
-internal sealed class WorkspaceFuturesPressureCache(TimeProvider clock)
+internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, PeerTurnVolumeCache? leaders = null)
 {
     internal static readonly TimeSpan India = TimeSpan.FromMinutes(330);
     private readonly object gate = new();
@@ -18,8 +18,15 @@ internal sealed class WorkspaceFuturesPressureCache(TimeProvider clock)
     internal void Reset(string provider, string? market = null)
     {
         lock (gate)
+        {
+            if (provider == "Upstox" && market == null)
+            {
+                optionSeries.Clear();
+                latestSensex = priorSensex = null;
+            }
             foreach (var key in series.Keys.Where(k => k.Provider == provider && (market == null || market == k.Market)).ToArray())
                 series.Remove(key);
+        }
     }
 
     // A watchdog resubscription is not a contract change. Preserve closed
@@ -51,7 +58,7 @@ internal sealed class WorkspaceFuturesPressureCache(TimeProvider clock)
     // Only a forward-moving native counter can refresh the price watchdog.
     internal bool Observe(string market, string contract, string provider, DateTimeOffset received,
         DateTimeOffset? tradeAt, decimal? price, decimal? cumulative, decimal? quantity,
-        DateTimeOffset? bookAt, decimal? bid, decimal? ask, int lotSize = 1)
+        DateTimeOffset? bookAt, decimal? bid, decimal? ask, int lotSize = 1, SensexPressureLeg? option = null)
     {
         if (!InSession(received) || market is not ("nifty" or "sensex") ||
             provider is not ("Upstox" or "Groww") || string.IsNullOrWhiteSpace(contract)) return false;
@@ -60,13 +67,21 @@ internal sealed class WorkspaceFuturesPressureCache(TimeProvider clock)
             var advanced = false;
             var key = (market, provider);
             var date = received.ToOffset(India).Date;
-            if (!series.TryGetValue(key, out var state) || state.Contract != contract || state.Date != date)
+            Series? state;
+            if (option != null)
+            {
+                if (market != "sensex" || provider != "Upstox" || option.Expiry < DateOnly.FromDateTime(date) ||
+                    !optionSeries.TryGetValue(option.Key, out var active) || active.Leg != option ||
+                    active.Data.Date != date || active.Data.Contract != contract) return false;
+                state = active.Data;
+            }
+            else if (!series.TryGetValue(key, out state) || state.Contract != contract || state.Date != date)
                 series[key] = state = new Series(contract, date, provider);
             if (tradeAt is { } at && at <= received && received - at <= TimeSpan.FromSeconds(4) &&
                 InSession(at) && price is > 0 and < 1_000_000_000 && cumulative is > 0 and < 1_000_000_000_000_000)
             {
                 advanced = state.Trade(at, received, price.Value, cumulative.Value, quantity, lotSize);
-                if (series.TryGetValue((market, "Groww"), out var groww) &&
+                if (option == null && series.TryGetValue((market, "Groww"), out var groww) &&
                     series.TryGetValue((market, "Upstox"), out var upstox) &&
                     groww.Date == upstox.Date && groww.Contract == upstox.Contract)
                     groww.CheckVolumeUnits(upstox);
@@ -100,6 +115,14 @@ internal sealed class WorkspaceFuturesPressureCache(TimeProvider clock)
             series.TryGetValue((market, "Upstox"), out var primary);
             series.TryGetValue((market, "Groww"), out var backup);
             var rows = new List<WorkspaceFuturesPressure>(3);
+            var end = DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds() / 60 * 60);
+            PressureWindow? fallback = null;
+            if (market == "sensex" && now - end < TimeSpan.FromSeconds(8))
+            {
+                var decision = Decision(market, end, out var check);
+                if (check?.State == "Ready" && decision.Selected is { } window &&
+                    now - window.LastUtc <= TimeSpan.FromSeconds(8)) fallback = window;
+            }
             for (var i = 0; i < 3; i++)
             {
                 var first = primary?.Read(i, now, "Upstox");
@@ -108,6 +131,15 @@ internal sealed class WorkspaceFuturesPressureCache(TimeProvider clock)
                     Quality(first.Confidence, first.CoveragePercent, first.Samples, first.AsOfUtc).CompareTo(
                     Quality(second.Confidence, second.CoveragePercent, second.Samples, second.AsOfUtc)) >= 0
                     ? first : second;
+                if (fallback != null && selected?.Confidence is not ("High" or "Medium"))
+                {
+                    var share = i == 0 ? fallback.Buy : i == 1 ? fallback.FiveMinuteBuy : fallback.FifteenMinuteBuy;
+                    var minutes = i == 0 ? 1 : i == 1 ? 5 : 15;
+                    if (share.HasValue)
+                        selected = new(minutes, end.AddMinutes(-minutes), fallback.LastUtc, fallback.Provider,
+                            fallback.Contract, share, fallback.Confidence, fallback.CoveragePercent, fallback.Samples)
+                            { OptionsConfirmed = true };
+                }
                 if (selected != null) rows.Add(selected);
             }
             return rows.Count == 0 ? null : rows;
@@ -126,7 +158,12 @@ internal sealed class WorkspaceFuturesPressureCache(TimeProvider clock)
         => Decision(market, end).Selected;
 
     internal (PressureWindow? Selected, bool UpstoxReady, bool GrowwReady) Decision(string market, DateTimeOffset end)
+        => Decision(market, end, out _);
+
+    internal (PressureWindow? Selected, bool UpstoxReady, bool GrowwReady) Decision(
+        string market, DateTimeOffset end, out SensexOptionCheck? options)
     {
+        options = null;
         var now = clock.GetUtcNow();
         if (end > now || now - end > FuturesPressureEntryPolicy.Validity ||
             !InSession(end.AddTicks(-1)) || end.Ticks % TimeSpan.TicksPerMinute != 0) return default;
@@ -141,8 +178,11 @@ internal sealed class WorkspaceFuturesPressureCache(TimeProvider clock)
                 Quality(first.Confidence, first.CoveragePercent, first.Samples, first.LastUtc).CompareTo(
                 Quality(second.Confidence, second.CoveragePercent, second.Samples, second.LastUtc)) >= 0
                 ? first : second;
-            return (window is null ? null : window with { Market = market },
-                first?.QualifiedAt(end) == true, second?.QualifiedAt(end) == true);
+            var up = first?.QualifiedAt(end) == true;
+            var groww = second?.QualifiedAt(end) == true;
+            if (market == "sensex" && !up && !groww)
+                window = ConfirmedOptions(end, out options) ?? window;
+            return (window is null ? null : window with { Market = market }, up, groww);
         }
     }
 

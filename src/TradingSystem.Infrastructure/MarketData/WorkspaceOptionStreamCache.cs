@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using TradingSystem.Application.Broker;
 
 namespace TradingSystem.Infrastructure.MarketData;
@@ -10,7 +10,9 @@ internal sealed class WorkspaceOptionStreamCache
 {
     private readonly object sync = new();
     private readonly Dictionary<string, Dictionary<string, GrowwQuoteRequest>> markets = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<GrowwQuoteRequest, WorkspaceOptionMark> quotes = new();
+    private readonly Dictionary<GrowwQuoteRequest, WorkspaceOptionMark> quotes = new();
+    private FrozenDictionary<string, GrowwQuoteRequest> active = FrozenDictionary<string, GrowwQuoteRequest>.Empty;
+    private Dictionary<GrowwQuoteRequest, string> identities = new();
 
     internal void SetActive(string market, IEnumerable<(string Key, GrowwQuoteRequest Request)> items)
     {
@@ -21,30 +23,37 @@ internal sealed class WorkspaceOptionStreamCache
             throw new InvalidDataException("Ambiguous or oversized display option subscriptions.");
         lock (sync)
         {
+            if (markets.TryGetValue(market, out var prior) && prior.Count == next.Length &&
+                next.All(x => prior.TryGetValue(x.Key, out var item) && x.Request == item)) return;
             markets[market] = next.ToDictionary(x => x.Key, x => x.Request, StringComparer.Ordinal);
-            var retained = markets.Values.SelectMany(x => x.Values).ToHashSet();
-            foreach (var request in quotes.Keys)
-                if (!retained.Contains(request)) quotes.TryRemove(request, out _);
+            // Both directions must be unambiguous. Never carry a mark across a token remap.
+            var pairs = markets.Values.SelectMany(x => x).Distinct().ToArray();
+            var uniqueTokens = pairs.GroupBy(x => x.Key, StringComparer.Ordinal)
+                .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+            var byRequest = pairs.GroupBy(x => x.Value)
+                .Where(g => g.Count() == 1 && uniqueTokens.Contains(g.Single().Key))
+                .ToDictionary(g => g.Key, g => g.Single().Key);
+            foreach (var request in quotes.Keys.ToArray())
+                if (!byRequest.TryGetValue(request, out var key) || identities[request] != key)
+                    quotes.Remove(request);
+            identities = byRequest;
+            Volatile.Write(ref active, byRequest.ToFrozenDictionary(x => x.Value, x => x.Key, StringComparer.Ordinal));
         }
     }
 
-    internal IReadOnlyDictionary<string, GrowwQuoteRequest> Active()
+    internal IReadOnlyDictionary<string, GrowwQuoteRequest> Active() => Volatile.Read(ref active);
+
+    internal void Observe(GrowwQuoteRequest request, decimal price, DateTimeOffset source, DateTimeOffset received,
+        string? token = null)
     {
+        if (price <= 0m || source > received || received - source > TimeSpan.FromSeconds(4)) return;
         lock (sync)
         {
-            var pairs = markets.Values.SelectMany(x => x).ToArray();
-            return pairs.GroupBy(x => x.Key, StringComparer.Ordinal)
-                .Where(g => g.Select(x => x.Value).Distinct().Count() == 1)
-                .ToDictionary(g => g.Key, g => g.First().Value, StringComparer.Ordinal);
+            if (!identities.TryGetValue(request, out var key) || token != null && key != token) return;
+            if (!quotes.TryGetValue(request, out var old) || source > old.Source ||
+                source == old.Source && received > old.Received)
+                quotes[request] = new(price, source, received);
         }
-    }
-
-    internal void Observe(GrowwQuoteRequest request, decimal price, DateTimeOffset source, DateTimeOffset received)
-    {
-        if (price <= 0m || source > received || received - source > TimeSpan.FromSeconds(4) ||
-            !Active().Values.Contains(request)) return;
-        var value = new WorkspaceOptionMark(price, source, received);
-        quotes.AddOrUpdate(request, value, (_, old) => source > old.Source || source == old.Source && received > old.Received ? value : old);
     }
 
     internal WorkspaceOptionMark? Read(GrowwQuoteRequest request, DateTimeOffset now, DateTimeOffset notBefore)
@@ -54,9 +63,12 @@ internal sealed class WorkspaceOptionStreamCache
             now - value.Received <= TimeSpan.FromSeconds(4) ? value : null;
     }
 
-    internal WorkspaceOptionMark? ForDisplay(GrowwQuoteRequest request, DateTimeOffset now, DateTimeOffset notBefore) =>
-        quotes.TryGetValue(request, out var value) && value.Source >= notBefore && value.Received >= notBefore &&
-        value.Source <= value.Received && value.Received <= now && Active().Values.Contains(request) ? value : null;
+    internal WorkspaceOptionMark? ForDisplay(GrowwQuoteRequest request, DateTimeOffset now, DateTimeOffset notBefore)
+    {
+        lock (sync)
+            return quotes.TryGetValue(request, out var value) && value.Source >= notBefore &&
+                value.Received >= notBefore && value.Source <= value.Received && value.Received <= now ? value : null;
+    }
 }
 
 internal sealed record WorkspaceOptionMark(decimal Price, DateTimeOffset Source, DateTimeOffset Received);

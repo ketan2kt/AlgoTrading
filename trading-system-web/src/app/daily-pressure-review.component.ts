@@ -51,17 +51,25 @@ import type { PressureReview } from './paper-report.service';
       <section><details>
         <summary>{{label(r.market)}} · {{r.turns.length}} early turns · {{r.backupScans}} Groww scans</summary>
         @if (r.feedChecks && r.upstoxReady != null && r.growwReady != null && r.growwRescues != null) {
-          <p>Qualified pressure: {{r.upstoxReady + r.growwRescues}} / {{r.feedChecks}} scans
-            ({{(r.upstoxReady + r.growwRescues) / r.feedChecks * 100 | number:'1.0-1'}}%) ·
-            Upstox {{r.upstoxReady}} · Groww {{r.growwReady}} · Groww alone {{r.growwRescues}} ·
-            Neither {{r.feedChecks - r.upstoxReady - r.growwRescues}}</p>
+          @let qualified = r.upstoxReady + r.growwRescues + (r.optionRescues ?? 0);
+          <p>Qualified pressure: {{qualified}} / {{r.feedChecks}} scans
+            ({{qualified / r.feedChecks * 100 | number:'1.0-1'}}%) ·
+            Futures: Upstox {{r.upstoxReady}} · Groww {{r.growwReady}} · Groww alone {{r.growwRescues}} ·
+            @if (r.market === 'sensex' && r.optionRescues != null) {
+              Options + stocks {{r.optionRescues}} · No qualifying source {{r.feedChecks - qualified}}
+            } @else { Neither {{r.feedChecks - qualified}} }</p>
         }
         @if (r.feedDetails?.length) {
           <details>
             <summary>Pressure data by feed · {{r.lateScans ?? '—'}} late decisions</summary>
-            <p>Each feed covers the same scans. A late decision can miss a ready reading.</p>
+            <p>Futures feeds overlap. Options are checked only when neither future qualifies. Late decisions can miss a ready reading.</p>
             @for (d of r.feedDetails; track d.provider + d.state) {
-              <div>{{d.provider}} · {{reason(d.state)}}: {{d.count}}</div>
+              <div>{{d.provider}} · {{reason(d.state)}}: {{d.count}}
+                @if (d.lastDetail) {
+                  · Latest: {{d.lastDetail}}
+                  @if (d.lastBlockedMinuteEndUtc) { · Minute ending {{d.lastBlockedMinuteEndUtc|date:'HH:mm':'+0530'}} IST }
+                }
+              </div>
             }
           </details>
         }

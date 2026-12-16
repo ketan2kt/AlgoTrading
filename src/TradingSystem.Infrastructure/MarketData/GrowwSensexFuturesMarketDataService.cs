@@ -12,7 +12,7 @@ using TradingSystem.Infrastructure.Persistence;
 namespace TradingSystem.Infrastructure.MarketData;
 
 /// <summary>
-/// Maintains the current Sensex futures candle stream used for volume confirmation and VWAP.
+/// Independent closed-minute history for each index, plus Sensex quotes.
 /// The cash index itself has no useful traded volume, so substituting its zero volume makes
 /// every Sensex volume rule and VWAP audit misleading.
 /// </summary>
@@ -22,7 +22,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     GrowwQuoteNormalizer normalizer,
     IOptions<LiveNiftyOptions> options,
     TimeProvider timeProvider,
-    ILogger<GrowwSensexFuturesMarketDataService> logger) : BackgroundService
+    ILogger<GrowwSensexFuturesMarketDataService> logger, NativeMinuteTimings timings) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
@@ -30,6 +30,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     {
         if (!options.Value.Enabled) return;
         await Task.WhenAll(RunQuotesAsync(stoppingToken),
+            RunMinutesAsync(TradingMarketCatalog.Nifty, stoppingToken),
             RunMinutesAsync(TradingMarketCatalog.Sensex, stoppingToken));
     }
 
@@ -42,7 +43,9 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 var now = timeProvider.GetUtcNow();
                 if (IsMarketWindow(now))
                 {
-                    await FuturesFeedPollingCycle.RunAsync(market => ProcessAsync(market, now, stoppingToken), exception => LogPollingFailed(logger, exception), stoppingToken);
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                    timeout.CancelAfter(FuturesFeedPollingCycle.QuoteTimeout);
+                    await FuturesFeedPollingCycle.RunAsync(market => ProcessAsync(market, now, timeout.Token), exception => LogPollingFailed(logger, exception), stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
@@ -78,15 +81,21 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     private async Task RunMinutesAsync(TradingMarketDefinition market, CancellationToken token)
     {
         var gate = new NiftyClosedMinuteRefresh(retrySeconds: 4);
+        var bootstrapped = new Dictionary<string, DateOnly>(StringComparer.Ordinal);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), timeProvider);
         while (await timer.WaitForNextTickAsync(token))
         {
             var now = timeProvider.GetUtcNow();
-            if (!IsMarketWindow(now)) continue;
             var india = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
-            var start = new DateTimeOffset(india.Date.AddHours(9).AddMinutes(15), india.Offset).ToUniversalTime();
+            if (!MinuteDue(market, india, out var closingBar)) continue;
+            var start = new DateTimeOffset(india.Date + market.SessionStart.ToTimeSpan(), india.Offset).ToUniversalTime();
             var provider = PaperDataSource.Of(gateway, market.Code);
-            if (NiftyClosedMinuteRefresh.CloseAt(now) <= start || !gate.Begin(now, provider)) continue;
+            if (!gate.Begin(now, provider)) continue;
+            var day = DateOnly.FromDateTime(india.Date);
+            var bootstrap = market == TradingMarketCatalog.Nifty && bootstrapped.GetValueOrDefault(provider) != day;
+            var needIndex = bootstrap || closingBar || provider == "Upstox";
+            timings.Begin(market.Code, provider, now, needIndex);
+            var stage = "InstrumentLookup";
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -94,34 +103,71 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 timeout.CancelAfter(TimeSpan.FromSeconds(8));
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-                var day = DateOnly.FromDateTime(india.Date);
                 var future = await db.Instruments.AsNoTracking().Where(i => i.Exchange == market.Exchange &&
                     i.Type == InstrumentType.Future && i.TradingSymbol.StartsWith(market.ExecutionUnderlying) &&
                     i.ExpiryDate >= day && i.IsActive).OrderBy(i => i.ExpiryDate).ThenBy(i => i.TradingSymbol)
                     .FirstOrDefaultAsync(timeout.Token);
-                if (future?.GrowwSymbol is null) continue;
-                // Groww spot is aggregated natively. Upstox spot needs a native closed bar too.
-                var index = provider == "Upstox" ? await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
+                if (future?.GrowwSymbol is null)
+                {
+                    timings.Failed(market.Code, provider, now, "MissingFuturesInstrument");
+                    continue;
+                }
+                var index = needIndex ? await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
                     i.Exchange == market.Exchange && i.Type == InstrumentType.Index && i.IsActive &&
                     i.TradingSymbol == market.UnderlyingSymbol, timeout.Token) : null;
-                if (provider == "Upstox" && index?.GrowwSymbol is null) continue;
+                if (needIndex && index?.GrowwSymbol is null)
+                {
+                    timings.Failed(market.Code, provider, now, "MissingIndexInstrument");
+                    continue;
+                }
+                stage = "HistoryImport";
                 if (await RefreshPairAsync(market, future, index, provider, start, now,
-                    scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>(), timeout.Token)
-                    && PaperDataSource.Of(gateway, market.Code) == provider) gate.Confirm();
+                    scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>(), timeout.Token, bootstrap)
+                    && PaperDataSource.Of(gateway, market.Code) == provider)
+                {
+                    gate.Confirm();
+                    if (bootstrap) bootstrapped[provider] = day;
+                }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-            catch (Exception error) { LogPollingFailed(logger, error); }
+            catch (Exception error)
+            {
+                timings.Failed(market.Code, provider, now, stage + FailureType(error));
+                LogPollingFailed(logger, error);
+            }
         }
     }
 
+    private static string FailureType(Exception error) =>
+        error is OperationCanceledException or TimeoutException ? "Timeout" : "Failed";
+
     private async Task<bool> RefreshPairAsync(TradingMarketDefinition market, Instrument future, Instrument? index,
         string provider, DateTimeOffset start, DateTimeOffset now, GrowwHistoricalCandleImporter importer,
-        CancellationToken token)
+        CancellationToken token, bool bootstrap = false)
     {
-        var futures = gateway.GetHistoricalCandlesAsync(new(market.Exchange, "FNO",
-            future.GrowwSymbol!, start, now, "1minute"), token);
-        var spot = index is null ? null : gateway.GetHistoricalCandlesAsync(new(market.Exchange, "CASH",
-            index.GrowwSymbol!, start, now, "1minute"), token);
+        timings.Requested(market.Code, provider, now);
+        async Task<GrowwHistoricalCandles> Fetch(string segment, string symbol)
+        {
+            GrowwHistoricalCandles result;
+            try
+            {
+                result = await gateway.GetHistoricalCandlesAsync(new(market.Exchange, segment,
+                    symbol, bootstrap && segment == "CASH" ? start.AddDays(-7) : start, now, "1minute"), token);
+            }
+            catch (Exception error)
+            {
+                timings.Failed(market.Code, provider, now,
+                    (segment == "CASH" ? "IndexHistory" : "FuturesHistory") + FailureType(error));
+                throw;
+            }
+            if (result.IntervalInMinutes != 1)
+                timings.Failed(market.Code, provider, now, "UnexpectedHistoryInterval");
+            timings.Record(market.Code, provider, now, segment == "CASH", saved: false,
+                mismatch: result.Source != provider);
+            return result;
+        }
+        var futures = Fetch("FNO", future.GrowwSymbol!);
+        var spot = index is null ? null : Fetch("CASH", index.GrowwSymbol!);
         if (spot != null) await Task.WhenAll(futures, spot);
         var history = await futures;
         var indexHistory = spot == null ? null : await spot;
@@ -129,11 +175,27 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             indexHistory != null && (indexHistory.Source != provider || indexHistory.IntervalInMinutes != 1)) return false;
         // Persist futures first, so observing the new spot never implies a future from the other source.
         await importer.ImportAsync(future, history, now, token);
-        if (indexHistory != null) await importer.ImportAsync(index!, indexHistory, now, token);
         var expected = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(-1);
         bool Current(GrowwHistoricalCandles bars) => bars.Candles.Any(x =>
             GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == expected);
-        return Current(history) && (indexHistory == null || Current(indexHistory));
+        var active = Current(history);
+        timings.Record(market.Code, provider, now, spot: false, saved: true, current: active);
+        if (indexHistory == null) return active;
+        await importer.ImportAsync(index!, indexHistory, now, token);
+        var currentSpot = Current(indexHistory);
+        timings.Record(market.Code, provider, now, spot: true, saved: true, current: currentSpot);
+        return active && currentSpot;
+    }
+
+    // Read the last completed minute even though regular quote polling has ended.
+    // This does not change session times or authorize ticks/orders after close.
+    internal static bool MinuteDue(TradingMarketDefinition market, DateTimeOffset india, out bool closingBar)
+    {
+        var time = india.TimeOfDay;
+        var end = market.SessionEnd.ToTimeSpan();
+        closingBar = time >= end && time < end.Add(TimeSpan.FromMinutes(1));
+        return india.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
+            time >= market.SessionStart.ToTimeSpan().Add(TimeSpan.FromMinutes(1)) && (time < end || closingBar);
     }
 
     private static bool IsMarketWindow(DateTimeOffset now)
@@ -152,6 +214,6 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     }
 
     [LoggerMessage(Level = LogLevel.Warning,
-        Message = "Groww Sensex futures confirmation polling failed.")]
+        Message = "Index futures confirmation polling failed.")]
     private static partial void LogPollingFailed(ILogger logger, Exception exception);
 }

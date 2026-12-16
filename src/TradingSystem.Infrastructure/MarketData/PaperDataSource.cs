@@ -16,6 +16,7 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
     internal const string RoutingKey = "PaperDataRoutingSession";
     private readonly SemaphoreSlim gate = new(1, 1);
     private string session = "";
+    private readonly ConcurrentDictionary<string, int> pendingWrites = new(StringComparer.Ordinal);
     private Dictionary<string, string> sources = new(StringComparer.Ordinal);
     private Dictionary<Guid, string> instrumentMarkets = [];
     private readonly ConcurrentDictionary<(string, string), DateTimeOffset> ready = new();
@@ -27,6 +28,16 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
     public string GetSource(Guid instrumentId) => Volatile.Read(ref instrumentMarkets).TryGetValue(instrumentId, out var market) ? GetSource(market) : "Groww";
     internal static string Canonical(string market) => market.Replace("-", "", StringComparison.Ordinal).Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant();
     internal string Today => clock.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5)).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+
+    // Fast path for unrelated markets only. The switching market must still
+    // wait for its own durable route, and cold starts always load the session.
+    internal Task EnsureMarketAsync(string? market, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (market != null && Volatile.Read(ref session) == Today &&
+            pendingWrites.GetValueOrDefault(Canonical(market)) == 0) return Task.CompletedTask;
+        return InitializeAsync(token);
+    }
 
     public async Task InitializeAsync(CancellationToken token)
     {
@@ -44,7 +55,7 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
                 (x.TradingSymbol == "NIFTY" || x.TradingSymbol == "SENSEX"))
                 .Select(x => new { x.Id, x.TradingSymbol }).ToArrayAsync(token);
             Volatile.Write(ref instrumentMarkets, indexes.ToDictionary(x => x.Id, x => x.TradingSymbol));
-            session = Today;
+            Volatile.Write(ref session, Today);
         }
         finally { gate.Release(); }
     }
@@ -54,11 +65,23 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
     public Task UsePrimaryAsync(string market, CancellationToken token) => UseAsync(market, "Groww", token);
     private async Task UseAsync(string market, string source, CancellationToken token)
     {
+        market = Canonical(market);
+        if (market is not ("NIFTY" or "SENSEX")) throw new ArgumentException("Unsupported paper market.", nameof(market));
+        // Include queued writes, not just the one currently holding the database lock.
+        pendingWrites.AddOrUpdate(market, 1, static (_, count) => count + 1);
+        try
+        {
+            if (Volatile.Read(ref session) != Today) await InitializeAsync(token);
+            await PersistAsync(market, source, token);
+        }
+        finally { pendingWrites.AddOrUpdate(market, 0, static (_, count) => count - 1); }
+    }
+
+    private async Task PersistAsync(string market, string source, CancellationToken token)
+    {
         await gate.WaitAsync(token);
         try
         {
-            market = Canonical(market);
-            if (market is not ("NIFTY" or "SENSEX")) throw new ArgumentException("Unsupported paper market.", nameof(market));
             if (session == Today && GetSource(market) == source) return;
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
@@ -66,8 +89,8 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
             updated[market] = source;
             await Save(RoutingKey, System.Text.Json.JsonSerializer.Serialize(new Routing(Today, updated)));
             await db.SaveChangesAsync(token); // Must be durable before any backup signal is exposed.
-            session = Today;
             Volatile.Write(ref sources, updated);
+            Volatile.Write(ref session, Today);
 
             async Task Save(string key, string value)
             {

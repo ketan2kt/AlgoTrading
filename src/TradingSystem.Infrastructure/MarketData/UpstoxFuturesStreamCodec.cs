@@ -61,8 +61,10 @@ internal static partial class UpstoxIndexStreamCodec
                 // A heartbeat, a repeated last trade or missing depth must not
                 // suppress recovery of just this contract. Never count a book
                 // update as an additional trade.
+                if (contract.Option is { } leg && leg.Key != identity) continue;
                 var advanced = cache.Observe(contract.Market, contract.Symbol, "Upstox", received,
-                    stamp, price, volume, quantity, DateTimeOffset.FromUnixTimeMilliseconds(published), bid, ask);
+                    stamp, price, volume, quantity, DateTimeOffset.FromUnixTimeMilliseconds(published), bid, ask,
+                    option: contract.Option);
                 if (advanced && seen != null && stamp is { } trade && price > 0 && quantity > 0 &&
                     volume >= quantity && bid > 0 && ask > bid &&
                     (!seen.TryGetValue(identity, out var prior) || trade > prior))
@@ -70,7 +72,8 @@ internal static partial class UpstoxIndexStreamCodec
             }
             catch (Exception e) when (e is InvalidDataException or OverflowException)
             {
-                cache.Reset("Upstox", contract.Market);
+                if (contract.Option is { } leg) cache.RenewLeg(leg, received);
+                else cache.Reset("Upstox", contract.Market);
             }
         }
     }

@@ -1,11 +1,17 @@
 # Current handover — 16 December 2026
 
+## 16 Dec — two-index pressure and native minute reliability
+
+- Recovered the pending pressure work from the earlier three-index checkout onto the two-index release. No retired-market subscription or strategy experiments. Qualified Nifty and Sensex futures retain priority. Only Sensex can fall back to six aligned calls/puts across three strikes and independent one- and five-minute agreement from 7/10 stocks including 2/3 core names. Existing confidence, stop, exit, sizing and switch rules unchanged.
+- Separate native minute collection from stalled quote work, bound quote requests, isolate route changes, recover quiet subscriptions and protect held-option identity on rotation. Daily Analysis reports missing legs, stock minutes and provider/import timing. A stale or incomplete sample must not become a signal.
+- Local: 1,973 backend and 177 frontend tests passed; 31 database cases left to full CI, two of those additionally passed on isolated PostgreSQL (blocked quotes, routing, restart, delayed close and no duplicates). [Main CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) and the session gate required before [website dispatch](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml). Live pressure qualification and broker coverage still require a post-release market session.
+
 ## 16 Dec before open — index close recovery and dashboard cache release
 
 - Production: removed exactly 3,577 retired instrument rows, verified zero left, both active index identities, no paper trades and all 1,046 journal events intact. Seven-day database point-in-time restore remains available.
 - Dec 15: inserted only the two missing 15:29 IST Groww bars from native one-minute history; verified 375 distinct valid regular minutes on each index. Upstox initially had 374 per index; its dated history ended Dec 14 at the time of the check. Never substitute one source for another.
 - IndexSessionCloseRecovery checks each provider on startup outside session hours, after 15:30 and before open. Only final minutes of observed sessions, no quote/trade windows extended. Manual backfill uses the shared IST importer; the existing read-only export tool also supports --index-close yyyy-MM-dd for verification.
-- Local: 1,931 backend tests passed (31 container cases left to CI); separately passed PostgreSQL delayed backup, restart, no-duplicate and operator check for both markets. Frontend build and 176 tests passed. No change to trading decisions. Require matching [main CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) before [website dispatch](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml); not yet verified live.
+- [Deployment 49620804181](https://github.com/ketan2kt/AlgoTrading/actions/runs/49620804181) succeeded on cdac954. Upstox also recovered 375/375 regular minutes for each index on Dec 15.
 
 ## 15 Dec after close — previous release and dashboard follow-up
 

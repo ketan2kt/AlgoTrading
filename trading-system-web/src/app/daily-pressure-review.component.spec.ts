@@ -16,9 +16,10 @@ describe('daily pressure shadow', () => {
         overlapSymbol:'62000CE',overlapNet:-215},{atUtc:'2026-12-11T04:10:00Z',side:'PE',status:'Missing marks'}]};
     fixture.componentRef.setInput('rows',[row,
       {...row,market:'sensex',omissionNet:null,entries:[],turns:[],ratedScans:0,ratedTrades:0,
-        upstoxReady:0,growwReady:0,growwRescues:0,lateScans:4,feedDetails:[
+        upstoxReady:0,growwReady:0,growwRescues:0,optionRescues:3,lateScans:4,feedDetails:[
           {provider:'Upstox',state:'IncompleteMinute',count:12},
-          {provider:'Groww',state:'NoVolume',count:12}
+          {provider:'Groww',state:'NoVolume',count:12},
+          {provider:'Options + stocks',state:'MissingStockBar',count:2,lastDetail:'RELIANCE',lastBlockedMinuteEndUtc:stamp}
         ]}]);
     fixture.detectChanges();
     const body=fixture.nativeElement.textContent as string;
@@ -28,7 +29,12 @@ describe('daily pressure shadow', () => {
     expect(body).toContain('75%');
     expect(body).toContain('Groww alone 2');
     expect(body).toContain('Neither 3');
-    expect(body).toContain('Neither 12');
+    expect(body).toContain('3 / 12 scans');
+    expect(body).toContain('Options + stocks 3');
+    expect(body).toContain('No qualifying source 9');
+    expect(body).toContain('Missing Stock Bar: 2');
+    expect(body).toContain('Latest: RELIANCE');
+    expect(body).toContain('Minute ending 09:30 IST');
     expect(body).toContain('4 late decisions');
     expect(body).toContain('Upstox · Incomplete Minute: 12');
     expect(body).toContain('Groww · No Volume: 12');

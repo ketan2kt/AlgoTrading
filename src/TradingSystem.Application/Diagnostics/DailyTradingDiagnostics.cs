@@ -57,13 +57,18 @@ public sealed record DailyPressureReview(string Market, int Scans, int RatedScan
     public int UpstoxReady { get; init; }
     public int GrowwReady { get; init; }
     public int GrowwRescues { get; init; }
+    public int OptionRescues { get; init; }
     public IReadOnlyList<PressureFeedSummary> FeedDetails { get; init; } = [];
     public int? LateScans { get; init; }
     public int EarlyEntries => Entries.Count(e => e.Action == "Advanced");
     public decimal EarlyEntryNet => Entries.Where(e => e.Action == "Advanced").Sum(e => e.Net);
 }
 
-public sealed record PressureFeedSummary(string Provider, string State, int Count);
+public sealed record PressureFeedSummary(string Provider, string State, int Count)
+{
+    public DateTimeOffset? LastBlockedMinuteEndUtc { get; init; }
+    public string? LastDetail { get; init; }
+}
 public sealed record PressureTradeReview(Guid TradeId, string Symbol, DateTimeOffset AtUtc,
     string Action, string Reason, decimal Net);
 

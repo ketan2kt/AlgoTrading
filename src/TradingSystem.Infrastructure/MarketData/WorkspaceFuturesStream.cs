@@ -8,19 +8,21 @@ using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-internal sealed record FuturesDisplayContract(string Market, string Symbol);
+internal sealed record FuturesDisplayContract(string Market, string Symbol, SensexPressureLeg? Option = null);
 internal interface IFuturesDisplaySubscriptions
 {
     IReadOnlyDictionary<string, FuturesDisplayContract> Subscriptions();
+    SensexPressureChain? SensexOptions => null;
 }
 
 // Runs only under the existing display-owner lease. Concurrent Groww stream for
-// three price + three depth topics. No archive, trading publisher or order path.
+// two price + two depth topics. No archive, trading publisher or order path.
 internal sealed partial class WorkspaceFuturesStream(IServiceScopeFactory scopes, UpstoxPaperDataClient catalog,
     GrowwHistoricalFeedTransport groww, WorkspaceFuturesPressureCache pressure,
     TimeProvider clock, ILogger<WorkspaceFuturesStream> logger) : IFuturesDisplaySubscriptions
 {
     private volatile Instrument[] instruments = [];
+    public SensexPressureChain? SensexOptions => catalog.SensexOptions;
     private static readonly (string Market, string Exchange, string Symbol)[] Markets =
         [("nifty", "NSE", "NIFTY"), ("sensex", "BSE", "SENSEX")];
 
