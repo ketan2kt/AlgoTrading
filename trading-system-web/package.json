@@ -43,7 +43,8 @@
     "fast-uri": "3.1.9",
     "hono": "4.13.14",
     "picomatch": "$picomatch",
+    "semver": "7.8.6",
     "undici": "7.30.1",
-    "vite": "8.3.5"
+    "vite": "8.3.7"
   }
 }
