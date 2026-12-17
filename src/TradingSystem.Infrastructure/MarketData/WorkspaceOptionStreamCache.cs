@@ -9,12 +9,13 @@ namespace TradingSystem.Infrastructure.MarketData;
 internal sealed class WorkspaceOptionStreamCache
 {
     private readonly object sync = new();
+    private readonly Dictionary<string, DateTimeOffset> activeReadAt = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, GrowwQuoteRequest>> markets = new(StringComparer.Ordinal);
     private readonly Dictionary<GrowwQuoteRequest, WorkspaceOptionMark> quotes = new();
     private FrozenDictionary<string, GrowwQuoteRequest> active = FrozenDictionary<string, GrowwQuoteRequest>.Empty;
     private Dictionary<GrowwQuoteRequest, string> identities = new();
 
-    internal void SetActive(string market, IEnumerable<(string Key, GrowwQuoteRequest Request)> items)
+    internal void SetActive(string market, IEnumerable<(string Key, GrowwQuoteRequest Request)> items, DateTimeOffset? readAt = null)
     {
         if (market is not ("nifty" or "sensex")) throw new ArgumentOutOfRangeException(nameof(market));
         var next = items.Where(x => x.Key.StartsWith(x.Request.Exchange + "_FO|", StringComparison.Ordinal) &&
@@ -23,6 +24,11 @@ internal sealed class WorkspaceOptionStreamCache
             throw new InvalidDataException("Ambiguous or oversized display option subscriptions.");
         lock (sync)
         {
+            if (readAt.HasValue)
+            {
+                if (readAt.Value < activeReadAt.GetValueOrDefault(market)) return;
+                activeReadAt[market] = readAt.Value;
+            }
             if (markets.TryGetValue(market, out var prior) && prior.Count == next.Length &&
                 next.All(x => prior.TryGetValue(x.Key, out var item) && x.Request == item)) return;
             markets[market] = next.ToDictionary(x => x.Key, x => x.Request, StringComparer.Ordinal);

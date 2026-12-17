@@ -379,7 +379,11 @@ internal sealed partial class HeroZeroPaperTradingService(
             var target = decimal.Round(candidate.Premium * 5m / tick) * tick;
             db.MarketPaperPositions.Add(new(Guid.NewGuid(), market.Code, underlyingId,
                 candidate.InstrumentId, $"Hero Zero|{pairId}|{candidate.OptionType}", Direction.Buy,
-                checked(candidate.LotSize * lots), candidate.Premium, stop, target, now));
+                checked(candidate.LotSize * lots), candidate.Premium, stop, target, now)
+            {
+                EntryConfidenceJson = EntryConfidenceReview.Pair("Hero Zero", now, candidate,
+                    candidate == call ? put : call).ToJson()
+            });
         }
         await db.SaveChangesAsync(cancellationToken);
     }

@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-17T16:48:37.4072547+05:30",
+  "market": "nifty",
+  "from": "2026-12-17",
+  "to": "2026-12-17",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 2,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 2,
+  "sessions": [
+    {
+      "Date": "2026-12-17",
+      "RegularEntries": 2
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 2,
+      "removed": false
+    }
+  ],
+  "limitation": "Historical path use is not proof of future signals, executable fills, or profitability."
+}

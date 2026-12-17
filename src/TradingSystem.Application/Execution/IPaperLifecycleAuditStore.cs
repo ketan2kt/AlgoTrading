@@ -26,4 +26,7 @@ public sealed record PaperOptionExecutionProposal(
     int MaximumLots,
     decimal ProposedEntry,
     decimal ProposedStopLoss,
-    decimal ProposedTarget);
+    decimal ProposedTarget)
+{
+    public EntryConfidence? EntryConfidence { get; init; }
+}

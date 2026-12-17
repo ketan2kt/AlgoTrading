@@ -149,7 +149,7 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     private static byte[] FullFrame(DateTimeOffset now, string key, double last, int volume, int qty,
-        DateTimeOffset? tradeAt = null, int bidSize = 10)
+        DateTimeOffset? tradeAt = null, int bidSize = 10, int? nextSize = null, bool crossed = false)
     {
         static void D(Stream stream, int field, double number)
         {
@@ -162,6 +162,13 @@ public sealed partial class UpstoxIndexStreamingTests
         V(quote,8); V(quote,(ulong)bidSize); D(quote,2,99);
         V(quote,24); V(quote,10); D(quote,4,101);
         using var levels = new MemoryStream(); B(levels,1,quote.ToArray());
+        if (nextSize is { } size)
+        {
+            using var second = new MemoryStream();
+            V(second,8); V(second,(ulong)size); D(second,2,crossed ? 102 : 98);
+            V(second,24); V(second,10); D(second,4,102);
+            B(levels,1,second.ToArray());
+        }
         using var ltpc = new MemoryStream();
         D(ltpc,1,last); V(ltpc,16); V(ltpc,(ulong)(tradeAt ?? now).ToUnixTimeMilliseconds()); V(ltpc,24); V(ltpc,(ulong)qty);
         using var market = new MemoryStream();

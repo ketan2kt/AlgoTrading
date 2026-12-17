@@ -8,7 +8,8 @@ using TradingSystem.Application.MarketData;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-// Display only. Consumes existing responses BEFORE persistence/full chart reads.
+// The display cache is not an input to trading. At ingress only, forward
+// authentic timestamped Groww index marks separately to pressure.
 // Never polls, changes provider selection, or advances trading/capture clocks.
 internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock, WorkspaceFuturesPressureCache? pressure = null) : IWorkspaceIndexQuoteSink
 {
@@ -21,7 +22,11 @@ internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock, WorkspaceFutu
     {
         var market = request.Segment == "CASH" ? (request.Exchange, request.TradingSymbol) switch
         { ("NSE", "NIFTY") => "nifty", ("BSE", "SENSEX") => "sensex", _ => null } : null;
-        if (market is not null && (GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) ?? quote.ObservedAtUtc) is { } source)
+        var native = GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds);
+        if (market == "sensex" && quote.Source == "Groww" && native is { } stamp &&
+            receivedAtUtc <= clock.GetUtcNow())
+            pressure?.SensexSpot(new(market, quote.LastPrice, quote.Source, stamp, receivedAtUtc));
+        if (market is not null && (native ?? quote.ObservedAtUtc) is { } source)
             Observe(market, quote.LastPrice, quote.Source, source, receivedAtUtc);
     }
 

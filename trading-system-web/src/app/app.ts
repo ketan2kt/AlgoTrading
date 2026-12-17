@@ -8,6 +8,7 @@ import { NiftyChartComponent } from './nifty-chart.component';
 import { FuturesPressureComponent } from './futures-pressure.component';
 import { TradeExitPriceComponent } from './trade-exit-price.component';
 import { CompactTradeLedgerComponent } from './compact-trade-ledger.component';
+import {DailyConfidenceComponent,EntryConfidenceComponent,confidenceText} from './entry-confidence';
 import { PublicHomeComponent } from './public-home.component';
 import { AdminPanelComponent } from './admin-panel.component';
 import { GrowwTokenService, GrowwTokenStatus } from './groww-token.service';
@@ -42,7 +43,7 @@ import {
 
 @Component({
   selector: 'app-root',
-  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, FuturesPressureComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyPressureReviewComponent, DailyCapitalSummaryComponent, DailyStrategyReviewComponent, LiveProtectionMonitorComponent],
+  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, FuturesPressureComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, EntryConfidenceComponent, DailyConfidenceComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyPressureReviewComponent, DailyCapitalSummaryComponent, DailyStrategyReviewComponent, LiveProtectionMonitorComponent],
   templateUrl: './app.html',
   styleUrls: ['./app.scss', './trading-desk.scss', './chart-terminal.scss'],
 })
@@ -634,6 +635,7 @@ export class App implements OnInit, OnDestroy {
     this.dailyAnalysisRequest?.unsubscribe();
     this.dailyAnalysisSessionsRequest?.unsubscribe();
   }
+  protected readonly confidenceText=confidenceText;
   protected dailyMarketNet(report: DailyDiagnostics, market: string): number {
     return report.trades.filter(t => t.closedAtUtc && t.market.replace(/[- ]/g, '').toLowerCase() === market.replace(/-/g, ''))
       .reduce((sum, t) => sum + t.netRealisedPnl, 0);
@@ -643,7 +645,7 @@ export class App implements OnInit, OnDestroy {
     const p = this.dailyAnalysis;
     return `Review the ${p.tradingDate} IST session using the attached production-backed Daily Analysis. Validate observations against the trade IDs, stop/target outcomes and telemetry. Separate confirmed defects from normal losing trades or missing evidence. Propose narrowly scoped corrections and regression tests; do not edit strategy or deploy until I approve.\n\n`+
       `Closed legs: ${p.summary.completedTradeCount}; wins ${p.summary.wins}; losses ${p.summary.losses}; gross ₹${p.summary.grossPnl.toFixed(2)}; charges ₹${p.summary.costs.toFixed(2)}; net ₹${p.summary.netRealisedPnl.toFixed(2)}. Telemetry ${p.summary.decisionCount}: entry gates ${p.summary.acceptedDecisionCount} passed / ${p.summary.rejectedDecisionCount} blocked; ${p.summary.noSetupDecisionCount ?? 'unknown'} no setup; ${p.summary.informationalDecisionCount ?? 'unknown'} informational; ${p.summary.mirroredDecisionCount ?? 'unknown'} mirrored. These are events, not unique setups or trades.\n`+
-      p.trades.map(t => `${t.market} ${t.symbol} ${t.openedAtUtc}→${t.closedAtUtc ?? 'open'}: ${t.exitReason ?? 'open'}, net ₹${t.netRealisedPnl.toFixed(2)}; peak ₹${t.maximumFavourableExcursion ?? 'unavailable'} at ${t.maximumFavourableExcursionAtUtc ?? 'time unavailable'}, adverse ₹${t.maximumAdverseExcursion ?? 'unavailable'} at ${t.maximumAdverseExcursionAtUtc ?? 'time unavailable'}; ${t.excursionCoverage ?? 'coverage unavailable'} (${t.excursionSampleCount ?? 0} observations) [${t.tradeId}]`).join('\n')+
+      p.trades.map(t => `${t.market} ${t.symbol} ${t.openedAtUtc}→${t.closedAtUtc ?? 'open'}: ${t.exitReason ?? 'open'}, net ₹${t.netRealisedPnl.toFixed(2)}; peak ₹${t.maximumFavourableExcursion ?? 'unavailable'} at ${t.maximumFavourableExcursionAtUtc ?? 'time unavailable'}, adverse ₹${t.maximumAdverseExcursion ?? 'unavailable'} at ${t.maximumAdverseExcursionAtUtc ?? 'time unavailable'}; ${t.excursionCoverage ?? 'coverage unavailable'} (${t.excursionSampleCount ?? 0} observations) · ${confidenceText(t.entryConfidence)} [${t.tradeId}]`).join('\n')+
       `\nSystem health by index: ${p.engineHealth?.length ? JSON.stringify(p.engineHealth) : 'Unverified'}. Review failures even when trades completed. Counts include retries and overlapping observations, not confirmed missed trades. Distinguish engine times from decision candles; convert UTC to IST.\n`+
       `\nPressure by provider (overlapping scans): ${JSON.stringify(p.pressureReview?.map(r=>({market:r.market,scans:r.scans,rated:r.ratedScans,late:r.lateScans,feeds:r.feedDetails})) ?? null)}. Missing evidence is unknown.\n`+
       `\nRegular paper strategy review: ${JSON.stringify(p.strategyReview ?? null)}. Groupings overlap. Do not add them. Distinguish advisory size from approved and filled units. Check re-entries after wins and same-side exposure. Do not infer avoidable losses.\n`+
@@ -943,7 +945,9 @@ export class App implements OnInit, OnDestroy {
     if(!this.user || !isDeskMarket(value.market))return;
     if(value.indexQuote)this.acceptIndexQuote(value.indexQuote);
     const prior=this.valuations.get(value.market);
-    if(prior && Date.parse(prior.readAtUtc)>Date.parse(value.readAtUtc))return;
+    const read=Date.parse(value.readAtUtc), observed=Date.parse(value.observedAtUtc);
+    if(!Number.isFinite(read+observed) || (prior && (Date.parse(prior.readAtUtc)>read ||
+      (Date.parse(prior.readAtUtc)===read && Date.parse(prior.observedAtUtc)>=observed))))return;
     this.valuations.set(value.market,value);
     const market=value.market as TradingMarketCode, view=this.marketViews.get(market);
     if(view){const next=applyWorkspaceValuation(view,value);this.marketViews.set(market,next);
@@ -966,7 +970,7 @@ export class App implements OnInit, OnDestroy {
     if(!this.user)return;
     for(const market of deskMarkets){
       const now=Date.now(), last=this.valuations.get(market);
-      if(!valuationPollDue(this.valuationRequests.has(market),this.valuationAttempts.get(market),last,now))continue;
+      if(!valuationPollDue(this.valuationRequests.has(market),this.valuationAttempts.get(market),last,now,this.indexQuotes.get(market)??null))continue;
       this.valuationAttempts.set(market,now);this.valuationRequests.add(market);
       this.subscriptions.add(this.workspaceService.getValuation(market).pipe(finalize(()=>this.valuationRequests.delete(market)))
         .subscribe({next:value=>this.acceptValuation(value),error:()=>{/* Original quote clocks expire on the existing UI timer. */}}));
@@ -1164,7 +1168,7 @@ export function buildDailyAnalysisTradesTsv(
   const cell = (value: string): string => `"${value.replace(/"/g, '""').replace(/[\r\n]+/g, ' ')}"`;
   const headers = [
     'Market / contract', 'Entry → exit', 'Exit reason', 'Gross', 'Costs', 'Net',
-    'Peak profit', 'Max adverse',
+    'Peak profit', 'Max adverse', 'Entry confidence',
   ];
   const rows = trades.map((trade) => [
     `${trade.market} · ${trade.symbol} · ${trade.strategy} · ${trade.direction} · ${trade.quantity} qty`,
@@ -1175,6 +1179,7 @@ export function buildDailyAnalysisTradesTsv(
     formatMoney(trade.netRealisedPnl),
     `${formatMoney(trade.maximumFavourableExcursion)} at ${formatTime(trade.maximumFavourableExcursionAtUtc)}`,
     `${formatMoney(trade.maximumAdverseExcursion)} at ${formatTime(trade.maximumAdverseExcursionAtUtc)} · ${trade.excursionCoverage || 'coverage unavailable'} · ${trade.excursionSampleCount ?? 0} observations`,
+    confidenceText(trade.entryConfidence),
   ]);
   return [
     `Daily Analysis — ${tradingDate} IST`,

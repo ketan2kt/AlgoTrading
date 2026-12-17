@@ -275,7 +275,11 @@ internal sealed partial class IntradayExpansionPairService(
             db.MarketPaperPositions.Add(new(Guid.NewGuid(), market.Code, underlyingId,
                 candidate.InstrumentId, $"{StrategyPrefix}{pairId}|{candidate.OptionType}", Direction.Buy,
                 quantity, candidate.Premium, ExpansionPairExitPolicy.LegFloorStop,
-                candidate.Premium * 10m, now));
+                candidate.Premium * 10m, now)
+            {
+                EntryConfidenceJson = EntryConfidenceReview.Pair("Expansion pair", now, candidate,
+                    candidate == call ? put : call).ToJson()
+            });
         }
         db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlyingId, decisionTime,
             "ExpansionPair:Opened", entryDecision.Confidence, JsonSerializer.Serialize(new

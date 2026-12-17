@@ -19,6 +19,7 @@ export interface SwingAutomationView {
   positions:SwingPosition[];
 }
 export interface SwingPosition {
+    entryConfidence?:import('./entry-confidence').EntryConfidence|null;
     strike?:number|null; expiry?:string|null; averageExit?:number|null; peak?:number|null; adverseLoss?:number|null;
     id:string;contract:string;status:string;quantity:number;remainingQuantity?:number;entry:number;current:number;stop:number;target:number;
     netPnl:number;costs:number;entered:string;exited:string|null;liveStatus:string|null;liveBroker:string|null;liveError:string|null;

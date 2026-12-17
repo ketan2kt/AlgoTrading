@@ -56,8 +56,9 @@ builder.Services.AddAntiforgery(options =>
     options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
 });
 builder.Services.AddTradingSystemInfrastructure(builder.Configuration);
-builder.Services.AddSingleton<TradingSystem.Application.MarketData.ILiveMarketDataPublisher,
-    SignalRLiveMarketDataPublisher>();
+builder.Services.AddSingleton<SignalRLiveMarketDataPublisher>();
+builder.Services.AddSingleton<TradingSystem.Application.MarketData.ILiveMarketDataPublisher>(
+    services => services.GetRequiredService<SignalRLiveMarketDataPublisher>());
 builder.Services.ConfigureApplicationCookie(options =>
 {
     options.Cookie.Name = "__Host-TradingSystem";

@@ -4,7 +4,13 @@ namespace TradingSystem.Infrastructure.MarketData;
 
 internal sealed record GrowwFeedPoint(DateTimeOffset SourceAtUtc, decimal? Last,
     decimal? Volume, decimal? OpenInterest, decimal? Bid, long? BidQuantity,
-    decimal? Offer, long? OfferQuantity);
+    decimal? Offer, long? OfferQuantity)
+{
+    // Detailed-price topic totals are NOT best-level depth or executed quantity.
+    internal decimal? AggregateBid { get; init; }
+    internal decimal? AggregateAsk { get; init; }
+    internal PressureDepthLevel? SecondLevel { get; init; }
+}
 
 // Wire field numbers follow Groww's MIT-licensed official SDK 1.5.0
 // StocksSocketResponse.proto descriptor. No dynamic code loading or unsafe parser.
@@ -35,6 +41,8 @@ internal static class GrowwHistoricalFeedCodec
         decimal? last = null, volume = kind == "price" ? 0m : null,
             oi = kind == "price" ? 0m : null, bid = null, offer = null;
         long? bidQuantity = null, offerQuantity = null;
+        decimal? aggregateBid = null, aggregateAsk = null;
+        (decimal Price, long Quantity)? nextBid = null, nextAsk = null;
         while (payload.Next(out var field, out var wire))
         {
             if (wire == 1)
@@ -43,14 +51,35 @@ internal static class GrowwHistoricalFeedCodec
                 if (field == 1) stamp = value;
                 else if (kind == "index" && field == 2 || kind == "price" && field == 13) last = value == 0 ? null : Price(value);
                 else if (kind == "price" && field == 6) volume = NonNegative(value);
+                else if (kind == "price" && field is 8 or 9 && value is > 0 and < 1_000_000_000_000_000 &&
+                         value == Math.Truncate(value))
+                {
+                    if (field == 8) aggregateBid = (decimal)value;
+                    else aggregateAsk = (decimal)value;
+                }
                 else if (kind == "price" && field == 14) oi = NonNegative(value);
             }
             else if (kind == "depth" && wire == 2 && field is 2 or 3)
             {
                 var level = Book(payload.Bytes());
                 if (level is null) continue;
-                if (field == 2 && (bid is null || level.Value.Price > bid)) { bid = level.Value.Price; bidQuantity = level.Value.Quantity; }
-                if (field == 3 && (offer is null || level.Value.Price < offer)) { offer = level.Value.Price; offerQuantity = level.Value.Quantity; }
+                if (field == 2)
+                {
+                    if (bid is null || level.Value.Price > bid)
+                    {
+                        if (bid.HasValue) nextBid = (bid.Value, bidQuantity!.Value);
+                        (bid, bidQuantity) = level.Value;
+                    }
+                    else if (level.Value.Price < bid && (nextBid == null || level.Value.Price > nextBid.Value.Price))
+                        nextBid = level;
+                }
+                else if (offer is null || level.Value.Price < offer)
+                {
+                    if (offer.HasValue) nextAsk = (offer.Value, offerQuantity!.Value);
+                    (offer, offerQuantity) = level.Value;
+                }
+                else if (level.Value.Price > offer && (nextAsk == null || level.Value.Price < nextAsk.Value.Price))
+                    nextAsk = level;
             }
             else payload.Skip(wire);
         }
@@ -63,7 +92,12 @@ internal static class GrowwHistoricalFeedCodec
         // old book so replay cannot keep using withdrawn liquidity.
         if (kind == "depth" && bid > offer)
             throw new InvalidDataException("Groww feed prices are crossed.");
-        return new(source, last, volume, oi, bid, bidQuantity, offer, offerQuantity);
+        return new(source, last, volume, oi, bid, bidQuantity, offer, offerQuantity)
+        {
+            AggregateBid = aggregateBid, AggregateAsk = aggregateAsk,
+            SecondLevel = nextBid is { } b && nextAsk is { } a
+                ? new PressureDepthLevel(b.Price, b.Quantity, a.Price, a.Quantity) : null
+        };
     }
 
     private static (decimal Price, long Quantity)? Book(ReadOnlySpan<byte> bytes)

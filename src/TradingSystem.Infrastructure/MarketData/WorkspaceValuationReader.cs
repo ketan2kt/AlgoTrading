@@ -97,7 +97,7 @@ internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQu
                 .Max(x => x.Value.UpdatedAtUtc);
             rows.Add(new(id, positionAt, closed, closed is null ? mark.Price : null, pnl, mark.Quote, units, averageEntry));
         }
-        stream?.SetActive(market, active);
+        stream?.SetActive(market, active, readAt);
         return new(market, readAt, clock.GetUtcNow(), rows);
 
         void Track(Instrument instrument)

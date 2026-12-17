@@ -119,7 +119,7 @@ internal sealed partial class WorkspaceFuturesStream(IServiceScopeFactory scopes
             pressure.Observe(instrument.Market, instrument.TradingSymbol, "Groww", received,
                 null, null, null, null, point.SourceAtUtc, point.BidQuantity > 0 ? point.Bid : null,
                 point.OfferQuantity > 0 ? point.Offer : null,
-                bidSize: point.BidQuantity, askSize: point.OfferQuantity);
+                bidSize: point.BidQuantity, askSize: point.OfferQuantity, second: point.SecondLevel);
         else if (kind == "price")
             pressure.Observe(instrument.Market, instrument.TradingSymbol, "Groww", received,
                 point.SourceAtUtc, point.Last, point.Volume, null, null, null, null, instrument.LotSize);

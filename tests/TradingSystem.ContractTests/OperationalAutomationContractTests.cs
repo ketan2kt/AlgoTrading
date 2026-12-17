@@ -66,6 +66,31 @@ public sealed class OperationalAutomationContractTests
     }
 
     [Fact]
+    public void SensexAuditUsesFullDayPositionLinksButNeverCreditsAnotherTrade()
+    {
+        var id = Guid.NewGuid();
+        var missing = Guid.NewGuid();
+        TradingSystem.Domain.Trading.MarketStrategyAudit Receipt(string market, string outcome, string json) =>
+            new(Guid.NewGuid(), market, Guid.NewGuid(), Now, outcome, 1m, json);
+        var valid = Receipt("sensex", "TradeResearchLink:v2", $"{{\"positionId\":\"{id}\"}}");
+        var other = $"{{\"positionId\":\"{missing}\"}}";
+        var links = EfDailyTradingDiagnosticsReader.SensexResearchLinks(
+            new[] { valid, Receipt("sensex", "TradeResearchLink:v2", "{"),
+                Receipt("nifty", "TradeResearchLink:v2", other) }
+                .Concat(Enumerable.Repeat(Receipt("sensex", "PaperPositionOpened", other), 501)));
+        Assert.Equal(id, Assert.Single(links));
+        DailyTradingTrade Position(Guid key) =>
+            new("SENSEX", "MarketPaperPosition", key, null, "SENSEX26OCTCE", "Core", "Buy", 200,
+                100m, 110m, Now.AddHours(-1), Now, "Closed", "TargetHit", 2000m, 100m, 1900m,
+                2000m, Now, 0m, Now) { HasPositionResearchLink = links.Contains(key) };
+        var report = Report(EmptySummary() with { CompletedTradeCount = 2 }, [Position(id), Position(missing)]);
+        var result = OperationalAutomationService.BuildReport(
+            new("TelemetryAudit", new TimeOnly(16, 5)), report, true, null, Now);
+        Assert.Equal("1", result.Metrics["unlinkedTrades"]);
+        Assert.Null(report.Trades[0].SignalId);
+    }
+
+    [Fact]
     public void TelemetryAuditFlagsCompletedTradeWithoutProfitPathOrSignalLink()
     {
         var trade = new DailyTradingTrade("SENSEX", "MarketPaperPosition", Guid.NewGuid(), null,

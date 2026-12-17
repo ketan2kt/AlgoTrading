@@ -81,34 +81,110 @@ public sealed class WorkspaceDisplayDeliveryTests
         finally { await worker.StopAsync(default); }
     }
 
-    [Fact]
-    public async Task HttpFallbackSharesImmutableWorkerSnapshotAndColdRecoveryIsSingleFlight()
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("sensex")]
+    public async Task HttpFallbackSharesHealthyPulsesAndIndependentlyRefreshesASilentWorker(string market)
     {
         var clock = new Clock(); var reader = new Reader(clock);
         using var services = new ServiceCollection().AddSingleton<IWorkspaceValuationReader>(reader).BuildServiceProvider();
-        var snapshots = new WorkspaceValuationSnapshots(services.GetRequiredService<IServiceScopeFactory>());
-        var pending = Enumerable.Range(0, 10).Select(_ => snapshots.GetAsync("nifty", default)).ToArray();
+        var snapshots = new WorkspaceValuationSnapshots(services.GetRequiredService<IServiceScopeFactory>(), clock);
+        var pending = Enumerable.Range(0, 10).Select(_ => snapshots.GetAsync(market, default)).ToArray();
         reader.Release.TrySetResult();
         var first = (await Task.WhenAll(pending))[0];
         Assert.Equal(1, reader.Calls);
-        clock.Now = clock.Now.AddMinutes(1);
-        Assert.Same(first, await snapshots.GetAsync("nifty", default));
-        Assert.Equal(first.ObservedAtUtc, (await snapshots.GetAsync("nifty", default)).ObservedAtUtc);
+        clock.Now = clock.Now.AddSeconds(1);
+        Assert.Same(first, await snapshots.GetAsync(market, default));
+        clock.Now = clock.Now.AddMilliseconds(300);
+        var refreshed = await snapshots.GetAsync(market, default);
+        Assert.Equal(clock.Now, refreshed.ObservedAtUtc);
+        Assert.Equal(2, reader.Calls);
+        clock.Now = clock.Now.AddSeconds(1);
         // Worker publishes a newer authoritative lifecycle; late HTTP cannot roll it back.
         var closed = first with { ReadAtUtc = clock.Now, ObservedAtUtc = clock.Now };
         snapshots.Store(closed); snapshots.Store(first);
-        Assert.Same(closed, await snapshots.GetAsync("nifty", default));
+        Assert.Same(closed, await snapshots.GetAsync(market, default));
+        Assert.Equal(2, reader.Calls);
+    }
+
+    [Theory]
+    [InlineData("nifty", "NSE")]
+    [InlineData("sensex", "BSE")]
+    public void ASlowReadCannotUndoANewerSubscriptionOrReactivateAClosedOption(string market, string exchange)
+    {
+        var now = new Clock().Now;
+        var stream = new WorkspaceOptionStreamCache();
+        var request = new GrowwQuoteRequest(exchange, "FNO", "TESTCE");
+        var key = exchange + "_FO|1";
+        stream.SetActive(market, [(key, request)], now);
+        stream.SetActive(market, [], now.AddSeconds(-1));
+        Assert.Equal(request, stream.Active()[key]);
+        stream.SetActive(market, [], now.AddSeconds(1));
+        stream.SetActive(market, [(key, request)], now);
+        Assert.Empty(stream.Active());
+    }
+
+    [Theory]
+    [InlineData("nifty", "sensex")]
+    [InlineData("sensex", "nifty")]
+    public async Task ConcurrentFallbackFailurePreservesClocksAndDoesNotHoldUpOtherMarket(string market, string other)
+    {
+        var clock = new Clock();
+        var reader = new Reader(clock) { FailingMarket = market };
+        using var services = new ServiceCollection().AddSingleton<IWorkspaceValuationReader>(reader).BuildServiceProvider();
+        var snapshots = new WorkspaceValuationSnapshots(services.GetRequiredService<IServiceScopeFactory>(), clock);
+        var old = new WorkspaceValuationSnapshot(market, clock.Now, clock.Now, []);
+        snapshots.Store(old);
+        clock.Now = clock.Now.AddSeconds(5);
+        var pending = Enumerable.Range(0, 10).Select(_ => snapshots.GetAsync(market, default)).ToArray();
+        Assert.Equal(other, (await snapshots.GetAsync(other, default)).Market);
+        Assert.False(pending[0].IsCompleted);
+        reader.Release.SetResult();
+        Assert.All(await Task.WhenAll(pending), item => Assert.Same(old, item));
+        Assert.Equal(2, reader.Calls);
+        reader.FailingMarket = null;
+        clock.Now = clock.Now.AddSeconds(1);
+        var fresh = await snapshots.GetAsync(market, default);
+        Assert.Equal(clock.Now, fresh.ObservedAtUtc);
+        clock.Now = clock.Now.AddHours(7);
+        Assert.Same(fresh, await snapshots.GetAsync(market, default));
+        Assert.Equal(3, reader.Calls);
+    }
+
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("sensex")]
+    public async Task RecentEnvelopeWithOldHeldQuoteDoesNotSuppressIndependentRead(string market)
+    {
+        var clock = new Clock();
+        var reader = new Reader(clock);
+        reader.Release.SetResult();
+        using var services = new ServiceCollection().AddSingleton<IWorkspaceValuationReader>(reader).BuildServiceProvider();
+        var snapshots = new WorkspaceValuationSnapshots(services.GetRequiredService<IServiceScopeFactory>(), clock);
+        var old = clock.Now.AddSeconds(-3);
+        var position = new WorkspacePositionValuation(Guid.NewGuid(), old, null, 100, null,
+            new("Fresh", "Groww", old, old, clock.Now), 1, 100);
+        snapshots.Store(new(market, clock.Now.AddMilliseconds(-1), clock.Now, [position]));
+        Assert.Empty((await snapshots.GetAsync(market, default)).Positions);
         Assert.Equal(1, reader.Calls);
+        snapshots.Store(new(market, clock.Now.AddMilliseconds(1), clock.Now, [position]));
+        await snapshots.GetAsync(market, default);
+        Assert.Equal(1, reader.Calls);
+        clock.Now = clock.Now.AddSeconds(1);
+        await snapshots.GetAsync(market, default);
+        Assert.Equal(2, reader.Calls);
     }
 
     private sealed class Reader(Clock clock) : IWorkspaceValuationReader
     {
         public int Calls;
+        public string? FailingMarket;
         public TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task<WorkspaceValuationSnapshot> GetAsync(string market, CancellationToken token)
         {
             Interlocked.Increment(ref Calls);
-            await Release.Task.WaitAsync(token);
+            if (FailingMarket == null || FailingMarket == market) await Release.Task.WaitAsync(token);
+            if (FailingMarket == market) throw new TimeoutException("Simulated valuation outage.");
             return new(market, clock.Now, clock.Now, []);
         }
     }

@@ -14,6 +14,14 @@ internal sealed class EfDailyTradingDiagnosticsReader(
     private const int MaximumDecisions = 500;
     private const int MaximumEvents = 100;
 
+    // Resolve the position link from the full day's audits, not just the latest 500
+    // decisions returned to the UI. Never substitute a position ID for a signal ID.
+    internal static HashSet<Guid> SensexResearchLinks(IEnumerable<MarketStrategyAudit> audits) =>
+        audits.Where(a => a.Outcome == "TradeResearchLink:v2" &&
+                          string.Equals(a.Market, "sensex", StringComparison.OrdinalIgnoreCase))
+            .Select(a => DailyProfitReviewBuilder.PositionId(a.ReasonsJson))
+            .OfType<Guid>().Where(id => id != Guid.Empty).ToHashSet();
+
     public async Task<IReadOnlyList<DateOnly>> ReadSessionDatesAsync(DateOnly from, DateOnly through, CancellationToken token)
     {
         var start = new DateTimeOffset(from.ToDateTime(TimeOnly.MinValue), IndiaOffset).ToUniversalTime();
@@ -126,7 +134,9 @@ internal sealed class EfDailyTradingDiagnosticsReader(
                    (selectedMarkets.Contains("SENSEX") && (instrument.TradingSymbol.StartsWith("SENSEX") ||
                       instrument.TradingSymbol.StartsWith("BSE-SENSEX-"))))
             orderby result.ClosedAtUtc
-            select new { Result = result, Signal = signal, Instrument = instrument })
+            select new { Result = result, Signal = signal, Instrument = instrument,
+                EntrySnapshot = db.RiskDecisions.Where(d => d.SignalId == signal.Id && d.Approved)
+                    .Select(d => d.SnapshotJson).FirstOrDefault() })
             .ToListAsync(cancellationToken);
 
         var marketPositions = await db.MarketPaperPositions.AsNoTracking()
@@ -200,10 +210,11 @@ internal sealed class EfDailyTradingDiagnosticsReader(
                 path.MaximumAdverseExcursion,
                 path.MaximumAdverseExcursionAtUtc,
                 path.Coverage,
-                path.SampleCount));
+                path.SampleCount) { EntryConfidence = EntryConfidence.Read(row.EntrySnapshot, fromProposal: true) });
         }
 
         var marketPositionIds = marketPositions.Select(value => value.Id).ToArray();
+        var researchLinks = SensexResearchLinks(audits);
         var marketPositionAudits = marketPositionIds.Length == 0
             ? []
             : await db.MarketStrategyAudits.AsNoTracking()
@@ -268,7 +279,12 @@ internal sealed class EfDailyTradingDiagnosticsReader(
                 maximumAdverse,
                 hasPersistedPath ? position.MaximumAdverseAtUtc : path.MaximumAdverseExcursionAtUtc,
                 coverage,
-                sampleCount));
+                sampleCount)
+            {
+                EntryConfidence = EntryConfidence.Read(position.EntryConfidenceJson),
+                HasPositionResearchLink = string.Equals(position.Market, "sensex", StringComparison.OrdinalIgnoreCase)
+                    && researchLinks.Contains(position.Id)
+            });
         }
         trades.Sort((left, right) => left.OpenedAtUtc.CompareTo(right.OpenedAtUtc));
 
@@ -622,6 +638,14 @@ internal sealed class EfDailyTradingDiagnosticsReader(
                 warnings.Add("Pressure comparison unavailable. Ledger totals are unaffected.");
             }
         }
+        // Swing belongs to its own ledger. Report closed swing entries separately,
+        // by exit day, without changing any intraday totals, exposure or win rates.
+        var swingMarkets = selectedMarketCodes.Select(code => "swing-" + code).ToArray();
+        var swingRows = await (from p in db.MarketPaperPositions.AsNoTracking()
+            join i in db.Instruments.AsNoTracking() on p.ExecutionInstrumentId equals i.Id
+            where swingMarkets.Contains(p.Market) && p.ClosedAtUtc >= startUtc && p.ClosedAtUtc < endUtc
+            select new { p.Market, p.Id, i.TradingSymbol, p.ClosedAtUtc, p.RealisedPnl, p.EntryConfidenceJson })
+            .ToListAsync(cancellationToken);
         return new DailyTradingDiagnosticsReport(
             tradingDate,
             normalizedMarket,
@@ -638,6 +662,8 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             Timeline = timeline,
             ExecutionReview = reviews,
             ProfitReview = profitReview,
+            SwingConfidence = swingRows.Select(p => new DailySwingConfidence(p.Market[6..].ToUpperInvariant(),
+                p.Id, p.TradingSymbol, p.ClosedAtUtc!.Value, p.RealisedPnl, EntryConfidence.Read(p.EntryConfidenceJson))).ToArray(),
             CapitalSummary = capitalSummary,
             StrategyReview = withTimeline ? null : DailyStrategyReviewBuilder.Build(capitalTrades,
                 entryEvidence, normalizedMarket == "ALL", missingCapitalEntries),

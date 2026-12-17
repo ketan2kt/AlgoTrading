@@ -68,7 +68,12 @@ public sealed class SystemStatusEndpointTests :
     {
         // There is deliberately no group manager here: a retired subscription
         // must complete without attempting a join or triggering batch retries.
-        using var hub = new SystemHealthHub();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSignalR();
+        services.AddSingleton<SignalRLiveMarketDataPublisher>();
+        await using var provider = services.BuildServiceProvider();
+        using var hub = ActivatorUtilities.CreateInstance<SystemHealthHub>(provider);
         await hub.SubscribeMarketWorkspace("bank-nifty");
     }
 

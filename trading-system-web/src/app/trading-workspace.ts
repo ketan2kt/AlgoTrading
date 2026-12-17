@@ -54,6 +54,7 @@ export interface WorkspaceTradeOverlay {
   strategyPremiumStop?: number | null;
   brokerAcknowledgedStop?: number | null;
   entryEvidence?: string[] | null;
+  entryConfidence?: import('./entry-confidence').EntryConfidence | null;
   grossRealisedPnl?: number | null;
   realisedCosts?: number | null;
   openPnlEstimate?: {gross:number; costs:number; net:number} | null;

@@ -32,6 +32,8 @@ public sealed class MarketPaperPosition : MutableEntity
     public int PartialExitQuantity { get; private set; }
     public decimal? PartialExitPrice { get; private set; }
     public decimal EntryPrice { get; private init; }
+    // Recorded once at entry; null for positions predating confidence telemetry.
+    public string? EntryConfidenceJson { get; init; }
     public decimal CurrentPrice { get; private set; }
     // Null only for older rows. The mutable stop cannot recover entry risk.
     public decimal? InitialStopLoss { get; private init; }

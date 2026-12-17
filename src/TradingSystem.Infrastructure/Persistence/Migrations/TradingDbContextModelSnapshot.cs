@@ -941,6 +941,9 @@ namespace TradingSystem.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 4)
                         .HasColumnType("numeric(18,4)");
 
+                    b.Property<string>("EntryConfidenceJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("Market")
                         .IsRequired()
                         .HasMaxLength(40)

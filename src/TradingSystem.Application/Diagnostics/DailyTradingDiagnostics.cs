@@ -41,6 +41,7 @@ public sealed record DailyTradingDiagnosticsReport(
     public DailyLivePnlSummary? LivePnl { get; init; }
     public PaperSessionTimeline? Timeline { get; init; }
     public DailyProfitReview? ProfitReview { get; init; }
+    public IReadOnlyList<DailySwingConfidence> SwingConfidence { get; init; } = [];
     public DailyCapitalSummary? CapitalSummary { get; init; }
     public DailyStrategyReview? StrategyReview { get; init; }
     public IReadOnlyList<DailyPressureReview> PressureReview { get; init; } = [];
@@ -186,6 +187,9 @@ public sealed record DailyTradingDecision(
     string EvidenceJson,
     Guid? SignalId);
 
+public sealed record DailySwingConfidence(string Market, Guid TradeId, string Symbol,
+    DateTimeOffset ClosedAtUtc, decimal NetRealisedPnl, Execution.EntryConfidence? EntryConfidence);
+
 public sealed record DailyTradingTrade(
     string Market,
     string Source,
@@ -212,6 +216,8 @@ public sealed record DailyTradingTrade(
     int ExcursionSampleCount = 0)
 {
     public string? ExitDisplayLabel { get; init; }
+    public bool HasPositionResearchLink { get; init; }
+    public Execution.EntryConfidence? EntryConfidence { get; init; }
     public IReadOnlyList<DailyProtectionReceipt> ProtectionReceipts { get; init; } = [];
 }
 

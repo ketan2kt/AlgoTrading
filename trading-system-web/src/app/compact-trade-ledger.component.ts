@@ -3,11 +3,12 @@ import {DatePipe, DecimalPipe} from '@angular/common';
 import {WorkspaceTradeOverlay} from './trading-workspace';
 import {compactContractName} from './contract-name';
 import {TradeExitPriceComponent} from './trade-exit-price.component';
+import {EntryConfidenceComponent} from './entry-confidence';
 import {quoteFresh,quoteLabel} from './workspace-valuation';
 
 @Component({
   selector:'app-compact-trade-ledger', standalone:true,
-  imports:[DatePipe, DecimalPipe, TradeExitPriceComponent],
+  imports:[DatePipe, DecimalPipe, TradeExitPriceComponent, EntryConfidenceComponent],
   template:`
     @for (group of groups; track group.date) {
       <div class="session-heading">{{group.date}} · Prices and P&amp;L in ₹ · Times in IST</div>
@@ -19,7 +20,7 @@ import {quoteFresh,quoteLabel} from './workspace-valuation';
               <tr [id]="'position-'+t.signalId" tabindex="-1" [class.open-position]="!t.exitTimeUtc">
                 <td><button type="button" class="status" [attr.aria-expanded]="expandedStatus===t.signalId" [attr.aria-label]="t.exitDisplayLabel ?? t.lifecycleStatus" (click)="expandedStatus=expandedStatus===t.signalId ? null : t.signalId">{{t.exitDisplayLabel ?? shortStatus(t.lifecycleStatus)}}</button></td>
                 <td class="number net" [class.good]="(net(t) ?? 0)>0" [class.bad]="(net(t) ?? 0)<0" [title]="t.exitTimeUtc ? 'Final realised net P&L' : 'Estimated net including booked partials and closing costs · '+(t.quoteMark?.provider ?? 'No provider')"><strong>{{signed(net(t))}}</strong>@if(!t.exitTimeUtc){ <small> · {{quoteLabel(t)}}</small> }</td>
-                <td><strong>{{contract(t)}}</strong></td>
+                <td><strong>{{contract(t)}}</strong> <app-entry-confidence [value]="t.entryConfidence" /></td>
                 <td class="number">{{t.fillPrice | number:'1.2-2'}}</td>
                 <td class="number"><app-trade-exit-price [trade]="t" [compact]="true" /></td>
                 <td class="number">{{t.executionStopLoss | number:'1.2-2'}}</td>

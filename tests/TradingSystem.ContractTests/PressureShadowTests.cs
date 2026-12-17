@@ -169,6 +169,15 @@ public sealed class PressureShadowTests
         Assert.Contains(new PressureFeedSummary("Upstox", "IncompleteMinute", 2), summary.FeedDetails);
         Assert.Contains(new PressureFeedSummary("Groww", "NoVolumeUpdate", 1), summary.FeedDetails);
         Assert.Contains(new PressureFeedSummary("Groww", "Unverified", 1), summary.FeedDetails);
+        var gap = late with { GrowwMinute = new("IncompleteMinute", 16, 59, 2, 1, 3,
+            Detail: "TradeGapOverEightSeconds", FirstGap: "unverified volume jump") };
+        var report = DailyPressureReviewReader.Summarize(market, [gap, gap with { EndUtc = End }], [], [], []);
+        var evidence = Assert.Single(report.FeedDetails, row => row.Provider == "Groww");
+        Assert.Equal(2, evidence.Count);
+        Assert.Equal(gap.EndUtc, evidence.LastBlockedMinuteEndUtc);
+        Assert.Contains("16 classified trades · 59% volume", evidence.LastDetail);
+        Assert.Contains("2 partial sizes · 1 missing books · 3 inside spread", evidence.LastDetail);
+        Assert.Contains("first gap: unverified volume jump", evidence.LastDetail);
         Assert.Null(DailyPressureReviewReader.Summarize(market, [], [], [loss], []).OmissionNet);
         var conflict = Observe(win) with { Underlying = Guid.NewGuid() };
         Assert.Null(DailyPressureReviewReader.Summarize(market, [], [Observe(win), conflict], [win], []).OmissionNet);

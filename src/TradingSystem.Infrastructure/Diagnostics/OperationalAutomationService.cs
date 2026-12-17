@@ -248,7 +248,7 @@ internal sealed class OperationalAutomationService(
         {
             var completed = source.Trades.Where(value => value.ClosedAtUtc is not null).ToArray();
             var missingPath = completed.Count(value => value.MaximumFavourableExcursion is null);
-            var unlinked = completed.Count(value => value.SignalId is null);
+            var unlinked = completed.Count(value => value.SignalId is null && !value.HasPositionResearchLink);
             metrics["missingProfitPaths"] = missingPath.ToString(CultureInfo.InvariantCulture);
             metrics["unlinkedTrades"] = unlinked.ToString(CultureInfo.InvariantCulture);
             if (missingPath > 0) findings.Add($"{missingPath} completed trade(s) lack an MFE/MAE path.");

@@ -1,0 +1,14 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "Identical verified inputs keep the same entry, sizing, risk, stop, and exit rules. Recover continuity of valid feed observations and a timestamped fallback Sensex spot; this can restore availability of existing pressure inputs. No resting quantity is counted as a trade. Confidence is observational and stored at entry. Isolate display delivery and HTTP polling, retain the original stale clock and report linked research and pressure health. No session Swing entries, signal policy changes, live enablement or broker commands.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/WorkspaceDisplayDeliveryTests.cs",
+    "tests/TradingSystem.ContractTests/WorkspaceValuationWorkerTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.ChannelContinuity.cs",
+    "tests/TradingSystem.ContractTests/PressureShadowTests.cs",
+    "tests/TradingSystem.ContractTests/OperationalAutomationContractTests.cs",
+    "tests/TradingSystem.IntegrationTests/EntryConfidencePersistenceTests.cs",
+    "tests/TradingSystem.UnitTests/EntryConfidenceTests.cs"
+  ]
+}

@@ -17,7 +17,7 @@ internal sealed partial class WorkspaceFuturesPressureCache
     // Never put option counters into either futures series. The transport
     // explicitly owns up to ten keys and removes them on rotation/reset.
     private readonly Dictionary<string, (SensexPressureLeg Leg, Series Data)> optionSeries = new(StringComparer.Ordinal);
-    private WorkspaceIndexQuote? latestSensex, priorSensex;
+    private WorkspaceIndexQuote? latestSensex, priorSensex, latestGrowwSensex, priorGrowwSensex;
 
     internal void SensexSpot(WorkspaceIndexQuote quote)
     {
@@ -27,21 +27,28 @@ internal sealed partial class WorkspaceFuturesPressureCache
             !InSession(quote.SourceAtUtc)) return;
         lock (gate)
         {
-            if (latestSensex != null)
+            var backup = quote.Provider == "Groww";
+            ref var current = ref (backup ? ref latestGrowwSensex : ref latestSensex);
+            if (current != null)
             {
-                if (latestSensex.SourceAtUtc >= quote.SourceAtUtc) return;
-                if (latestSensex.SourceAtUtc.ToUnixTimeSeconds() / 60 != quote.SourceAtUtc.ToUnixTimeSeconds() / 60)
-                    priorSensex = latestSensex;
+                if (current.SourceAtUtc >= quote.SourceAtUtc) return;
+                if (current.SourceAtUtc.ToUnixTimeSeconds() / 60 != quote.SourceAtUtc.ToUnixTimeSeconds() / 60)
+                {
+                    if (backup) priorGrowwSensex = current;
+                    else priorSensex = current;
+                }
             }
-            latestSensex = quote;
+            current = quote;
         }
     }
 
     internal int? SubscriptionAtm(DateTimeOffset now)
     {
-        lock (gate)
-            return latestSensex is { } spot && spot.SourceAtUtc <= now && now - spot.SourceAtUtc <= TimeSpan.FromSeconds(4)
+        int? Atm(WorkspaceIndexQuote? spot) =>
+            spot != null && spot.ReceivedAtUtc <= now && now - spot.SourceAtUtc <= TimeSpan.FromSeconds(4)
                 ? SensexPressureChain.Atm(spot.Price) : null;
+        lock (gate)
+            return Atm(latestSensex) ?? Atm(latestGrowwSensex);
     }
 
     internal void StartLeg(SensexPressureLeg leg)
@@ -75,10 +82,16 @@ internal sealed partial class WorkspaceFuturesPressureCache
     // candle. Every leg must independently pass the futures quality checks.
     private PressureWindow? ConfirmedOptions(DateTimeOffset end, out SensexOptionCheck? check)
     {
-        var mark = latestSensex?.SourceAtUtc < end ? latestSensex : priorSensex;
+        WorkspaceIndexQuote? ClosingMark(WorkspaceIndexQuote? current, WorkspaceIndexQuote? prior)
+        {
+            var mark = current?.SourceAtUtc < end ? current : prior;
+            return mark != null && mark.ReceivedAtUtc < end && end - mark.SourceAtUtc <= TimeSpan.FromSeconds(4)
+                ? mark : null;
+        }
+        // Choose the strike once, before looking at leg quality or direction.
+        var mark = ClosingMark(latestSensex, priorSensex) ?? ClosingMark(latestGrowwSensex, priorGrowwSensex);
         check = new("MissingClosingSpot");
-        if (mark == null || mark.ReceivedAtUtc >= end || mark.SourceAtUtc >= end ||
-            end - mark.SourceAtUtc > TimeSpan.FromSeconds(4)) return null;
+        if (mark == null) return null;
         var atm = SensexPressureChain.Atm(mark.Price);
         check = new("MissingPair", atm);
         var rows = new PressureWindow[6];

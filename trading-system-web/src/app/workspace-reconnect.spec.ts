@@ -22,6 +22,23 @@ vi.mock('@microsoft/signalr',()=>({
 describe('workspace connection recovery',()=>{
   beforeEach(()=>{vi.useFakeTimers();mock.hubs.length=0;TestBed.configureTestingModule({providers:[provideHttpClient(),provideHttpClientTesting()]});});
   afterEach(()=>{TestBed.resetTestingModule();vi.useRealTimers();});
+  it.each(['nifty','sensex'])('recovers %s polling independently of a stalled connection or the other index',async market=>{
+    const service=TestBed.inject(TradingWorkspaceService), http=TestBed.inject(HttpTestingController);
+    const other=market==='nifty'?'sensex':'nifty', received=vi.fn(), failed=vi.fn();
+    const path='/api/trading-workspace/'+market+'/valuation';
+    service.getValuation(market).subscribe({error:failed});
+    const slow=http.expectOne(path);
+    service.getValuation(other).subscribe(received);
+    http.expectOne('/api/trading-workspace/'+other+'/valuation').flush({market:other});
+    expect(received).toHaveBeenCalledWith({market:other});
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(slow.cancelled).toBe(true);
+    expect(failed).toHaveBeenCalledOnce();
+    service.getValuation(market).subscribe(received);
+    http.expectOne(path).flush({market});
+    expect(received).toHaveBeenCalledWith({market});
+    http.verify();
+  });
   it('sends no HTTP or hub requests for a retired workspace, including stale retries', async()=>{
     const service=TestBed.inject(TradingWorkspaceService);
     const http=TestBed.inject(HttpTestingController);

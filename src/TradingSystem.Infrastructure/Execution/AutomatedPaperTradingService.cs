@@ -1038,6 +1038,17 @@ internal sealed partial class AutomatedPaperTradingService(
             maximumLots, pricing.EntryPrice,
             protective.StopLoss, protective.Target);
         var decision = admission.RiskDecision!;
+        if (decision.Approved)
+        {
+            // Store only on the immutable proposal, never on the decision or broker request.
+            optionProposal = optionProposal with
+            {
+                EntryConfidence = EntryConfidenceReview.Intraday("nifty", timeProvider.GetUtcNow(),
+                    candleDecisionTime, signal.Direction, shadowStructure, marketStateV2, frame,
+                    premiumResponse, pricing.EntryPrice, decision.FinalStopLoss, decision.FinalTarget,
+                    decision.ApprovedQuantity, quote.BidPrice, quote.OfferPrice)
+            };
+        }
         // Shared admission returns whole lots within the cost-inclusive risk budget.
         // Never restore the configured ceiling after it has reduced the approved size.
         await audit.PersistRiskDecisionAsync(signal.SignalId, decision, cancellationToken,

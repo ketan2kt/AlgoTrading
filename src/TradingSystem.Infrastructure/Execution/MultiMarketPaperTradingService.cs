@@ -384,6 +384,8 @@ internal sealed partial class MultiMarketPaperTradingService(
         var supplementalSensexEntry = false;
         EarlyPeerEvidence? earlyPeer = null;
         PressureObservation? pressureScan = null;
+        PressureWindow? pressureFrame = null;
+        MarketStructureQualitySnapshot? entryStructure = null;
         var persistentDirectionalEntry = false;
         Candle[] opportunityPrevious=[];
         EntryOpportunity? entryOpportunity=null;
@@ -410,7 +412,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 selection=await OfferPeerTurnAsync(db,scope.ServiceProvider,selection,priceBars,today,now,
                     marketStateV2!.Confidence,s=>SensexEntryOpportunityReadiness.Assess(s,priceBars,previousBars,
                         lifecycle!,sensexVwap,interval,now),cancellationToken);
-            var pressureFrame = !hasActivePosition && interval == 60
+            pressureFrame = !hasActivePosition && interval == 60
                 ? futuresPressure?.AtClose(market.Code,latest.OpenTimeUtc.AddMinutes(1)) : null;
             if (selection.Unclaimed && pressureFrame != null)
                 selection = SensexEntrySelectionPolicy.OfferPressure(selection,priceBars,sensexVwap,marketStateV2!,
@@ -528,6 +530,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 decision.Direction.Value, latest.Close, sensexVwap,
                 latest.Close <= 0m ? 0m : structureAtr / latest.Close * 100m,
                 openingBars.Max(value => value.High), openingBars.Min(value => value.Low));
+            entryStructure = structure;
             var preQuote = NiftyPreQuoteEntryGatePolicy.Evaluate(localTime,
                 completedSessionBars, previousSession.Select(value => new StrategyPriceBar(
                     value.OpenTimeUtc, value.Open, value.High, value.Low, value.Close)).ToArray(),
@@ -942,7 +945,14 @@ internal sealed partial class MultiMarketPaperTradingService(
         var position = new MarketPaperPosition(Guid.NewGuid(), market.Code, underlying.Id,
             execution.Id, market == TradingMarketCatalog.NaturalGas
                 ? $"Manual execution alert · {decision.Strategy}" : recordedStrategy,
-            executionDirection, quantity, entry, stop, target, filledAt);
+            executionDirection, quantity, entry, stop, target, filledAt)
+        {
+            EntryConfidenceJson = market == TradingMarketCatalog.Sensex
+                ? EntryConfidenceReview.Intraday(market.Code, filledAt, latest.OpenTimeUtc.AddSeconds(interval),
+                    decision.Direction.Value, entryStructure, marketStateV2, pressureFrame, premiumResponse,
+                    entry, stop, target, quantity, quote.BidPrice, quote.OfferPrice, adaptiveSetup?.RoomToOpposingLevelAtr).ToJson()
+                : null
+        };
         if (earlyPeer != null) RecordEarlyPeer(db,position,earlyPeer,decision.Confidence);
         pressureShadow?.AtEntry(pressureScan, position.Id, decision.Direction);
         db.MarketPaperPositions.Add(position);

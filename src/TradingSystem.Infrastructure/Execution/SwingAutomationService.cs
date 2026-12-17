@@ -244,7 +244,11 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
                 !SwingAutomationPolicy.Fresh(quote, admittedAt))
             { await SaveState("Pending", "Quotes or entry window expired during risk checks."); return; }
             position = new MarketPaperPosition(Guid.NewGuid(), ledger, underlying.Id, instrumentEntry.Id,
-                StrategyPrefix + pending.Setup, Direction.Buy, quantity, entry, stop, entry * SwingAutomationPolicy.Model.TargetMultiple, now);
+                StrategyPrefix + pending.Setup, Direction.Buy, quantity, entry, stop, entry * SwingAutomationPolicy.Model.TargetMultiple, now)
+            {
+                EntryConfidenceJson = EntryConfidenceReview.Swing(SwingAutomationPolicy.DeskMarket(market), admittedAt, pending, quote,
+                    entry, stop, entry * SwingAutomationPolicy.Model.TargetMultiple, quantity).ToJson()
+            };
             db.MarketPaperPositions.Add(position);
             db.MarketStrategyAudits.Add(new(Guid.NewGuid(), ledger, underlying.Id, now, "SwingEntryAdmitted", 0,
                 JsonSerializer.Serialize(new { pending, quote, index.LastPrice, indexAt, configuredLots, depthLimitedLots = lots, quantity, entry, stop,
@@ -339,6 +343,7 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
             return new SwingAutomationPosition(p.Id, instrument.TradingSymbol, p.Status, p.Quantity, p.EntryPrice, p.CurrentPrice,
                 p.StopLoss, p.Target, p.Status == "Active" ? p.CurrentPnlAt(p.CurrentPrice) - futureCosts : p.RealisedPnl, costs,
                 p.OpenedAtUtc, p.ClosedAtUtc, l?.Status, l?.ExecutionBroker, l?.LastError) {
+                    EntryConfidence = EntryConfidence.Read(p.EntryConfidenceJson),
                     RemainingQuantity = p.RemainingQuantity, Strike = instrument.StrikePrice, Expiry = instrument.ExpiryDate,
                     Peak = p.MaximumFavourablePnl, AdverseLoss = -p.MaximumAdversePnl,
                     AverageExit = p.ClosedAtUtc is not null && p.Quantity > 0

@@ -31,6 +31,7 @@ public sealed class SwingAutomationPersistenceTests
             var first=await f.Worker.ReadAsync(market,default);var position=Assert.Single(first.Positions);
             Assert.Equal(market=="NIFTY"?130:80,position.Quantity);
             Assert.Equal("Active",position.Status);Assert.Equal(101m*1.005m,position.Entry);
+            Assert.Equal("Swing", position.EntryConfidence?.Profile);
             await f.Worker.CycleAsync(market,default); // same signal cannot duplicate
             Assert.Single((await f.Worker.ReadAsync(market,default)).Positions);
         }

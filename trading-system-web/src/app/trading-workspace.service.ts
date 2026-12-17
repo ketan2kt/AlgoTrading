@@ -16,7 +16,8 @@ export class TradingWorkspaceService {
   valuations$():Observable<WorkspaceValuationSnapshot>{return this.valuations.asObservable();}
   getValuation(market:string):Observable<WorkspaceValuationSnapshot>{
     if (!isDeskMarket(market)) return EMPTY;
-    return this.http.get<WorkspaceValuationSnapshot>(`/api/trading-workspace/${market}/valuation`).pipe(timeout(3500));
+    // The fallback reader has a 2s budget. Leave room for a retry before the 4s display expiry.
+    return this.http.get<WorkspaceValuationSnapshot>(`/api/trading-workspace/${market}/valuation`).pipe(timeout(2500));
   }
   private connection: HubConnection | null = null;
   private connectionStart: Promise<void> | null = null;

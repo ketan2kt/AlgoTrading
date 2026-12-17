@@ -68,7 +68,8 @@ public sealed record WorkspaceTradeOverlay(
     WorkspaceExitBreakdown? ExitBreakdown = null,
     WorkspacePnlEstimate? OpenPnlEstimate = null,
     WorkspaceQuoteMark? QuoteMark = null,
-    DateTimeOffset? PositionAtUtc = null, string? ExitDisplayLabel = null);
+    DateTimeOffset? PositionAtUtc = null, string? ExitDisplayLabel = null,
+    EntryConfidence? EntryConfidence = null);
 
 // Presentation clocks: never substituted for policy/execution clocks.
 public sealed record WorkspaceQuoteMark(string Status, string? Provider,

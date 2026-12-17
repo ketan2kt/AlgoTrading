@@ -25,8 +25,17 @@ export function indexQuoteFresh(q:WorkspaceIndexQuote,now=Date.now()):boolean {
   return q.price>0 && Number.isFinite(q.price+source+receipt) && source<=receipt && receipt<=now+2000 &&
     now-source<=30000 && now-receipt<=4000;
 }
-export function valuationPollDue(pending:boolean,attempt:number|undefined,last:WorkspaceValuationSnapshot|undefined,now:number):boolean {
-  return !pending && now-(attempt??0)>=1000 && (!last || now-Date.parse(last.observedAtUtc)>=1000);
+export function valuationPollDue(pending:boolean,attempt:number|undefined,last:WorkspaceValuationSnapshot|undefined,now:number,
+  index?:WorkspaceIndexQuote|null):boolean {
+  if (pending || (attempt !== undefined && now-attempt < 1000)) return false;
+  const pulseAge = last ? now-Date.parse(last.observedAtUtc) : NaN;
+  // A working position stream is not evidence the index stream is current, or vice versa.
+  // A new envelope must not conceal a gap in a held option's receipts.
+  if (!Number.isFinite(pulseAge) || pulseAge < -2000 || pulseAge >= 1000) return true;
+  if (index===null || (index && (!indexQuoteFresh(index,now) || now-Date.parse(index.receivedAtUtc) >= 1500))) return true;
+  return !!last?.positions.some(p => !p.closedAtUtc && (p.quote?.status !== 'Fresh' ||
+    !p.quote.receivedAtUtc || !Number.isFinite(Date.parse(p.quote.receivedAtUtc)) ||
+    now-Date.parse(p.quote.receivedAtUtc) >= 2000));
 }
 export function quoteFresh(t:WorkspaceTradeOverlay, now=Date.now()):boolean {
   if(t.exitTimeUtc)return true;

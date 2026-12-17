@@ -11,6 +11,7 @@ import { PaperRiskService } from './paper-risk.service';
 import { NiftyChartComponent } from './nifty-chart.component';
 import { LiveProtectionMonitorComponent } from './live-protection-monitor.component';
 import { TradingWorkspaceSnapshot } from './trading-workspace';
+import { WorkspaceValuationSnapshot } from './workspace-valuation';
 import { sessionKey } from './chart-overlays';
 import { DailyDiagnostics } from './paper-report.service';
 import { DailyStrategyReviewComponent } from './daily-strategy-review.component';
@@ -63,8 +64,8 @@ describe('App', () => {
 
     const lines = tsv.split('\r\n');
     expect(lines[0]).toBe('Daily Analysis — 2026-10-26 IST');
-    expect(lines[1].split('\t')).toHaveLength(8);
-    expect(lines[2].split('\t')).toHaveLength(8);
+    expect(lines[1].split('\t')).toHaveLength(9);
+    expect(lines[2].split('\t')).toHaveLength(9);
     expect(tsv).toContain('NIFTY · NIFTY26OCT25000CE · Core · Buy · 10 qty');
     expect(tsv).toContain('08:30:00 IST → 08:35:00 IST');
     expect(tsv).toContain('₹1,234.50');
@@ -458,6 +459,37 @@ describe('App', () => {
     expect(ledger).toContain('Gross');
     expect(ledger).toContain('355');
     expect(ledger).toContain('MAE');
+  });
+
+  it.each(['nifty','sensex'])('keeps %s streaming while HTTP is pending and rejects a late response',market=>{
+    const stream=new Subject<WorkspaceValuationSnapshot>();
+    const poll=new Subject<WorkspaceValuationSnapshot>();
+    const getValuation=vi.fn((code:string)=>code===market?poll:NEVER);
+    TestBed.overrideProvider(AuthService,{useValue:{currentUser:()=>of({username:'administrator',roles:['Administrator']})}});
+    TestBed.overrideProvider(GrowwTokenService,{useValue:{getStatus:()=>NEVER}});
+    TestBed.overrideProvider(TradingWorkspaceService,{useValue:{
+      getMarket:()=>NEVER,updates$:()=>NEVER,valuations$:()=>stream,indexQuotes$:()=>NEVER,getValuation,
+      connect:()=>Promise.resolve(),disconnect:()=>Promise.resolve()}});
+    const fixture=TestBed.createComponent(App);
+    fixture.detectChanges();
+    const app=fixture.componentInstance,now=Date.now();
+    const at=new Date(now).toISOString(), earlier=new Date(now-1000).toISOString();
+    expect(getValuation.mock.calls.map(c=>c[0]).sort()).toEqual(['nifty','sensex']);
+    app['marketViews'].set(market as 'nifty'|'sensex',{marketCode:market, observedAtUtc:earlier,
+      overlays:[{signalId:'t',entryTimeUtc:earlier,positionAtUtc:earlier,quantity:1,fillPrice:100}]} as unknown as TradingWorkspaceSnapshot);
+    const value=(price:number,readAtUtc:string,observedAtUtc:string):WorkspaceValuationSnapshot=>({
+      market,readAtUtc,observedAtUtc,positions:[{tradeId:'t',positionAtUtc:earlier,closedAtUtc:null,price,
+        quantity:1,entryPrice:100,pnl:null,quote:{status:'Fresh',provider:'Groww',sourceAtUtc:observedAtUtc,
+          receivedAtUtc:observedAtUtc,evaluatedAtUtc:observedAtUtc}}]});
+    const price=()=>app['marketViews'].get(market as 'nifty'|'sensex')?.overlays[0].currentOptionPrice;
+    stream.next(value(110,at,at));
+    expect(price()).toBe(110);
+    poll.next(value(98,earlier,earlier));
+    poll.complete();
+    expect(price()).toBe(110);
+    expect(app['valuationRequests'].has(market)).toBe(false);
+    expect(app['valuationRequests'].has(market==='nifty'?'sensex':'nifty')).toBe(true);
+    fixture.destroy();
   });
 
   it('opens the Sensex workspace while Natural Gas is hidden', async () => {

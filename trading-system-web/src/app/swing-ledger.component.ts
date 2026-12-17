@@ -1,10 +1,11 @@
 import {DatePipe, DecimalPipe} from '@angular/common';
 import {Component, Input} from '@angular/core';
 import {SwingPosition} from './swing-scanner.service';
+import {EntryConfidenceComponent} from './entry-confidence';
 
 @Component({
   selector: 'app-swing-ledger',
-  imports: [DatePipe,DecimalPipe],
+  imports: [DatePipe,DecimalPipe,EntryConfidenceComponent],
   styleUrl: './compact-trade-ledger.component.scss',
   styles: [`
     .tag{display:inline-block;padding:4px 7px;border-radius:4px;background:var(--ui-raised);font-weight:650}
@@ -36,7 +37,7 @@ import {SwingPosition} from './swing-scanner.service';
                 <td><span class="tag status" [class.bad]="p.status==='SwingStopLoss'" [class.good]="p.status==='SwingTarget'" [title]="p.status">{{status(p)}}</span></td>
                 <td class="number net" [class.good]="p.netPnl>0" [class.bad]="p.netPnl<0">{{signed(p.netPnl,2)}}
                   @if(stale&&!history){<small class="meta">Last saved</small>}</td>
-                <td><strong [title]="p.contract">{{contract(p)}}</strong></td>
+                <td><strong [title]="p.contract">{{contract(p)}}</strong> <app-entry-confidence [value]="p.entryConfidence" /></td>
                 <td class="number">{{p.entry | number:'1.2-2'}}</td>
                 <td class="number">{{(history ? (p.averageExit ?? p.current) : p.current) | number:'1.2-2'}}
                   @if(stale&&!history){<small class="meta">Last saved</small>}</td>

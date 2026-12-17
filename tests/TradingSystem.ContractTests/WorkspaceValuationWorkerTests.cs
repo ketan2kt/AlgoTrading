@@ -9,6 +9,64 @@ namespace TradingSystem.ContractTests;
 
 public sealed class WorkspaceValuationWorkerTests
 {
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("sensex")]
+    public async Task HttpSnapshotAdvancesWhilePublicationIsStillBlocked(string market)
+    {
+        var clock = new Clock();
+        var probe = new BlockedPublisher(clock, market);
+        using var services = new ServiceCollection().AddSingleton<IWorkspaceValuationReader>(probe)
+            .AddSingleton<ILiveMarketDataPublisher>(probe).BuildServiceProvider();
+        var scopes = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new WorkspaceValuationSnapshots(scopes, clock);
+        using var worker = new WorkspaceValuationWorker(scopes, clock, Options.Create(new LiveNiftyOptions { Enabled = true }),
+            NullLogger<WorkspaceValuationWorker>.Instance, snapshots);
+        await worker.StartAsync(default);
+        try
+        {
+            await probe.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var first = await snapshots.GetAsync(market, default);
+            await probe.NextRead.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            while ((await snapshots.GetAsync(market, deadline.Token)).ReadAtUtc == first.ReadAtUtc)
+                await Task.Delay(10, deadline.Token);
+            Assert.False(probe.Finished.Task.IsCompleted);
+            probe.Release.SetResult();
+            await probe.Recovered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { await worker.StopAsync(default); }
+    }
+
+    private sealed class BlockedPublisher(Clock clock, string target) : ILiveMarketDataPublisher, IWorkspaceValuationReader
+    {
+        private int version;
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource NextRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Recovered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<WorkspaceValuationSnapshot> GetAsync(string market, CancellationToken token)
+        {
+            var now = clock.GetUtcNow();
+            var sequence = market == target ? Interlocked.Increment(ref version) : 0;
+            if (sequence > 1) NextRead.TrySetResult();
+            return Task.FromResult(new WorkspaceValuationSnapshot(market, now.AddMilliseconds(sequence - 100), now, []));
+        }
+        public async Task PublishValuationAsync(WorkspaceValuationSnapshot value, CancellationToken token)
+        {
+            if (value.Market != target) return;
+            if (!Started.TrySetResult()) { Recovered.TrySetResult(); return; }
+            try { await Release.Task.WaitAsync(token); }
+            finally { Finished.SetResult(); }
+        }
+        public Task PublishAsync(string market, TradingWorkspaceSnapshot snapshot, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("No chart requests.");
+        public Task PublishNiftyAsync(TradingWorkspaceSnapshot snapshot, CancellationToken cancellationToken) =>
+            PublishAsync("nifty", snapshot, cancellationToken);
+    }
+
     [Fact]
     public async Task SlowMarketRecoversWithoutBlockingOtherMarketsOrCallingTheFullChartReader()
     {

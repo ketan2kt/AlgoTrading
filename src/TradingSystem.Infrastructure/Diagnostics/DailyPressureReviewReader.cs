@@ -90,10 +90,20 @@ internal static class DailyPressureReviewReader
             FeedChecks = scans.Count(s => s.UpstoxReady.HasValue && s.GrowwReady.HasValue),
             LateScans = scans.Length == 0 ? null : scans.Count(s => s.SeenUtc - s.EndUtc > FuturesPressureEntryPolicy.Validity),
             FeedDetails = scans.SelectMany(s => new[] {
-                    (Provider:"Upstox", State:s.UpstoxMinute?.Detail ?? s.UpstoxMinute?.State ?? "Unverified"),
-                    (Provider:"Groww", State:s.GrowwMinute?.Detail ?? s.GrowwMinute?.State ?? "Unverified") })
-                .GroupBy(x => x)
-                .Select(g => new PressureFeedSummary(g.Key.Provider, g.Key.State, g.Count()))
+                    (Provider:"Upstox", Minute:s.UpstoxMinute, s.EndUtc),
+                    (Provider:"Groww", Minute:s.GrowwMinute, s.EndUtc) })
+                .GroupBy(x => (x.Provider, State:x.Minute?.Detail ?? x.Minute?.State ?? "Unverified"))
+                .Select(g =>
+                {
+                    var summary = new PressureFeedSummary(g.Key.Provider, g.Key.State, g.Count());
+                    var last = g.MaxBy(x => x.EndUtc);
+                    if (last.Minute is not { } m || m.State == "Ready" ||
+                        m is { Samples: 0, IncompleteSize: 0, MissingBook: 0, InsideSpread: 0, FirstGap: null }
+                        && m.Detail == null) return summary;
+                    var detail = FormattableString.Invariant($"{m.Samples} classified trades · {m.ClassifiedPercent}% volume · {m.IncompleteSize} partial sizes · {m.MissingBook} missing books · {m.InsideSpread} inside spread · {m.VerifiedPauses} verified pauses");
+                    if (m.FirstGap != null) detail += $" · first gap: {m.FirstGap}";
+                    return summary with { LastBlockedMinuteEndUtc = last.EndUtc, LastDetail = detail };
+                })
                 .Concat(scans.Where(s => s.SensexOptions != null)
                     .GroupBy(s => s.SensexOptions!.Cause ?? s.SensexOptions.State)
                     .Select(g =>

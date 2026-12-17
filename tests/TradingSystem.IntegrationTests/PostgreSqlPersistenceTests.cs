@@ -118,11 +118,22 @@ public sealed class PostgreSqlPersistenceTests
 
     private static readonly string[] AcceptedEntryReasons = ["Accepted breakout"];
     [DockerFact]
-    public async Task DailyProfitReviewReadsBothMarketsWithoutTradingOrArchiveCalls()
+    public Task DailyProfitReviewReadsBothMarketsWithoutTradingOrArchiveCalls() =>
+        WithDailyDatabaseAsync(VerifyDailyReportAsync);
+
+    internal static async Task WithDailyDatabaseAsync(Func<string, Task> verify)
     {
+        if (Environment.GetEnvironmentVariable("PAPER_BACKUP_TEST_CONNECTION") is { } local)
+        {
+            var connection = new Npgsql.NpgsqlConnectionStringBuilder(local);
+            if (connection.Host != "127.0.0.1") throw new InvalidOperationException("Loopback database required.");
+            connection.Database = "daily_test_" + Guid.NewGuid().ToString("N");
+            await verify(connection.ConnectionString);
+            return;
+        }
         await using var container = new PostgreSqlBuilder("postgres:18.4-alpine").Build();
         await container.StartAsync(CancellationToken.None);
-        await VerifyDailyReportAsync(container.GetConnectionString());
+        await verify(container.GetConnectionString());
     }
 
     internal static async Task VerifyDailyReportAsync(string connectionString)
@@ -205,6 +216,7 @@ public sealed class PostgreSqlPersistenceTests
             Assert.Contains(h.Issues, i => i.Code == "SlowCycle" && i.MaxElapsedMs == 7132);
         }
         var singleMarket = await reader.ReadAsync(new(2026, 11, 13), "sensex", CancellationToken.None);
+        Assert.All(singleMarket.Trades, trade => Assert.Null(trade.EntryConfidence));
         Assert.Equal("sensex", Assert.Single(singleMarket.EngineHealth).Market);
         Assert.NotNull(singleMarket.StrategyReview?.ExposureWarning);
         Assert.NotNull(report.StrategyReview);

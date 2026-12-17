@@ -48,11 +48,31 @@ describe('independent display valuations',()=>{
   it('does not change another market',()=>{
     const v=view('natural-gas');expect(applyWorkspaceValuation(v,pulse())).toBe(v);
   });
+  it.each(['nifty','sensex'])('polls %s on an independent option or index gap without extending stale clocks',market=>{
+    const p=pulse(market), later=new Date(ms+2100).toISOString();
+    const index={market,price:100,provider:'Groww',sourceAtUtc:later,receivedAtUtc:later};
+    p.observedAtUtc=later;
+    expect(valuationPollDue(false,ms,p,ms+2100,index)).toBe(true);
+    expect(valuationPollDue(true,ms,p,ms+2100,index)).toBe(false);
+    const t=applyWorkspaceValuation(view(market),p).overlays[0];
+    expect(quoteFresh(t,ms+4000)).toBe(true);
+    expect(quoteFresh(t,ms+4001)).toBe(false);
+    p.positions[0].quote={...p.positions[0].quote,sourceAtUtc:later,receivedAtUtc:later,evaluatedAtUtc:later};
+    expect(valuationPollDue(false,ms,p,ms+2100,index)).toBe(false);
+    expect(valuationPollDue(false,ms,p,ms+2100,null)).toBe(true);
+    expect(valuationPollDue(false,ms,p,ms+2100,{...index,sourceAtUtc:at,receivedAtUtc:at})).toBe(true);
+    expect(quoteFresh(applyWorkspaceValuation(view(market),p).overlays[0],ms+4001)).toBe(true);
+  });
   it('keeps slow HTTP fallback within the freshness budget without overlapping requests',()=>{
     const attempts:number[]=[];let pendingUntil=-1, last:WorkspaceValuationSnapshot|undefined,attempt:number|undefined;
     for(let step=0;step<=16;step++){
       const now=ms+step*1000;
-      if(pendingUntil>0 && now>=pendingUntil){last={...pulse(),observedAtUtc:new Date(pendingUntil).toISOString()};pendingUntil=-1;}
+      if(pendingUntil>0 && now>=pendingUntil){
+        const received=new Date(pendingUntil).toISOString();
+        last={...pulse(),observedAtUtc:received};
+        last.positions[0].quote={...last.positions[0].quote,sourceAtUtc:received,receivedAtUtc:received,evaluatedAtUtc:received};
+        pendingUntil=-1;
+      }
       if(valuationPollDue(pendingUntil>now,attempt,last,now)){attempt=now;attempts.push(step);pendingUntil=now+1150;}
     }
     expect(attempts).toEqual([0,3,6,9,12,15]);

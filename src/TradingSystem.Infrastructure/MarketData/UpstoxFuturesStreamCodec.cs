@@ -49,7 +49,8 @@ internal static partial class UpstoxIndexStreamCodec
                 var market = Message(Message(Message(entry, 2), 2), 1);
                 if (market.IsEmpty) continue;
                 var ltpc = Message(market, 1);
-                var book = Message(Message(market, 2), 1);
+                var levels = Message(market, 2);
+                var book = Message(levels, 1);
                 var last = Number(ltpc, 2);
                 var stamp = last > 0 && last <= published
                     ? DateTimeOffset.FromUnixTimeMilliseconds(last) : (DateTimeOffset?)null;
@@ -66,7 +67,7 @@ internal static partial class UpstoxIndexStreamCodec
                 if (contract.Option is { } leg && leg.Key != identity) continue;
                 var advanced = cache.Observe(contract.Market, contract.Symbol, "Upstox", received,
                     stamp, price, volume, quantity, DateTimeOffset.FromUnixTimeMilliseconds(published), bid, ask,
-                    option: contract.Option, bidSize: bidSize, askSize: askSize);
+                    option: contract.Option, bidSize: bidSize, askSize: askSize, second: SecondLevel(levels));
                 if (advanced && seen != null && stamp is { } trade && price > 0 && quantity > 0 &&
                     volume >= quantity && bid > 0 && ask > bid &&
                     (!seen.TryGetValue(identity, out var prior) || trade > prior))
@@ -78,6 +79,28 @@ internal static partial class UpstoxIndexStreamCodec
                 else cache.Reset("Upstox", contract.Market);
             }
         }
+    }
+
+    private static PressureDepthLevel? SecondLevel(ReadOnlySpan<byte> levels)
+    {
+        try
+        {
+            var rows = new Reader(levels);
+            var first = true;
+            while (rows.Next(out var field, out var wire))
+            {
+                if (field != 1 || wire != 2) { rows.Skip(wire); continue; }
+                var level = rows.Bytes();
+                if (first) { first = false; continue; }
+                if (Price(level, 2) is not { } bid || Price(level, 4) is not { } ask) return null;
+                return new PressureDepthLevel(bid, Number(level, 1), ask, Number(level, 3));
+            }
+        }
+        catch (Exception error) when (error is InvalidDataException or OverflowException)
+        {
+            // A malformed optional level must not erase a valid first level.
+        }
+        return null;
     }
 
     // MarketFullFeed.marketOHLC(4).ohlc(1) repeats daily and minute bars.
