@@ -144,7 +144,7 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     private static byte[] LeaderFrame(string key, DateTimeOffset open, int volume,
-        DateTimeOffset published, string interval = "I1", double? close = null)
+        DateTimeOffset published, string interval = "I1", double? close = null, double? low = null)
     {
         using var bar = new MemoryStream();
         B(bar, 1, Encoding.UTF8.GetBytes(interval));
@@ -152,6 +152,7 @@ public sealed partial class UpstoxIndexStreamingTests
         {
             V(bar,17); bar.Write(BitConverter.GetBytes(close.Value - 1));
             V(bar,25); bar.Write(BitConverter.GetBytes(close.Value + 1));
+            if (low.HasValue) { V(bar,33); bar.Write(BitConverter.GetBytes(low.Value)); }
             V(bar,41); bar.Write(BitConverter.GetBytes(close.Value));
         }
         V(bar, 48); V(bar, (ulong)volume);

@@ -58,7 +58,7 @@ public sealed class GrowwReadOnlyContractTests
         {
             captured = request;
             return Json(HttpStatusCode.OK, """
-                {"status":"SUCCESS","payload":{"last_price":24500.25,"last_trade_time":1746174479582,"bid_price":24500.2,"bid_quantity":50,"offer_price":24500.3,"offer_quantity":25,"volume":1000,"open_interest":2000,"oi_day_change":100}}
+                {"status":"SUCCESS","payload":{"last_price":24500.25,"last_trade_time":1746174479582,"last_trade_quantity":65,"bid_price":24500.2,"bid_quantity":50,"offer_price":24500.3,"offer_quantity":25,"volume":1000,"open_interest":2000,"oi_day_change":100}}
                 """);
         });
 
@@ -67,6 +67,7 @@ public sealed class GrowwReadOnlyContractTests
             CancellationToken.None);
 
         Assert.Equal(24500.25m, quote.LastPrice);
+        Assert.Equal(65, quote.LastTradeQuantity);
         Assert.Equal(2000m, quote.OpenInterest);
         Assert.Contains("exchange=NSE", captured!.RequestUri!.Query, StringComparison.Ordinal);
         Assert.Contains("segment=FNO", captured.RequestUri.Query, StringComparison.Ordinal);

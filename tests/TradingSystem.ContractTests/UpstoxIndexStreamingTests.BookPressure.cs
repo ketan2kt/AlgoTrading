@@ -1,9 +1,104 @@
+using TradingSystem.Application.Broker;
 using TradingSystem.Infrastructure.MarketData;
 
 namespace TradingSystem.ContractTests;
 
 public sealed partial class UpstoxIndexStreamingTests
 {
+    [Theory]
+    [InlineData("fresh",true)]
+    [InlineData("conflict",false)]
+    [InlineData("stale",false)]
+    [InlineData("different",false)]
+    [InlineData("missingLow",false)]
+    [InlineData("invalidLow",false)]
+    [InlineData("wrongUnits",false)]
+    [InlineData("duplicate",false)]
+    [InlineData("forming",false)]
+    [InlineData("groww",false)]
+    [InlineData("reconnect",false)]
+    public void ClosedSensexBarRequiresRepeatedNativePublicationAndMatchingPriorHistory(string scenario,bool accept)
+    {
+        var clock = new Clock();
+        var cache = new WorkspaceFuturesPressureCache(clock);
+        var f = Future("sensex");
+        var key = "BSE_FO|1234";
+        var contracts = new Dictionary<string,FuturesDisplayContract>{ [key] = new("sensex",f.TradingSymbol) };
+        var prior = At.AddMinutes(-1);
+        var stamp = prior.ToOffset(TimeSpan.FromHours(5.5)).ToString("yyyy-MM-dd'T'HH:mm:ss",System.Globalization.CultureInfo.InvariantCulture);
+        var history = new GrowwHistoricalCandles([new(stamp,99,101,98,100,scenario=="wrongUnits" ? 20 : 400,42)],100,1)
+            { Source = scenario=="groww" ? "Groww" : "Upstox" };
+        foreach(var start in new[] {prior,At})
+        for(var i=1;i<=2;i++)
+        {
+            var current = start==At;
+            var published = clock.Now = start.AddMinutes(1).AddSeconds(current && scenario=="forming"
+                ? i-3 : current && scenario=="duplicate" ? 1 : i);
+            var frame = LeaderFrame(key,start,current ? scenario=="conflict" && i==2 ? 901 : 900 : 400,
+                published,close:100,low:current && scenario=="missingLow" ? null : current && scenario=="invalidLow" ? 101 : 98);
+            UpstoxIndexStreamCodec.ObserveFutures(frame,published,contracts,cache);
+        }
+        if(scenario=="reconnect") cache.Reset("Upstox");
+        clock.Now = At.AddMinutes(1).AddSeconds(scenario=="stale" ? 13 : 3);
+        var result = cache.SupplyMissingFuture(scenario=="different" ? "OTHER" : f.TradingSymbol,At,history);
+        Assert.Equal(accept ? 2 : 1,result.Candles.Count);
+        Assert.Null(cache.AtClose("sensex",At.AddMinutes(1)));
+        if(!accept) return;
+        Assert.Equal(900,result.Candles[^1].Volume);
+        Assert.Same(result,cache.SupplyMissingFuture(f.TradingSymbol,At,result));
+    }
+
+    [Theory]
+    [InlineData("nifty", 2, true)]
+    [InlineData("sensex", 2, true)]
+    [InlineData("nifty", 3, false)]
+    [InlineData("sensex", 3, false)]
+    [InlineData("nifty", 2, false, "stale")]
+    [InlineData("sensex", 2, false, "wrong")]
+    [InlineData("sensex", 2, false, "size")]
+    [InlineData("nifty", 2, false, "mismatch")]
+    [InlineData("nifty", 2, false, "depth")]
+    [InlineData("sensex", 2, false, "foreign")]
+    public void ExistingFuturesReceiptsClassifyOnlyOneProvedLot(string market, int batch, bool ready, string fault = "")
+    {
+        var clock = new Clock();
+        var cache = new WorkspaceFuturesPressureCache(clock);
+        var f = Future(market);
+        for (int i = -12; i < 300; i++)
+        {
+            var now = clock.Now = At.AddSeconds(i);
+            var count = 1000 + i / 2 * batch;
+            if (i % 2 == 0)
+            {
+                // Three real scale matches. Then lose the Upstox stream.
+                if (i < 0)
+                    cache.Observe(market,f.TradingSymbol,"Upstox",now,now,fault == "mismatch" ? 99 : 101,
+                        count*f.LotSize,f.LotSize,now,99,101);
+                var receipt = new TradingSystem.Application.Broker.GrowwQuote(101,
+                    now.AddSeconds(fault == "stale" ? -6 : 0).ToUnixTimeMilliseconds(),
+                    101,90,103,10,count,null,null)
+                {
+                    Source = fault == "foreign" ? "Upstox" : "Groww",
+                    LastTradeQuantity = fault == "size" && i > 0 ? 2*f.LotSize : f.LotSize
+                };
+                for (int copy = 0; copy < 2; copy++)
+                    cache.ObserveReceipt(market,fault=="wrong" ? "OTHER" : f.TradingSymbol,f.LotSize,receipt,now);
+            }
+            if (i == 115) cache.Renew(market,f.TradingSymbol,"Groww",fault == "depth" ? "depth" : "price",now);
+            cache.Observe(market,f.TradingSymbol,"Groww",now,null,null,null,null,now,99,101,
+                bidSize: 500+i,askSize: 10);
+        }
+        var end = clock.Now = At.AddMinutes(5);
+        var result = cache.Decision(market,end);
+        Assert.Equal(ready,result.GrowwReady);
+        Assert.False(result.UpstoxReady);
+        if (!ready) return;
+        Assert.Equal(30,result.Selected!.Samples);
+        Assert.Equal(50,result.Selected.CoveragePercent);
+        Assert.Equal(100,result.Selected.Buy);
+        Assert.True(result.Selected.SingleLotEvidence);
+    }
+
     [Theory]
     [InlineData("nifty")]
     [InlineData("sensex")]

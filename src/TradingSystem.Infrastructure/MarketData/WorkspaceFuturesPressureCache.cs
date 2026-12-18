@@ -119,7 +119,10 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                 if (option == null && series.TryGetValue((market, "Groww"), out var groww) &&
                     series.TryGetValue((market, "Upstox"), out var upstox) &&
                     groww.Date == upstox.Date && groww.Contract == upstox.Contract)
+                {
                     groww.CheckVolumeUnits(upstox);
+                    groww.Receipts?.CheckVolumeUnits(upstox);
+                }
             }
 
             // Full frames contain the book AFTER the trade. Save it only for the next one.
@@ -130,6 +133,11 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                     (state.Flow ??= new BookFlow()).Add(stamp, received, bid, bidSize, ask, askSize);
                 state.UpdateBook(stamp, bid, ask, bidSize, askSize, tradeAt, price, cumulative, quantity, second);
                 if (provider == "Groww") state.FinishPending(stamp, received);
+                if (state.Receipts is { } receipts && stamp >= receipts.BookAt)
+                {
+                    receipts.UpdateBook(stamp, bid, ask, bidSize, askSize, second: second);
+                    receipts.FinishPending(stamp, received);
+                }
                 if (bid > 0 && ask > bid && NiftyClosedMinuteRefresh.CloseAt(stamp) ==
                     NiftyClosedMinuteRefresh.CloseAt(received)) state.NoteDepth(stamp);
             }
@@ -142,6 +150,13 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
         var local = at.ToOffset(India);
         return local.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
             local.TimeOfDay >= new TimeSpan(9, 15, 0) && local.TimeOfDay < new TimeSpan(15, 30, 0);
+    }
+
+    internal bool HasSessionActivity(DateTimeOffset end)
+    {
+        if (!InSession(end.AddTicks(-1))) return false;
+        var date = end.ToOffset(India).Date;
+        lock (gate) return series.Values.Any(s => s.Date == date);
     }
 
     internal IReadOnlyList<WorkspaceFuturesPressure>? Read(string market)
@@ -210,7 +225,7 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
             series.TryGetValue((market, "Upstox"), out var primary);
             series.TryGetValue((market, "Groww"), out var backup);
             var first = primary?.Closed(end, "Upstox");
-            var second = backup?.Closed(end, "Groww");
+            var second = GrowwWindow(backup, end);
             if (primary != null && backup != null && primary.Contract != backup.Contract) return default;
             var window = first is null ? second : second is null ||
                 Quality(first.Confidence, first.CoveragePercent, first.Samples, first.LastUtc).CompareTo(
@@ -237,10 +252,12 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
         }
     }
 
-    private sealed partial class Series(string contract, DateTime date, string source)
+    private sealed partial class Series(string contract, DateTime date, string source, bool receipts = false)
     {
         public readonly string Contract = contract;
         public BookFlow? Flow;
+        public Series? Receipts;
+        private decimal verifiedOneLot;
         public readonly DateTime Date = date;
         private readonly record struct Book(DateTimeOffset At, decimal? Bid, decimal? Ask,
             DateTimeOffset QuietThrough);
@@ -318,6 +335,7 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
         public void WithdrawDepth(DateTimeOffset received, string reason = "DepthWithdrawn")
         {
             if (received < BookAt) return;
+            if (reason != "PriceRenewal") Receipts?.WithdrawDepth(received, reason);
             pending.Clear();
             // Groww's independent depth topic survives a price-only renewal.
             if (source != "Groww" || reason != "PriceRenewal") Flow?.Clear();
@@ -439,6 +457,17 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                       b.Volume == upstox.PriorCounter(u + 1).Volume + 1;
                 if (native && a.Price == b.Price && a.Volume == decimal.Truncate(a.Volume))
                 {
+                    if (receipts)
+                    {
+                        if (a.At.ToUnixTimeSeconds() != b.At.ToUnixTimeSeconds() ||
+                            b.LastQuantity * other != expectedLot || a.LastQuantity is not > 0 ||
+                            a.LastQuantity != 1 && a.LastQuantity != expectedLot ||
+                            matchedCounters > 0 && a.LastQuantity != verifiedOneLot)
+                        {
+                            g++; u++; continue;
+                        }
+                        verifiedOneLot = a.LastQuantity.Value;
+                    }
                     counterFactor = factor;
                     peerFactor = other;
                     matchedVolume = a.Volume;
@@ -461,6 +490,7 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                 expectedLot = Math.Max(1, lotSize);
                 matchedVolume = matchedCounters = 0;
                 counterFactor = peerFactor = 1;
+                verifiedOneLot = 0;
                 nextCounter = counterCount = 0;
             }
             if (current < volume)
@@ -480,7 +510,10 @@ internal sealed partial class WorkspaceFuturesPressureCache(TimeProvider clock, 
                 // One indivisible counter step only. The full delta, including any
                 // unclassified portion of a batch, remains in the denominator.
                 var single = matchedCounters == 3 ? expectedLot / counterFactor : 1;
-                var observed = source == "Groww"
+                var observed = receipts
+                    ? matchedCounters == 3 && quantity == verifiedOneLot && at > last && delta >= single
+                        ? single : 0m
+                    : source == "Groww"
                     ? delta == single && current == decimal.Truncate(current) && at > last ? delta : 0m
                     : quantity > 0 && quantity <= delta ? quantity.Value : 0m;
                 var book = Before(at);

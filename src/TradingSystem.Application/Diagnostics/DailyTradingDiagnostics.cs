@@ -55,6 +55,8 @@ public sealed record DailyPressureReview(string Market, int Scans, int RatedScan
 {
     public int DeferredBreaks { get; init; }
     public int FeedChecks { get; init; }
+    public int FeedOnlyChecks { get; init; }
+    public int FeedOnlyReady { get; init; }
     public int BookChecks { get; init; }
     public int BookScans { get; init; }
     public int UpstoxReady { get; init; }

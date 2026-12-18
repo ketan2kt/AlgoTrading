@@ -17,7 +17,8 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
     IOptions<LiveNiftyOptions> options,
     FuturesFeedHealthMonitor feedHealth,
     TimeProvider timeProvider,
-    ILogger<GrowwNiftyFuturesMarketDataService> logger) : BackgroundService
+    ILogger<GrowwNiftyFuturesMarketDataService> logger,
+    WorkspaceFuturesPressureCache? pressure = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     // The shared per-index minute worker refreshes candles independently.
@@ -72,12 +73,16 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
 
         var quote = await gateway.GetQuoteAsync(new("NSE", "FNO", future.TradingSymbol),
             cancellationToken);
-        var observation = normalizer.Normalize(future.Id, quote, timeProvider.GetUtcNow());
+        var received = timeProvider.GetUtcNow();
+        var observation = normalizer.Normalize(future.Id, quote, received);
         var processor = scope.ServiceProvider.GetRequiredService<MarketDataProcessor>();
         var result = await processor.ProcessAsync(observation, cancellationToken,
             aggregateCandles: false);
         if (result.Validation.Accepted)
+        {
             feedHealth.RecordSuccess(now);
+            pressure?.ObserveReceipt("nifty",future.TradingSymbol,future.LotSize,quote,received);
+        }
     }
 
     private static bool IsMarketWindow(DateTimeOffset now)

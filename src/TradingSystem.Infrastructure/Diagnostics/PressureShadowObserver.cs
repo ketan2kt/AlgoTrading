@@ -17,8 +17,10 @@ internal sealed record PressureObservation(string Market, Guid Underlying, DateT
     public bool? GrowwReady { get; init; }
     public PressureMinuteHealth? UpstoxMinute { get; init; }
     public PressureMinuteHealth? GrowwMinute { get; init; }
+    public PressureMinuteHealth? GrowwQuoteMinute { get; init; }
     public SensexOptionCheck? SensexOptions { get; init; }
     public bool BookChecked { get; init; }
+    public bool FeedOnly { get; init; }
     public WorkspaceBookPressure? Book { get; init; }
     public NativeMinuteTrace? MinuteArrival { get; init; }
     public bool DecisionLate { get; init; }
@@ -58,9 +60,10 @@ internal sealed partial class PressureShadowObserver(WorkspaceFuturesPressureCac
                     ? arrivals?.Read(market, sources.GetSource(market), end) : null,
                 DecisionLate = seen - end > FuturesPressureEntryPolicy.Validity,
                 UpstoxMinute = cache.Inspect(market, "Upstox", end),
+                GrowwQuoteMinute = cache.ReceiptHealth(market,end),
                 GrowwMinute = cache.Inspect(market, "Groww", end)
             };
-            Enqueue(scan);
+            if (Enqueue(scan) && !scan.DecisionLate) lastTimely[market] = end;
             return scan;
         }
         catch (Exception ex) { LogUnavailable(logger, ex); return null; }
@@ -81,18 +84,23 @@ internal sealed partial class PressureShadowObserver(WorkspaceFuturesPressureCac
         catch (Exception ex) { LogUnavailable(logger, ex); }
     }
 
-    private void Enqueue(PressureObservation row)
+    private bool Enqueue(PressureObservation row)
     {
-        if (!pending.Writer.TryWrite(row)) LogDropped(logger, row.Market);
+        if (pending.Writer.TryWrite(row)) return true;
+        LogDropped(logger, row.Market);
+        return false;
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(ConsumeAsync(stoppingToken), ObserveFeedAsync(stoppingToken));
+
+    private async Task ConsumeAsync(CancellationToken stoppingToken)
     {
         await foreach (var row in pending.Reader.ReadAllAsync(stoppingToken))
         {
             try
             {
-                await evidence.RecordAsync(row.Market, "pressure", row.EntryId.HasValue ? "Entry" : "Scan",
+                await evidence.RecordAsync(row.Market, "pressure", row.FeedOnly ? "Feed" : row.EntryId.HasValue ? "Entry" : "Scan",
                     row.Opinion.Action, $"{row.EndUtc:O}:{row.Opinion.Reason}:{row.EntryId:N}",
                     row.SeenUtc, row, stoppingToken);
             }

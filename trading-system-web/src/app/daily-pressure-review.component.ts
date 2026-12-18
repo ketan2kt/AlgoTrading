@@ -59,6 +59,10 @@ import type { PressureReview } from './paper-report.service';
               Options + stocks {{r.optionRescues}} · No qualifying source {{r.feedChecks - qualified}}
             } @else { Neither {{r.feedChecks - qualified}} }</p>
         }
+        @if (r.feedOnlyChecks && r.feedOnlyReady != null) {
+          <p>Feed ready without an on-time entry scan: {{r.feedOnlyReady}} / {{r.feedOnlyChecks}} minutes ·
+            includes open positions; excluded from entry counts.</p>
+        }
         @if (r.bookChecks && r.bookScans != null) {
           <p>Five-minute order book: {{r.bookScans}} / {{r.bookChecks}} on-time scans ·
             resting orders only, not counted as qualified trade pressure.</p>

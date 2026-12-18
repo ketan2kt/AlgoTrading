@@ -22,7 +22,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     GrowwQuoteNormalizer normalizer,
     IOptions<LiveNiftyOptions> options,
     TimeProvider timeProvider,
-    ILogger<GrowwSensexFuturesMarketDataService> logger, NativeMinuteTimings timings) : BackgroundService
+    ILogger<GrowwSensexFuturesMarketDataService> logger, NativeMinuteTimings timings,
+    WorkspaceFuturesPressureCache? pressure = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
@@ -71,9 +72,12 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
 
         var quote = await gateway.GetQuoteAsync(new(market.Exchange, "FNO", future.TradingSymbol),
             cancellationToken);
-        var observation = normalizer.Normalize(future.Id, quote, timeProvider.GetUtcNow());
-        await scope.ServiceProvider.GetRequiredService<MarketDataProcessor>()
+        var received = timeProvider.GetUtcNow();
+        var observation = normalizer.Normalize(future.Id, quote, received);
+        var result = await scope.ServiceProvider.GetRequiredService<MarketDataProcessor>()
             .ProcessAsync(observation, cancellationToken, aggregateCandles: false);
+        if (result.Validation.Accepted && market.Code == "sensex")
+            pressure?.ObserveReceipt("sensex",future.TradingSymbol,future.LotSize,quote,received);
     }
 
     // Neither a slow quote request nor another index should consume the 12s decision window.
@@ -179,6 +183,9 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         if (history.Source != provider || history.IntervalInMinutes != 1 ||
             indexHistory != null && (indexHistory.Source != provider || indexHistory.IntervalInMinutes != 1)) return false;
         // Persist futures first, so observing the new spot never implies a future from the other source.
+        if (market == TradingMarketCatalog.Sensex && provider == "Upstox" && pressure != null &&
+            indexHistory != null && Current(indexHistory) && !Current(history))
+            history = pressure.SupplyMissingFuture(future.TradingSymbol,expected,history);
         await importer.ImportAsync(future, history, now, token);
         bool Current(GrowwHistoricalCandles bars) => bars.Candles.Any(x =>
             GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == expected);

@@ -115,7 +115,11 @@ public sealed class GrowwReadOnlyGateway(
             payload.OfferQuantity ?? (payload.OfferPrice is null ? ask?.Quantity : null),
             payload.Volume,
             payload.OpenInterest,
-            payload.OpenInterestDayChange);
+            payload.OpenInterestDayChange)
+        {
+            LastTradeQuantity = payload.LastTradeQuantity.ValueKind == JsonValueKind.Number &&
+                payload.LastTradeQuantity.TryGetInt64(out var size) && size > 0 ? size : null
+        };
     }
 
     private bool TryGetCachedQuote(string cacheKey, out GrowwQuote quote)
@@ -492,6 +496,7 @@ public sealed class GrowwReadOnlyGateway(
         [property: JsonPropertyName("active_segments")] string[]? ActiveSegments);
 
     private sealed record QuotePayload(
+        [property: JsonPropertyName("last_trade_quantity")] JsonElement LastTradeQuantity,
         [property: JsonPropertyName("last_price")] decimal LastPrice,
         [property: JsonPropertyName("last_trade_time")] long? LastTradeTime,
         [property: JsonPropertyName("bid_price")] decimal? BidPrice,

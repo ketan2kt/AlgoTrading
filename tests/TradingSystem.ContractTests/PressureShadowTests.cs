@@ -217,12 +217,15 @@ public sealed class PressureShadowTests
             var id = Guid.NewGuid();
             var filled = Guid.NewGuid();
             var stale = Guid.NewGuid();
+            observer.ObserveIfIdle(market);
+            observer.ObserveIfIdle(market);
             var scan = observer.Scan(market, id, Bars(true), 60, Direction.Buy);
+            observer.ObserveIfIdle(market);
             Assert.Equal("Confirm", scan?.Opinion.Action);
             observer.AtEntry(scan, filled, Direction.Buy);
             cache.Reset("Upstox", market);
             observer.AtEntry(scan, stale, Direction.Buy);
-            while (Directory.EnumerateFiles(path.FullName, "*.json").Count() < 3)
+            while (Directory.EnumerateFiles(path.FullName, "*.json").Count() < 4)
                 await Task.Delay(20, stop.Token);
             await observer.StopAsync(stop.Token);
             var rows = new List<PressureObservation>();
@@ -233,7 +236,18 @@ public sealed class PressureShadowTests
                 rows.Add(doc.RootElement.GetProperty("evidence").Deserialize<PressureObservation>()!);
                 return Task.CompletedTask;
             }, stop.Token);
-            Assert.Equal(3, rows.Count);
+            Assert.Equal(4, rows.Count);
+            var feed = Assert.Single(rows, row => row.FeedOnly);
+            Assert.Null(feed.EntryId);
+            Assert.Equal("Unrated",feed.Opinion.Action);
+            var alone = DailyPressureReviewReader.Summarize(market, [], [feed, feed], [], []);
+            Assert.Equal(1, alone.FeedOnlyChecks);
+            Assert.Equal(1, alone.FeedOnlyReady);
+            Assert.Equal(0, alone.Scans);
+            Assert.Equal(0, alone.RatedScans);
+            var overlap = DailyPressureReviewReader.Summarize(market, [scan!], rows.ToArray(), [], []);
+            Assert.Equal(0,overlap.FeedOnlyChecks);
+            Assert.Equal(1,overlap.RatedScans);
             Assert.Contains(rows, row => row == scan);
             Assert.Contains(rows, row => row.EntryId == filled && row.Opinion.Action == "Confirm");
             Assert.Contains(rows, row => row.EntryId == stale && row.Opinion.Action == "Unrated");

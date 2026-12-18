@@ -72,12 +72,33 @@ internal static partial class UpstoxIndexStreamCodec
                     volume >= quantity && bid > 0 && ask > bid &&
                     (!seen.TryGetValue(identity, out var prior) || trade > prior))
                     seen[identity] = trade;
+                if (contract is { Market: "sensex", Option: null })
+                    ReadClosedFuture(market,contract.Symbol,DateTimeOffset.FromUnixTimeMilliseconds(published),cache);
             }
             catch (Exception e) when (e is InvalidDataException or OverflowException)
             {
                 if (contract.Option is { } leg) cache.RenewLeg(leg, received);
                 else cache.Reset("Upstox", contract.Market);
             }
+        }
+    }
+
+    private static void ReadClosedFuture(ReadOnlySpan<byte> market, string symbol, DateTimeOffset published,
+        WorkspaceFuturesPressureCache cache)
+    {
+        var rows = new Reader(Message(market,4));
+        while (rows.Next(out var field, out var wire))
+        {
+            if (field != 1 || wire != 2) { rows.Skip(wire); continue; }
+            var bar = rows.Bytes();
+            if (!Message(bar,1).SequenceEqual("I1"u8)) continue;
+            var epoch = Number(bar,7);
+            if (epoch <= 0 || epoch > published.ToUnixTimeMilliseconds() - 60000 ||
+                epoch % 60000 != 0) continue;
+            if (Price(bar,2) is { } open && Price(bar,3) is { } high &&
+                Price(bar,4) is { } low && Price(bar,5) is { } close)
+                cache.ObserveClosedFuture(symbol,DateTimeOffset.FromUnixTimeMilliseconds(epoch),
+                    published,open,high,low,close,Number(bar,6));
         }
     }
 

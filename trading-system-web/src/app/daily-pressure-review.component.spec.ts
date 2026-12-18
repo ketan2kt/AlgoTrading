@@ -11,6 +11,7 @@ describe('daily pressure shadow', () => {
       earlyEntries:1,earlyEntryNet:-215,deferredBreaks:3,
       feedChecks:12,upstoxReady:7,growwReady:6,growwRescues:2,
       bookChecks:11,bookScans:6,
+      feedOnlyChecks:8,feedOnlyReady:2,
       avoidedLosses:215,missedProfits:100,entries:[{tradeId:'one',symbol:'61000CE',atUtc:stamp,
         action:'Wait',reason:'AbsorbedAtExtreme',net:100}],
       turns:[{atUtc:stamp,side:'CE',status:'Estimated',earlierNet:46,laterNet:76,units:30,
@@ -28,6 +29,7 @@ describe('daily pressure shadow', () => {
     expect(body).toContain('Breaks deferred');
     expect(body).toContain('9 / 12 scans');
     expect(body).toContain('Five-minute order book: 6 / 11 on-time scans');
+    expect(body).toContain('Feed ready without an on-time entry scan: 2 / 8 minutes');
     expect(body).toContain('75%');
     expect(body).toContain('Groww alone 2');
     expect(body).toContain('Neither 3');

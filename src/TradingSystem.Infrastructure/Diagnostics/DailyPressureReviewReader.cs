@@ -40,7 +40,8 @@ internal static class DailyPressureReviewReader
         foreach (var market in markets)
         {
             var rows = observations.Where(o => o.Market == market).ToArray();
-            var scans = rows.Where(r => !r.EntryId.HasValue).OrderBy(r => r.SeenUtc).DistinctBy(r => r.EndUtc).ToArray();
+            var scans = rows.Where(r => !r.EntryId.HasValue && !r.FeedOnly)
+                .OrderBy(r => r.SeenUtc).DistinctBy(r => r.EndUtc).ToArray();
             var ledger = trades.Where(t => IsRegularTrade(t) &&
                 string.Equals(t.Market.Replace("-", "", StringComparison.Ordinal),
                     market.Replace("-", "", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase))
@@ -58,14 +59,19 @@ internal static class DailyPressureReviewReader
         !trade.Strategy.StartsWith("Hero Zero|", StringComparison.Ordinal) &&
         !trade.Strategy.StartsWith("Expansion Pair|", StringComparison.Ordinal);
 
-    private static bool Rated(PressureObservation row) => row.Opinion.Action != "Unrated" &&
+    private static bool Rated(PressureObservation row) => !row.FeedOnly && row.Opinion.Action != "Unrated" &&
         row.Window?.QualifiedAt(row.EndUtc) == true &&
         row.SeenUtc >= row.EndUtc && row.SeenUtc - row.EndUtc <= FuturesPressureEntryPolicy.Validity;
 
     internal static DailyPressureReview Summarize(string market, PressureObservation[] scans,
         PressureObservation[] rows, DailyTradingTrade[] ledger, IReadOnlyList<PressureTimingTrial> trials)
     {
-        var final = rows.Where(r => r.EntryId != null).ToLookup(r => r.EntryId!.Value);
+        var final = rows.Where(r => !r.FeedOnly && r.EntryId != null).ToLookup(r => r.EntryId!.Value);
+        var timelyEnds = scans.Where(r => r.SeenUtc >= r.EndUtc &&
+            r.SeenUtc - r.EndUtc <= FuturesPressureEntryPolicy.Validity).Select(r => r.EndUtc).ToHashSet();
+        var feedOnly = rows.Where(r => r.FeedOnly && r.EntryId == null && r.SeenUtc >= r.EndUtc &&
+            r.SeenUtc - r.EndUtc <= FuturesPressureEntryPolicy.Validity && !timelyEnds.Contains(r.EndUtc))
+            .OrderBy(r => r.SeenUtc).DistinctBy(r => r.EndUtc).ToArray();
         var closed = ledger.Where(t => t.ClosedAtUtc != null).OrderBy(t => t.ClosedAtUtc).ToArray();
         var entries = new List<PressureTradeReview>();
         foreach (var trade in closed)
@@ -89,6 +95,9 @@ internal static class DailyPressureReviewReader
             skipped.Sum(e => Math.Max(e.Net, 0m)), entries, trials)
         {
             DeferredBreaks = scans.Count(s => s.Opinion.Action == "Deferred"),
+            FeedOnlyChecks = feedOnly.Length,
+            FeedOnlyReady = feedOnly.Count(r => r.Window is { Flips: >= 0 and < 3 } w &&
+                w.Market == market && w.QualifiedAt(r.EndUtc)),
             BookChecks = bookChecks.Length,
             BookScans = bookChecks.Count(s => s.Book is { Minutes: 5, MinimumCoverage: >= 40,
                 ChangedSeconds: >= 120 } b && b.AsOfUtc < s.EndUtc && s.EndUtc - b.AsOfUtc <= TimeSpan.FromSeconds(8)),
@@ -96,7 +105,9 @@ internal static class DailyPressureReviewReader
             LateScans = scans.Length == 0 ? null : scans.Count(s => s.SeenUtc - s.EndUtc > FuturesPressureEntryPolicy.Validity),
             FeedDetails = scans.SelectMany(s => new[] {
                     (Provider:"Upstox", Minute:s.UpstoxMinute, s.EndUtc),
-                    (Provider:"Groww", Minute:s.GrowwMinute, s.EndUtc) })
+                    (Provider:"Groww", Minute:s.GrowwMinute, s.EndUtc),
+                    (Provider:"Groww quotes", Minute:s.GrowwQuoteMinute, s.EndUtc) })
+                .Where(x => x.Provider != "Groww quotes" || x.Minute != null)
                 .GroupBy(x => (x.Provider, State:x.Minute?.Detail ?? x.Minute?.State ?? "Unverified"))
                 .Select(g =>
                 {
