@@ -1,0 +1,16 @@
+{
+  "kind": "strategy",
+  "reason": "Replace regular one-minute Sensex CE and PE level entries with the shared option dip recovery model. Use completed index, constituent and option bars with a verified non-expiring contract and observed rebound offer. Preserve Nifty entry logic, selected lots, admission, stop and target geometry, management and live switches.",
+  "affected": [
+    "sensex"
+  ],
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Minutes.cs",
+    "tests/TradingSystem.UnitTests/SensexLevelEntryPolicyTests.cs"
+  ],
+  "baseline": "90005f10546fed1e5e100acabbd1be11446e6220",
+  "financialStatus": "UNVERIFIED",
+  "limitations": "The study adapter matched 26,894 signals and 4,845 modeled trades over both price orderings on 612 paired dates. Not a full-service profitability comparison: 116 dates incomplete, no independent holdout, timing sensitive. Historical labels do not establish replacement fills. PostgreSQL tests use synthetic prices. The model ends December 2026; unsupported dates or missing data do not generate recovery entries. All 17 historical entries from 16-18 Dec predate the two displaced level routes; the label count is not a count of retained trades."
+}

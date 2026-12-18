@@ -1,0 +1,120 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using TradingSystem.Application.Execution;
+using TradingSystem.Application.Execution.SensexContinuation;
+using TradingSystem.Application.MarketData;
+using TradingSystem.Application.Strategies;
+using TradingSystem.Domain.Trading;
+using TradingSystem.Infrastructure.MarketData;
+using TradingSystem.Infrastructure.Persistence;
+
+namespace TradingSystem.Infrastructure.Execution;
+
+internal sealed partial class MultiMarketPaperTradingService
+{
+    // Owned only by the serial Sensex entry lane. Neither management loop waits for an entry.
+    private (DateOnly Day, DateOnly Expiry, string Source, string Peer, long Generation)? recoverySession;
+    private SensexContinuationEngine? recoveryEngine;
+
+    internal sealed record RecoveryWatch(SensexContinuationFeed Feed, SensexContinuationFeed.Panel Panel,
+        SensexContinuationFeed.Binding Binding, SensexContinuationEngine Engine, EntryPlan Plan)
+    {
+        internal Instrument Contract => Binding.Instrument;
+        internal SensexEntrySelection Select(decimal confidence)
+        {
+            var direction = Plan.Setup.Side > 0 ? Direction.Buy : Direction.Sell;
+            return new(new(direction, confidence, SensexContinuationEngine.Strategy,
+                [FormattableString.Invariant($"Option recovery: {Contract.TradingSymbol}, setup minute {Plan.Setup.Minute}, head {Plan.Setup.Kind}, rank {Plan.Setup.Score:F3}."),
+                 FormattableString.Invariant($"Require a traded dip and fresh rebound offer at or below {Plan.Ceiling:F2}.")]),
+                true, false, null, null);
+        }
+    }
+
+    private async Task<(SensexEntrySelection Selection, RecoveryWatch? Watch)> SelectRecoveryAsync(
+        TradingDbContext db, IServiceProvider services, StrategyPriceBar[] bars, DateOnly day, string source,
+        decimal confidence, bool occupied, CancellationToken token)
+    {
+        const string id = SensexContinuationEngine.Strategy;
+        static (SensexEntrySelection, RecoveryWatch?) Skip(string reason) =>
+            (new(new(null, 0, id, [reason]), false, false, null, null), null);
+        if (occupied)
+        {
+            recoveryEngine?.Cancel();
+            return Skip("An active position already occupies the Sensex entry lane.");
+        }
+        var model = ContinuationForecast.Packaged;
+        if (!model.Supports(day)) return Skip("No dated Sensex forecast covers this session.");
+        var open = IndexEntrySession.Start(day);
+        var end = bars[^1].OpenTimeUtc.AddMinutes(1);
+        var r = (int)(end - open).TotalMinutes;
+        if (r is < 16 or >= 345) return Skip("Waiting for the regular 16-minute context or outside entry hours.");
+        var cash = bars.Where(b => b.OpenTimeUtc >= open).ToArray();
+        if (cash.Length != r || cash.Where((b, j) => b.OpenTimeUtc != open.AddMinutes(j)).Any())
+            return Skip("Sensex session has missing or misaligned cash candles.");
+        var feed = services.GetRequiredService<SensexContinuationFeed>();
+        var leaders = services.GetRequiredService<PeerTurnVolumeCache>();
+        var peer = PaperDataSource.Of(gateway, "nifty");
+        var nifty = await FindUnderlyingAsync(db, TradingMarketCatalog.Nifty, day, token);
+        if (nifty is null) return Skip("Nifty reference index unavailable.");
+        var earliest = end.AddMinutes(-16);
+        var closes = new double[r];
+        // Publication of the two indices and the option strip is not atomic.
+        // Allow a short hand-off, while preserving the true opening prints in the feed.
+        SensexContinuationFeed.Panel? panel;
+        Dictionary<string, double[]> stocks;
+        var attempts = 0;
+        do
+        {
+            if (closes[^1] <= 0)
+            {
+                var rows = await db.Candles.AsNoTracking().Where(c => c.InstrumentId == nifty.Id &&
+                    c.IntervalSeconds == 60 && c.Source == peer && c.OpenTimeUtc >= earliest && c.OpenTimeUtc < end)
+                    .Select(c => new { c.OpenTimeUtc, c.Close }).ToArrayAsync(token);
+                foreach (var row in rows) closes[(int)(row.OpenTimeUtc - open).TotalMinutes] = (double)row.Close;
+            }
+            panel = feed.Snapshot(open, r);
+            stocks = leaders.Closes(open, r);
+            if (panel != null && panel.Prices.Values.Any(a => a[^1].Liquid) && closes[^1] > 0 &&
+                stocks.Values.All(a => a[^1] > 0)) break;
+            if (++attempts >= 6 || timeProvider.GetUtcNow() >= end.AddSeconds(4)) break;
+            await Task.Delay(TimeSpan.FromMilliseconds(300), timeProvider, token);
+        } while (true);
+        if (closes[^1] <= 0 || PaperDataSource.Of(gateway, "nifty") != peer)
+            return Skip("The matching closed Nifty reference candle is unavailable.");
+        if (stocks.Values.All(a => a[^1] <= 0)) return Skip("No closed constituent prices for this minute.");
+        if (panel == null || !panel.Prices.Values.Any(a => a[^1].Liquid))
+            return Skip("No verified Sensex option strip with a liquid closed minute.");
+
+        var key = (day, panel.Expiry, source, peer, panel.Generation);
+        if (recoveryEngine == null || recoverySession != key)
+        {
+            recoverySession = key;
+            recoveryEngine = new(model, day);
+        }
+        var data = new SessionData(day, panel.Expiry.DayNumber - day.DayNumber, cash, closes, stocks, panel.Prices);
+        var plan = recoveryEngine.BeginMinute(data, r, false, .05m);
+        if (plan is null) return Skip("No qualifying CE or PE option recovery setup on the closed data.");
+        if (!panel.Contracts.TryGetValue(plan.Strike * plan.Setup.Side, out var binding) ||
+            binding.Instrument.TickSize <= 0 ||
+            InstrumentPriceIncrement.FromGrowwInstrumentMaster(binding.Instrument.TickSize) != plan.Tick)
+            return Skip("Selected Sensex contract has no verified matching tick.");
+        var watch = new RecoveryWatch(feed, panel, binding, recoveryEngine, plan);
+        return (watch.Select(confidence), watch);
+    }
+
+    private async Task<bool> CanCommitRecoveryAsync(TradingDbContext db, RecoveryWatch watch,
+        SensexContinuationFeed.Fill fill, int configuredLots, IServiceProvider services, CancellationToken token)
+    {
+        var lots = await services.GetRequiredService<ITradingLotConfigurationService>().GetAsync(token);
+        var latest = await db.MarketPaperPositions.AsNoTracking().AnyAsync(p => p.Market == "sensex" &&
+            (p.Status == "Active" || p.OpenedAtUtc >= watch.Plan.Start || p.ClosedAtUtc >= watch.Plan.Start), token);
+        var now = timeProvider.GetUtcNow();
+        return !latest && lots.SensexLots == configuredLots && !degradedManagement.ContainsKey("sensex") &&
+            recoverySession is { } session && session.Source == PaperDataSource.Of(gateway, "sensex") &&
+            session.Peer == PaperDataSource.Of(gateway, "nifty") &&
+            IndexEntryWindowPolicy.AllowsEntry(TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, IndiaTimeZone).DateTime),
+                TimeOnly.ParseExact(options.Value.EntryWindowStart, "HH:mm"),
+                TimeOnly.ParseExact(options.Value.EntryCutoff, "HH:mm")) &&
+            watch.Feed.Current(watch.Panel, watch.Binding, watch.Plan, fill, now);
+    }
+}

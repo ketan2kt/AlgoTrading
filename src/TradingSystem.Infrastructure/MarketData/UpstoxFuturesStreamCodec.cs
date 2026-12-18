@@ -4,12 +4,13 @@ namespace TradingSystem.Infrastructure.MarketData;
 
 internal static partial class UpstoxIndexStreamCodec
 {
-    // Decode only the closed Sensex future and Nifty leader minute bars.
+    // Decode the future, leadership panel and bounded Sensex option subscriptions.
     internal static void ObserveMinutes(ReadOnlySpan<byte> frame, DateTimeOffset received,
         IReadOnlyDictionary<string, string>? contracts, SensexMinuteCache? cache,
-        IDictionary<string, DateTimeOffset>? seen = null, PeerTurnVolumeCache? leaders = null)
+        IDictionary<string, DateTimeOffset>? seen = null, PeerTurnVolumeCache? leaders = null,
+        SensexContinuationFeed? continuation = null)
     {
-        if ((contracts is not { Count: > 0 } && leaders == null) || frame.Length is 0 or > MaximumFrameBytes) return;
+        if ((contracts is not { Count: > 0 } && leaders == null && continuation == null) || frame.Length is 0 or > MaximumFrameBytes) return;
         var reader = new Reader(frame);
         long published = 0;
         ulong type = 0;
@@ -29,6 +30,24 @@ internal static partial class UpstoxIndexStreamCodec
             var key = Message(entry, 1);
             if (key.Length is 0 or > 128) continue;
             var identity = Encoding.UTF8.GetString(key);
+            if (continuation != null && identity.StartsWith("BSE_FO|", StringComparison.Ordinal) && continuation.Tracks(identity))
+            {
+                try
+                {
+                    var option = Message(Message(Message(entry, 2), 2), 1);
+                    if (!option.IsEmpty)
+                    {
+                        ReadOption(option, identity, DateTimeOffset.FromUnixTimeMilliseconds(published),
+                            received, continuation, type == 1);
+                        if (seen != null) seen[identity] = received;
+                    }
+                }
+                catch (Exception error) when (error is InvalidDataException or OverflowException or ArgumentOutOfRangeException)
+                {
+                    // Do not let a malformed option invalidate an unrelated index feed.
+                }
+                continue;
+            }
             if (leaders != null && identity.StartsWith("NSE_EQ|", StringComparison.Ordinal))
             {
                 try
@@ -56,6 +75,32 @@ internal static partial class UpstoxIndexStreamCodec
                 cache.Reset(symbol);
             }
         }
+    }
+
+    private static void ReadOption(ReadOnlySpan<byte> market, string key, DateTimeOffset published,
+        DateTimeOffset received, SensexContinuationFeed feed, bool live)
+    {
+        var oi = Price(market, 7);
+        var rows = new Reader(Message(market, 4));
+        while (rows.Next(out var field, out var wire))
+        {
+            if (field != 1 || wire != 2) { rows.Skip(wire); continue; }
+            var bar = rows.Bytes();
+            if (!Message(bar, 1).SequenceEqual("I1"u8)) continue;
+            if (Price(bar, 2) is { } open && Price(bar, 3) is { } high &&
+                Price(bar, 4) is { } low && Price(bar, 5) is { } close)
+                feed.Bar(key, DateTimeOffset.FromUnixTimeMilliseconds(Number(bar, 7)), published,
+                    new(open, high, low, close, Number(bar, 6), oi ?? 0));
+        }
+        var ltpc = Message(market, 1);
+        if (!live || Price(ltpc, 1) is not { } last) return;
+        var epoch = Number(ltpc, 2);
+        if (epoch <= 0 || epoch > published.ToUnixTimeMilliseconds()) return;
+        var book = Message(Message(market, 2), 1);
+        var at = DateTimeOffset.FromUnixTimeMilliseconds(epoch);
+        feed.Print(key, at, received, new(last, epoch, Price(book, 2), Number(book, 1),
+            Price(book, 4), Number(book, 3), Number(market, 6), oi, null)
+            { Source = "Upstox", ObservedAtUtc = received });
     }
 
     private static void ReadClosedFuture(ReadOnlySpan<byte> market, string symbol, DateTimeOffset published,

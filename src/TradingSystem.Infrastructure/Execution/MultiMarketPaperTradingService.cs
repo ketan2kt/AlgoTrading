@@ -203,9 +203,10 @@ internal sealed partial class MultiMarketPaperTradingService(
         if (healthy) degradedManagement.TryRemove(market.Code, out _);
     }
 
-    private async Task RunMarketAsync(TradingMarketDefinition market, CancellationToken cancellationToken)
+    internal async Task RunMarketAsync(TradingMarketDefinition market, CancellationToken cancellationToken)
     {
-        entryTimings[market.Code].Enter("ConfigurationAndInstrument");
+        entryTimings.GetOrAdd(market.Code, static _ => new EngineCycleTiming(TimeProvider.System))
+            .Enter("ConfigurationAndInstrument");
         // This is the entry-only loop. Position protection and retries on a
         // missing quote/future still run on their original cadence.
         if (market.InstrumentType == InstrumentType.Index &&
@@ -373,6 +374,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         var persistentDirectionalEntry = false;
         Candle[] opportunityPrevious=[];
         EntryOpportunity? entryOpportunity=null;
+        RecoveryWatch? recovery = null;
         if (market == TradingMarketCatalog.Sensex)
         {
             var hasActivePosition = await db.MarketPaperPositions.AsNoTracking()
@@ -387,9 +389,18 @@ internal sealed partial class MultiMarketPaperTradingService(
                     .OrderByDescending(g=>g.Key).Take(5).SelectMany(g=>g).OrderBy(c=>c.OpenTimeUtc).ToArray();
             }
             var previousBars=opportunityPrevious.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
-            var selection = SensexLevelEntryPolicy.Select(priceBars, interval, hasActivePosition,
-                marketStateV2!.Confidence, s => SensexEntryOpportunityReadiness.Assess(
-                    s, priceBars, previousBars, lifecycle!, sensexReference, interval, now));
+            SensexEntrySelection selection;
+            if (interval == 60)
+            {
+                (selection, recovery) = await SelectRecoveryAsync(db, scope.ServiceProvider, priceBars, today,
+                    latest.Source, marketStateV2!.Confidence, hasActivePosition, cancellationToken);
+            }
+            else
+            {
+                selection = SensexLevelEntryPolicy.Select(priceBars, interval, hasActivePosition,
+                    marketStateV2!.Confidence, s => SensexEntryOpportunityReadiness.Assess(
+                        s, priceBars, previousBars, lifecycle!, sensexReference, interval, now));
+            }
             entryOpportunity = selection.Opportunity;
             decision = new(selection.Candidate.Direction,
                 selection.Candidate.Confidence, selection.Candidate.Strategy,
@@ -515,6 +526,21 @@ internal sealed partial class MultiMarketPaperTradingService(
                     priorPosition.RealisedPnl, priorPosition.EntryPrice, priorPosition.Quantity };
             var priorSameDirectionPosition = await sameDirectionExits.FirstOrDefaultAsync(cancellationToken);
             var priorSameDirectionExit = priorSameDirectionPosition?.ClosedAtUtc;
+            if (recovery != null)
+            {
+                var sessionOpen = IndexEntrySession.Start(today);
+                var entries = await db.MarketPaperPositions.AsNoTracking().CountAsync(p =>
+                    p.Market == market.Code && p.OpenedAtUtc >= sessionOpen &&
+                    p.Strategy == decision.Strategy, cancellationToken);
+                if (entries >= 8 || priorSameDirectionExit is { } closed &&
+                    recovery.Plan.Start.UtcTicks / TimeSpan.TicksPerMinute - closed.UtcTicks / TimeSpan.TicksPerMinute < 5)
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryEntryLimit",
+                        decision.Confidence, [entries >= 8 ? "Eight recovery trades already entered." :
+                            "Wait five minute bars after the same-side exit."], cancellationToken);
+                    return;
+                }
+            }
             var priorIsSpecialty = priorSameDirectionPosition is { } priorSide &&
                 (priorSide.Strategy.StartsWith("Hero Zero|", StringComparison.Ordinal) ||
                  priorSide.Strategy.StartsWith("Expansion Pair|", StringComparison.Ordinal) ||
@@ -662,7 +688,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 value.Exchange == market.Exchange && value.TradingSymbol.StartsWith(market.ExecutionUnderlying) &&
                 value.ExpiryDate == today && (decision.Direction == Direction.Buy
                     ? value.Type == InstrumentType.CallOption : value.Type == InstrumentType.PutOption), cancellationToken);
-        var execution = await SelectExecutionInstrumentAsync(db, market, decision.Direction.Value,
+        var execution = recovery?.Contract ?? await SelectExecutionInstrumentAsync(db, market, decision.Direction.Value,
             latest.Close, today, preferredInTheMoneySteps, cancellationToken);
         if (execution is null)
         {
@@ -699,13 +725,33 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
 
         entryTimings[market.Code].Enter("OptionQuote");
-        var quoteTask = ReadEntryQuoteAsync(market, execution.TradingSymbol, entryOpportunity, latest.Source, cancellationToken);
+        SensexContinuationFeed.Fill? recoveryFill = null;
+        EntryQuoteAcquisition.Receipt entryQuote;
         var window = OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, priceBars,
             interval, latest.OpenTimeUtc.AddSeconds(interval));
         var premiumTask = EntryPremiumResponse.ReadAsync(window, execution.GrowwSymbol, latest.Source,
-            gateway, timeProvider, entryOpportunity?.ExpiresAtUtc, cancellationToken);
-        await Task.WhenAll(quoteTask, premiumTask);
-        var entryQuote = await quoteTask;
+            gateway, timeProvider, recovery?.Plan.Start.AddMinutes(1) ?? entryOpportunity?.ExpiresAtUtc, cancellationToken);
+        if (recovery != null)
+        {
+            entryTimings[market.Code].Enter("OptionDipRecovery");
+            await premiumTask;
+            recoveryFill = await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
+                recovery.Engine, recovery.Plan, cancellationToken);
+            if (recoveryFill == null)
+            {
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
+                    decision.Confidence, [$"{execution.TradingSymbol}: no continuous, fresh dip and rebound within the entry ceiling."],
+                    cancellationToken);
+                return;
+            }
+            entryQuote = new(recoveryFill.Tick.Quote, recoveryFill.Tick.Received, false);
+        }
+        else
+        {
+            var quoteTask = ReadEntryQuoteAsync(market, execution.TradingSymbol, entryOpportunity, latest.Source, cancellationToken);
+            await Task.WhenAll(quoteTask, premiumTask);
+            entryQuote = await quoteTask;
+        }
         var premiumResponse = await premiumTask;
         var quote = entryQuote.Quote;
         var quoteReceivedAt = entryQuote.ReceivedAtUtc;
@@ -853,6 +899,14 @@ internal sealed partial class MultiMarketPaperTradingService(
         var breakout = market == TradingMarketCatalog.Sensex
             ? SensexBreakoutAtFill.Freeze(recordedStrategy, decision.Direction.Value, priceBars, interval) : null;
         var spotSample = breakout is not null ? new SensexFillSpotSample(protectionQuotes?.SensexSpot) : null;
+        if (recovery != null && (recoveryFill == null ||
+            !await CanCommitRecoveryAsync(db, recovery, recoveryFill, lotConfiguration.SensexLots,
+                scope.ServiceProvider, cancellationToken)))
+        {
+            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryExpired",
+                decision.Confidence, ["Quote, session, position, provider or risk state changed before entry."], cancellationToken);
+            return;
+        }
         var filledAt = timeProvider.GetUtcNow();
         if(entryOpportunity is {} opportunityExpiry && filledAt>opportunityExpiry.ExpiresAtUtc)
         {
@@ -919,7 +973,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 evaluationStartedAtUtc = now,
                 quoteReceivedAtUtc = quoteReceivedAt,
                 paperEntryRecordedAtUtc = filledAt,
-                reasons = decision.Reasons, opportunity=entryOpportunity
+                reasons = decision.Reasons, opportunity=entryOpportunity, recovery = recoveryFill?.Intent
             })));
         if (market == TradingMarketCatalog.Sensex)
         {

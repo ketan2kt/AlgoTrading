@@ -39,9 +39,29 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
                 return prior.Volume == volume;
             }
             series[open] = new(volume, close > 0 ? close : null);
-            if (series.Count > Math.Max(12,PeerTurnAbsorptionPolicy.Minutes)) series.Remove(series.Keys.Min());
+            if (series.Count > Math.Max(18,PeerTurnAbsorptionPolicy.Minutes)) series.Remove(series.Keys.Min());
             return true;
         }
+    }
+
+    private static readonly string[] Symbols =
+        ["hdfcbank","icicibank","sbin","axisbank","kotakbank","reliance","infy","tcs","lt","bhartiartl"];
+
+    internal Dictionary<string,double[]> Closes(DateTimeOffset open, int count)
+    {
+        var result = new Dictionary<string,double[]>();
+        lock (sync)
+        {
+            for (int i = 0; i < Keys.Count; i++)
+            {
+                var prices = new double[count];
+                for (int j = Math.Max(0, count - 16); j < count; j++)
+                    if (volumes[Keys[i]].TryGetValue(open.AddMinutes(j), out var sample) && sample.Close is > 0)
+                        prices[j] = (double)sample.Close.Value;
+                result.Add(Symbols[i], prices);
+            }
+        }
+        return result;
     }
 
     internal readonly record struct Reading(bool Rejected, int Count, int First, int Last)

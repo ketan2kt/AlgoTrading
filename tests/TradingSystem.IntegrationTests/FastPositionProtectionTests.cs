@@ -19,7 +19,7 @@ using Xunit.Abstractions;
 
 namespace TradingSystem.IntegrationTests;
 
-public sealed class FastPositionProtectionTests
+public sealed partial class FastPositionProtectionTests
 {
     [DockerFact]
     public async Task NiftyManagementUsesArrivingBackupBidAndWritesOneMinuteSnapshot()
@@ -317,7 +317,7 @@ public sealed class FastPositionProtectionTests
         public Task<IReadOnlyList<string>> GetHistoricalContractsAsync(string exchange, string symbol, DateOnly expiry, CancellationToken token) => throw new NotSupportedException();
         public Task<IReadOnlyList<GrowwInstrumentRecord>> GetInstrumentMasterAsync(CancellationToken token) => throw new NotSupportedException();
         public Task<IReadOnlyList<GrowwPosition>> GetPositionsAsync(string segment, CancellationToken token) => throw new NotSupportedException();
-        public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest request, CancellationToken token) => throw new NotSupportedException();
+        public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest request, CancellationToken token) => throw new InvalidOperationException("No network in this fixture.");
         public Task<GrowwOptionChain> GetOptionChainAsync(GrowwOptionChainRequest request, CancellationToken token) => throw new NotSupportedException();
     }
     private sealed class Fixture : IAsyncDisposable
@@ -347,6 +347,7 @@ public sealed class FastPositionProtectionTests
             if (local is null) { f.container = new PostgreSqlBuilder("postgres:18.4-alpine").Build(); await f.container.StartAsync(); local = f.container.GetConnectionString(); }
             var connection = new Npgsql.NpgsqlConnectionStringBuilder(local) { Database = "protection_" + Guid.NewGuid().ToString("N") };
             f.Services = new ServiceCollection().AddSingleton<TimeProvider>(f.Clock).AddSingleton(f.Quotes)
+                .AddSingleton<SensexContinuationFeed>().AddSingleton<PeerTurnVolumeCache>()
                 .AddSingleton<IGrowwReadOnlyGateway>(new NoNetwork(fetch))
                 .AddSingleton<ITradingLotConfigurationService>(f.Lots)
                 .AddSingleton(Options.Create(new LiveNiftyOptions()))

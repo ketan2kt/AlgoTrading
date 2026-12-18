@@ -15,7 +15,8 @@ public static class MarketOptionPositionPolicy
         ProfessionalExitPolicy.For(Regime(strategy)).ExtendTarget ||
         strategy.Equals("Index momentum breakout", StringComparison.OrdinalIgnoreCase) ||
         strategy.Equals("Sensex controlled early pullback", StringComparison.OrdinalIgnoreCase) ||
-        strategy is SensexLevelEntryPolicy.Reversal or SensexLevelEntryPolicy.Pullback;
+        strategy is SensexLevelEntryPolicy.Reversal or SensexLevelEntryPolicy.Pullback
+            or SensexContinuation.SensexContinuationEngine.Strategy;
 
     public static ProfessionalTradeRegime Regime(string strategy) =>
         strategy.Contains("range", StringComparison.OrdinalIgnoreCase)

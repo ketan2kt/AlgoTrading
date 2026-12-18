@@ -196,6 +196,7 @@ public static class DependencyInjection
         services.AddSingleton<WorkspaceValuationSnapshots>();
         services.AddSingleton<IWorkspaceValuationSnapshots>(p => p.GetRequiredService<WorkspaceValuationSnapshots>());
         services.AddSingleton<PeerTurnVolumeCache>();
+        services.AddSingleton<SensexContinuationFeed>();
         services.AddSingleton<NativeMinuteTimings>();
         services.AddSingleton<SensexMinuteCache>();
         services.AddSingleton<WorkspaceIndexQuoteCache>();
@@ -459,6 +460,7 @@ public static class DependencyInjection
         services.AddSingleton<AutomatedPaperTradingService>();
         services.AddHostedService(provider => provider.GetRequiredService<AutomatedPaperTradingService>());
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<MultiMarketPaperTradingService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
+        services.AddHostedService<SensexContinuationWarmup>();
         services.AddHostedService(provider => provider.GetRequiredService<MultiMarketPaperTradingService>());
         services.AddHostedService<PositionProtectionWorker>();
         services.AddHostedService<SelfImprovementResearchService>();

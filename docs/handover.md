@@ -1,6 +1,14 @@
 # Current handover — 18 December 2026
 
-## Sensex level-entry context — 18 Dec release
+## Sensex option dip recovery (study 32) — 18 Dec release
+
+- Regular 60-second Sensex CE/PE now share a dated embedded model and one entry lane. The model scores completed bars, not future paths. The mapped non-expiring BSE strike needs a continuous observed dip and bounce with fresh executable offer. Catalog-verified Upstox full subscriptions share the existing socket; no dashboard quote is used to enter. Entry checks, configured size, common position ledger, mirror switches, management and exit geometry remain in place. New strategy inherits the old trend-zone runner eligibility. Nifty signal logic unchanged.
+- Offline parity: production assembly in the study adapter reproduced 26,894 signals and 4,845 modeled trades over both orderings on 612 paired dates with no entry, charge or net differences. This does not replay the complete production service. 116 dates incomplete, not independent holdout, timing sensitivity material. Financial performance UNVERIFIED. End-to-end technical check: local isolated PostgreSQL with synthetic data, both CE and PE, duplicate suppression and missing history rejection. No broker calls. No live-session verification.
+- Requires a working Upstox stream on the entry host, matching closed Nifty reference and stock prices, regular Sensex and rolling option history. Missing inputs and unsupported dates are not fallback entries. Last packaged forecast ends 31 Dec 2026; a refreshed model is needed for Jan 2027. Local checks: 1,981 passed (36 opt-in skipped); separately, all 10 isolated PostgreSQL entry/protection tests passed. Deployment authorized after required CI checks.
+
+## Sensex level-entry context — 18 Dec, dispatched; completion unverified
+
+- Published main `90005f10546fed1e5e100acabbd1be11446e6220`. [CI 50262905761](https://github.com/ketan2kt/AlgoTrading/actions/runs/50262905761) passed all four jobs, including PostgreSQL and protected-session checks. Matching release package verified. [Deployment 50263351253](https://github.com/ketan2kt/AlgoTrading/actions/runs/50263351253) dispatched once. No post-dispatch monitoring or production check requested.
 
 - All 33 blocked minutes below had an Upstox no-participation audit for the same futures minute, followed by stale-index expiry. Three other waits recovered. Stored zero volume cannot distinguish genuine inactivity from a provider omission. The 33 missed evaluations are not verified trades.
 - Regular CE/PE reversal and trend retest now share price-only context when same-minute futures are not ready. The existing up-to-40-bar typical price is not recorded as VWAP; no volume credit. Healthy aligned context stays intact. Cash saves independently of the supplemental futures fetch. Nifty, stops, exits, sizing and live switches unchanged.

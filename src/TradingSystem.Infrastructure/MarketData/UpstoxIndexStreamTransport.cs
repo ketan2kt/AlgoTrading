@@ -35,7 +35,7 @@ internal sealed class IndexStreamRetryException(TimeSpan delay) : Exception("Ind
 internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUpstoxIndexSocketFactory sockets,
     TimeProvider clock, WorkspaceOptionStreamCache? optionQuotes = null,
     UpstoxPaperDataClient? catalog = null, SensexMinuteCache? minutes = null,
-    PeerTurnVolumeCache? leaders = null) : IUpstoxIndexStreamTransport
+    PeerTurnVolumeCache? leaders = null, SensexContinuationFeed? continuation = null) : IUpstoxIndexStreamTransport
 {
     internal const string ClientName = "UpstoxIndexDisplayStreamAuth";
     internal static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(8);
@@ -116,15 +116,15 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                     }
                 }
             }
-            if (leaders != null || !full.IsEmpty)
-                UpstoxIndexStreamCodec.ObserveMinutes(buffer.AsSpan(0, used), now, full, minutes, seen, leaders);
+            if (leaders != null || !full.IsEmpty || continuation != null)
+                UpstoxIndexStreamCodec.ObserveMinutes(buffer.AsSpan(0, used), now, full, minutes, seen, leaders, continuation);
         }
         }
         finally
         {
             subscriptionsStop.Cancel();
             try { await subscriptions; } catch (OperationCanceledException) when (subscriptionsStop.IsCancellationRequested) { }
-            finally { minutes?.Reset(); }
+            finally { minutes?.Reset(); continuation?.Disconnect(); }
         }
     }
 
@@ -132,11 +132,18 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
         ConcurrentDictionary<string, string> full, CancellationToken token)
     {
         var current = new HashSet<string>(StringComparer.Ordinal);
+        var optionsFull = new HashSet<string>(StringComparer.Ordinal);
         var retried = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         while (!token.IsCancellationRequested)
         {
             var held = optionQuotes?.Active();
+            var requested = new HashSet<string>(continuation?.Keys ?? [], StringComparer.Ordinal);
+            var dropped = optionsFull.Except(requested).ToArray();
+            if (dropped.Length > 0) await Send("unsub", dropped, "full");
+            foreach (var key in dropped) seen.TryRemove(key, out _);
             var wanted = held?.Keys.ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
+            // A held instrument also in the chain already receives LTPC within its full frame.
+            wanted.ExceptWith(requested);
             var remove = current.Except(wanted).ToArray();
             var add = wanted.Except(current).ToArray();
             if (remove.Length > 0) await Send("unsub", remove);
@@ -147,8 +154,16 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 foreach (var key in add) seen[key] = clock.GetUtcNow();
             }
             current = wanted;
-            // The only extra derivative is the current Sensex future for
-            // completed-minute recovery. Held options stay in LTPC mode.
+            var quietOptions = requested.Where(k => optionsFull.Contains(k) &&
+                seen.TryGetValue(k, out var last) && clock.GetUtcNow() - last >= TimeSpan.FromSeconds(90)).ToArray();
+            if (quietOptions.Length > 0) await Send("unsub", quietOptions, "full");
+            var subscribeOptions = requested.Except(optionsFull).Concat(quietOptions).ToArray();
+            if (subscribeOptions.Length > 0)
+            {
+                await Send("sub", subscribeOptions, "full");
+                foreach (var key in subscribeOptions) seen[key] = clock.GetUtcNow();
+            }
+            optionsFull = requested;
             if (minutes != null && catalog != null)
             {
                 var next = minutes.Subscription(catalog);
