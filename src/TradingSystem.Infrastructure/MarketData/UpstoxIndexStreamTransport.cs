@@ -34,7 +34,7 @@ internal sealed class IndexStreamRetryException(TimeSpan delay) : Exception("Ind
 
 internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUpstoxIndexSocketFactory sockets,
     TimeProvider clock, WorkspaceOptionStreamCache? optionQuotes = null,
-    IFuturesDisplaySubscriptions? futures = null, WorkspaceFuturesPressureCache? pressure = null,
+    UpstoxPaperDataClient? catalog = null, SensexMinuteCache? minutes = null,
     PeerTurnVolumeCache? leaders = null) : IUpstoxIndexStreamTransport
 {
     internal const string ClientName = "UpstoxIndexDisplayStreamAuth";
@@ -66,7 +66,7 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
         using var subscriptionsStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var seen = new ConcurrentDictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         foreach (var key in UpstoxIndexStreamCodec.Markets.Keys) seen[key] = clock.GetUtcNow();
-        var full = new ConcurrentDictionary<string, FuturesDisplayContract>(StringComparer.Ordinal);
+        var full = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         var subscriptions = MaintainSubscriptionsAsync(socket, seen, full, subscriptionsStop.Token);
         _ = subscriptions.ContinueWith(_ => subscriptionsStop.Cancel(), CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -95,7 +95,6 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 if (quote.SourceAtUtc <= source[quote.Market]) continue;
                 source[quote.Market] = quote.SourceAtUtc;
                 seen[key] = quote.SourceAtUtc;
-                if (quote.Market == "sensex") pressure?.SensexSpot(quote);
                 observe(quote);
             }
             if (optionQuotes is not null)
@@ -111,65 +110,33 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                     foreach (var quote in UpstoxIndexStreamCodec.Decode(buffer.AsSpan(0, used), now, allowed, allowPublicationClock: false))
                     {
                         if (!identities.TryGetValue(quote.Market, out var contract)) continue;
-                        if (!full.ContainsKey(quote.Market) && seen.TryGetValue(quote.Market, out var last) &&
+                        if (seen.TryGetValue(quote.Market, out var last) &&
                             quote.SourceAtUtc > last) seen[quote.Market] = quote.SourceAtUtc;
                         optionQuotes.Observe(contract, quote.Price, quote.SourceAtUtc, quote.ReceivedAtUtc, quote.Market);
                     }
                 }
             }
-            if (leaders != null || pressure != null && !full.IsEmpty)
-                UpstoxIndexStreamCodec.ObserveFutures(buffer.AsSpan(0, used), now, full, pressure, seen, leaders);
+            if (leaders != null || !full.IsEmpty)
+                UpstoxIndexStreamCodec.ObserveMinutes(buffer.AsSpan(0, used), now, full, minutes, seen, leaders);
         }
         }
         finally
         {
             subscriptionsStop.Cancel();
             try { await subscriptions; } catch (OperationCanceledException) when (subscriptionsStop.IsCancellationRequested) { }
-            finally { pressure?.Reset("Upstox"); }
+            finally { minutes?.Reset(); }
         }
     }
 
     private async Task MaintainSubscriptionsAsync(WebSocket socket, ConcurrentDictionary<string, DateTimeOffset> seen,
-        ConcurrentDictionary<string, FuturesDisplayContract> full, CancellationToken token)
+        ConcurrentDictionary<string, string> full, CancellationToken token)
     {
         var current = new HashSet<string>(StringComparer.Ordinal);
         var retried = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
-        var center = 0;
         while (!token.IsCancellationRequested)
         {
             var held = optionQuotes?.Active();
             var wanted = held?.Keys.ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
-            var contracts = new Dictionary<string, FuturesDisplayContract>(StringComparer.Ordinal);
-            if (futures != null && pressure != null)
-            {
-                foreach (var pair in futures.Subscriptions()) contracts[pair.Key] = pair.Value;
-                if (leaders != null && futures.SensexOptions is { } chain)
-                {
-                    if (pressure.SubscriptionAtm(clock.GetUtcNow()) is { } atm &&
-                        (center == 0 || Math.Abs(atm - center) > 100)) center = atm;
-                    if (center > 0)
-                        foreach (var leg in chain.Around(center))
-                            contracts.TryAdd(leg.Key, new("sensex", leg.Label, leg));
-                }
-            }
-
-            // Upstox has one subscription mode per instrument. A held leg
-            // changes mode in place, never unsubscribe it on ATM rotation.
-            var shared = wanted.Intersect(contracts.Keys).ToHashSet(StringComparer.Ordinal);
-            wanted.ExceptWith(shared);
-            var promote = current.Intersect(contracts.Keys).ToHashSet(StringComparer.Ordinal);
-            current.ExceptWith(promote);
-            var demote = wanted.Intersect(full.Keys).ToArray();
-            if (demote.Length > 0)
-            {
-                await Send("change_mode", demote);
-                foreach (var key in demote)
-                {
-                    if (full.TryRemove(key, out var prior) && prior.Option is { } leg) pressure?.StopLeg(leg);
-                    current.Add(key);
-                    seen[key] = clock.GetUtcNow();
-                }
-            }
             var remove = current.Except(wanted).ToArray();
             var add = wanted.Except(current).ToArray();
             if (remove.Length > 0) await Send("unsub", remove);
@@ -180,64 +147,27 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 foreach (var key in add) seen[key] = clock.GetUtcNow();
             }
             current = wanted;
-            if (futures != null && pressure != null)
+            // The only extra derivative is the current Sensex future for
+            // completed-minute recovery. Held options stay in LTPC mode.
+            if (minutes != null && catalog != null)
             {
-                // A healthy spot stream can conceal a silent futures subscription.
-                // Refresh only that contract, without reconnecting the desk.
-                // A recent LTP and a usable pressure book are separate health
-                // signals. Never drop a held price to repair missing depth.
-                var checkAt = clock.GetUtcNow();
-                var refresh = new List<string>();
-                var gone = full.Keys.Where(key =>
+                var next = minutes.Subscription(catalog);
+                foreach (var key in full.Keys)
                 {
-                    if (!contracts.TryGetValue(key, out var next) || full[key] != next) return true;
-                    if (!seen.TryGetValue(key, out var last) || checkAt - last < SilenceLimit) return false;
-                    // A held option can go untraded while its native book keeps moving.
-                    // Leave the price stale, but don't tear down a verified full feed.
-                    if (pressure.QuietUpstox(next, checkAt)) return false;
-                    if (!shared.Contains(key)) return checkAt - last >= TimeSpan.FromSeconds(30);
-                    var mark = optionQuotes!.ForDisplay(held![key], checkAt, DateTimeOffset.MinValue);
-                    if (mark == null || checkAt - mark.Source >= SilenceLimit) return true;
-                    if (checkAt - last >= TimeSpan.FromSeconds(30)) refresh.Add(key);
-                    return false;
-                }).ToArray();
-                if (refresh.Count > 0)
-                {
-                    await Send("change_mode", refresh.ToArray(), "full");
-                    foreach (var key in refresh)
-                    {
-                        seen[key] = checkAt; // Watchdog only; does not refresh any price or trade.
-                        if (contracts[key].Option is { } option) pressure.RenewLeg(option, checkAt);
-                    }
-                }
-                if (gone.Length > 0) await Send("unsub", gone, "full");
-                foreach (var key in gone)
-                {
-                    if (full.TryRemove(key, out var old))
-                    {
-                        if (contracts.TryGetValue(key, out var currentContract) && old == currentContract)
-                        {
-                            if (old.Option is { } option) pressure.RenewLeg(option, checkAt);
-                            else pressure.Renew(old.Market, old.Symbol, "Upstox", "full", checkAt);
-                        }
-                        else if (old.Option != null) pressure.StopLeg(old.Option);
-                        else pressure.Reset("Upstox", old.Market);
-                    }
+                    if (next is { } wantedBar && key == wantedBar.Key && full[key] == wantedBar.Symbol &&
+                        seen.TryGetValue(key, out var last) && clock.GetUtcNow() - last < TimeSpan.FromSeconds(90))
+                        continue;
+                    await Send("unsub", [key], "full");
+                    full.TryRemove(key, out _);
                     seen.TryRemove(key, out _);
+                    minutes.Reset();
                 }
-                var extra = contracts.Keys.Except(full.Keys).ToArray();
-                if (extra.Length > 0)
+                if (next is { } bar && full.IsEmpty && !wanted.Contains(bar.Key))
                 {
-                    foreach (var key in extra)
-                    {
-                        seen[key] = clock.GetUtcNow();
-                        retried.Remove(key);
-                        if (contracts[key].Option is { } leg) pressure.StartLeg(leg);
-                        full[key] = contracts[key];
-                    }
-                    if (promote.Count > 0) await Send("change_mode", promote.ToArray(), "full");
-                    var subscribe = extra.Except(promote).ToArray();
-                    if (subscribe.Length > 0) await Send("sub", subscribe, "full");
+                    minutes.Reset(bar.Symbol);
+                    full[bar.Key] = bar.Symbol;
+                    seen[bar.Key] = clock.GetUtcNow();
+                    await Send("sub", [bar.Key], "full");
                 }
             }
             var now = clock.GetUtcNow();

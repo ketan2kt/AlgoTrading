@@ -32,6 +32,7 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
 
     private async Task DiscoveryLoopAsync(string market, CancellationToken token)
     {
+        SwingSessionScan? session = null;
         while (!token.IsCancellationRequested)
         {
             try
@@ -39,6 +40,20 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
                 if (SwingAutomationPolicy.Working(clock.GetUtcNow()))
                 {
                     var board = await scanner.ReadAsync(market, token);
+                    var now = clock.GetUtcNow();
+                    var end = SwingSessionPolicy.LatestClose(now);
+                    if (end is null) session = null;
+                    else if (SwingSessionPolicy.Fresh(end.Value, now) &&
+                        (session?.ClosedAt != end || session.Status is "MissingIndex" or "MissingOptions" or "Unavailable"))
+                    {
+                        try { session = await scanner.ReadSessionAsync(board, end.Value, token); }
+                        catch (Exception ex) when (!token.IsCancellationRequested)
+                        {
+                            session = new(end.Value, "Unavailable");
+                            LogFailure(logger, market, "SessionDiscovery", ex);
+                        }
+                    }
+                    board = board with { Session = session };
                     await using var scope = scopes.CreateAsyncScope();
                     var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
                     await SaveJsonAsync(db, ScanKey(market), board, token);
@@ -124,19 +139,45 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
             if (!SwingAutomationPolicy.ExchangeOpen(now)) { await SaveState("SessionComplete", "Scanning continues to 15:45; exchange closed for orders."); return; }
             if (board is null || now - board.CheckedAt > TimeSpan.FromMinutes(20) || board.Status is "Stale" or "Unavailable")
             { await SaveState("DataUnavailable", "Automatic discovery is waiting for a current completed-session scan."); return; }
+            var opening = india.TimeOfDay <= new TimeSpan(9, 45, 0);
             if (state.Pending is { } previous && (!SwingAutomationPolicy.CurrentPlan(previous.Contract) ||
-                previous.SignalDate != board.AsOf || previous.LastSession is { } seen && seen != today))
+                previous.LastSession is { } seen && seen != today ||
+                (previous.SessionClose is { } bar
+                    ? !SwingSessionPolicy.Fresh(bar, now) || board.Session?.ClosedAt != bar
+                    : !opening || previous.SignalDate != board.AsOf)))
                 state = state with { Pending = null };
-            if (state.Pending is null && board.AsOf is { } signalDate && signalDate < today && board.Rows.Count > 0 &&
+            if (opening && state.Pending is null && board.AsOf is { } signalDate && signalDate < today && board.Rows.Count > 0 &&
                 SwingAutomationPolicy.CurrentPlan(board.Rows[0]) &&
                 state.LastConsumedSignal != signalDate && board.UnderlyingInvalidation is { } invalidation)
             {
                 state = state with { LastConsumedSignal = signalDate,
                     Pending = new(signalDate, board.Rows[0], invalidation, null, null, null, 0, null, board.Setup ?? "Swing") };
             }
-            if (state.Pending is not { } pending) { await SaveState("Scanning", "Automatic scanning; no new eligible completed-session setup."); return; }
-            if (india.TimeOfDay > new TimeSpan(9, 45, 0))
-            { state = state with { Pending = null }; await SaveState("Cancelled", "The next-session entry window ended."); return; }
+            if (!opening && state.Pending is null && board.Market == market &&
+                board.Session is { Status: "Candidate", Pick: { } pick, Invalidation: { } level, Setup: { } name } scan &&
+                SwingSessionPolicy.Fresh(scan.ClosedAt, now) && SwingAutomationPolicy.CurrentPlan(pick) &&
+                (state.LastConsumedBar is null || scan.ClosedAt > state.LastConsumedBar))
+            {
+                state = state with { LastConsumedBar = scan.ClosedAt };
+                var start = new DateTimeOffset(india.Date, india.Offset).ToUniversalTime();
+                if (await db.MarketPaperPositions.AsNoTracking().AnyAsync(x =>
+                    x.Market == ledger && x.ClosedAtUtc >= start, token))
+                { await SaveState("Scanning", "A swing closed today; no same-session re-entry."); return; }
+                state = state with
+                {
+                    Pending = new(today, pick, level, pick.EntryReference, scan.ClosedAt, today, 1, null, name)
+                        { SessionClose = scan.ClosedAt }
+                };
+            }
+            if (state.Pending is not { } pending)
+            {
+                var missing = board.Session?.Status is "MissingIndex" or "MissingOptions" or "Unavailable";
+                await SaveState(missing ? "DataUnavailable" : "Scanning", missing
+                    ? "Session confirmation data missing; waiting for fresh candles."
+                    : india.TimeOfDay >= new TimeSpan(15, 0, 0) ? "Swing entries closed for today."
+                    : "Checking fresh levels every 15 minutes from 09:45 to 14:45 IST.");
+                return;
+            }
             if (SwingAutomationPolicy.PendingInvalidated(pending, board.CompletedDays))
             { state = state with { Pending = null }; await SaveState("Cancelled", "Completed daily structure invalidated the pending setup."); return; }
             if (today >= pending.Contract.Expiry) { state = state with { Pending = null }; await SaveState("Cancelled", "Pending contract reached expiry."); return; }
@@ -183,13 +224,13 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
             { state = state with { Pending = null }; await SaveState("Cancelled", "Pending stop path interrupted; original setup retired without a late replacement."); return; }
             pending = pending with { LastObservedAt = now };
             state = state with { Pending = pending };
-            if (!SwingAutomationPolicy.DecisionWindow(quote.SourceAt) || !SwingAutomationPolicy.DecisionWindow(now))
-            { await SaveState("Pending", "Waiting for a fresh quote after 09:20 IST."); return; }
+            if (!SwingAutomationPolicy.DecisionWindow(pending, quote.SourceAt) || !SwingAutomationPolicy.DecisionWindow(pending, now))
+            { await SaveState("Pending", "Waiting for a fresh quote within the setup window."); return; }
             var index = await gateway.GetQuoteAsync(new(exchange, "CASH", market), token);
             now = clock.GetUtcNow();
             var indexAt = GrowwQuoteTimestamp.ToUtc(index.LastTradeTimeEpochMilliseconds) ?? index.ObservedAtUtc;
             if (index.LastPrice <= 0 || indexAt is not { } observed || observed > now || now - observed > TimeSpan.FromSeconds(30) ||
-                !SwingAutomationPolicy.DecisionWindow(observed) || !SwingAutomationPolicy.Fresh(quote, now))
+                !SwingAutomationPolicy.DecisionWindow(pending, observed) || !SwingAutomationPolicy.Fresh(quote, now))
             { await SaveState("DataUnavailable", "Waiting for a fresh index and option together."); return; }
             if (SwingAutomationPolicy.MultiplierRejection(pending, quote.Ask, index.LastPrice) is { } rejection)
             { state = state with { Pending = null }; await SaveState("Cancelled", rejection); return; }
@@ -240,7 +281,7 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
             if (!admission.Approved) { await SaveState("Blocked", string.Join(" ", admission.RejectionReasons)); return; }
             quantity = admission.ApprovedQuantity;
             var admittedAt = clock.GetUtcNow();
-            if (!SwingAutomationPolicy.DecisionWindow(admittedAt) || admittedAt - observed > TimeSpan.FromSeconds(30) ||
+            if (!SwingAutomationPolicy.DecisionWindow(pending, admittedAt) || admittedAt - observed > TimeSpan.FromSeconds(30) ||
                 !SwingAutomationPolicy.Fresh(quote, admittedAt))
             { await SaveState("Pending", "Quotes or entry window expired during risk checks."); return; }
             position = new MarketPaperPosition(Guid.NewGuid(), ledger, underlying.Id, instrumentEntry.Id,

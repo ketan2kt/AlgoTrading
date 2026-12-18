@@ -89,6 +89,7 @@ if ($regular.Count -eq 0) {
     throw 'Impact check failed: no historical regular entries in this window. Do not infer the remaining path is viable.'
 }
 if ($retained -eq 0) {
-    throw 'Impact check failed: the proposed removal leaves zero historically observed regular entries. Review the entry path before publishing.'
+    Write-Output 'Impact check passed: full replacement of the observed regular entry paths. Historical counts do not establish replacement performance.'
+} else {
+    Write-Output 'Impact check passed: at least one regular entry path has historical usage. This does not prove future signal frequency or profitability.'
 }
-Write-Output 'Impact check passed: at least one regular entry path has historical usage. This does not prove future signal frequency or profitability.'

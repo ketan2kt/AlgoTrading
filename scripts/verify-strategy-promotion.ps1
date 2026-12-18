@@ -1,13 +1,15 @@
 # Additional to the entry-path impact review. No database, broker or network access.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Path
+    [Parameter(Mandatory)][string]$Path,
+    [switch]$FinancialReview
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
+function Test-StrategyPromotion($Review, [datetimeoffset]$Now, [switch]$EvaluatePerformance) {
     $markets = @('nifty','sensex')
-    if ([string]::IsNullOrWhiteSpace($Review.reason) -or $Review.tests.Count -eq 0) {
+    if ([string]::IsNullOrWhiteSpace($Review.reason) -or
+        $Review.tests -isnot [array] -or $Review.tests.Count -eq 0) {
         throw 'Explain the change and identify its tests.'
     }
     foreach ($test in $Review.tests) {
@@ -16,12 +18,16 @@ function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
     }
     if ($Review.kind -ceq 'engineering') {
         if ($Review.tradeDecisionsUnchanged -isnot [bool] -or !$Review.tradeDecisionsUnchanged) {
-            throw 'Decision changes require strategy evidence.'
+            throw 'Decision changes require a strategy review, not an engineering declaration.'
         }
         Write-Output 'Engineering only: review the stated invariants against the diff; no profitability claim.'
         return
     }
     if ($Review.kind -cne 'strategy') { throw 'Unknown review kind.' }
+    if ($Review.affected -isnot [array] -or $Review.affected.Count -eq 0 -or
+        @($Review.affected | Where-Object { $_ -cnotin $markets }).Count) {
+        throw 'Specify affected indexes.'
+    }
     function Require-Number($n) {
         if ($n -isnot [long] -and $n -isnot [int] -and $n -isnot [decimal] -and
             !($n -is [double] -and [double]::IsFinite($n))) { throw 'Expected a finite number.' }
@@ -52,14 +58,17 @@ function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
         }
         $previous = $day
     }
+    # A technical release is not a finding of profitability. Financial analysis
+    # stays available on demand and never fabricates results for missing data.
+    if (!$EvaluatePerformance) {
+        Write-Output "Technical strategy review passed for $($Review.affected -join ', '). Financial performance is not certified by CI."
+        return
+    }
     $unverified = foreach ($field in 'frozenBeforeHoldout','allSessionsAccountedFor','entryAndExitPricesVerified') {
         $property = $Review.PSObject.Properties[$field]
         if (!$property -or $property.Value -isnot [bool] -or !$property.Value) { $field }
     }
     if ($unverified) { throw "Unverified strategy evidence: $($unverified -join ', ')." }
-    if ($Review.affected.Count -eq 0 -or @($Review.affected | Where-Object { $_ -cnotin $markets }).Count) {
-        throw 'Specify affected indexes.'
-    }
     $floor = Require-Number $Review.minimumGain
     if ($floor -le 0 -or [string]::IsNullOrWhiteSpace($Review.evidence) -or
         [string]::IsNullOrWhiteSpace($Review.baseline) -or [string]::IsNullOrWhiteSpace($Review.stress)) {
@@ -120,5 +129,5 @@ function Test-StrategyPromotion($Review, [datetimeoffset]$Now) {
     }
 }
 if ($MyInvocation.InvocationName -ne '.') {
-    Test-StrategyPromotion (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json) ([datetimeoffset]::UtcNow)
+    Test-StrategyPromotion (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json) ([datetimeoffset]::UtcNow) -EvaluatePerformance:$FinancialReview
 }

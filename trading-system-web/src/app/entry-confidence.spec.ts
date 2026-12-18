@@ -5,7 +5,7 @@ const at='2026-12-17T04:00:00Z';
 const value=(score:number,profile='Intraday'):EntryConfidence=>({
   version:'v1',profile,score,capturedAtUtc:at,coverage:85,
   factors:[{name:'Direction',weight:85,points:Math.round(.85*score),evidence:'Bullish'},
-    {name:'Pressure',weight:15,points:null,evidence:'Not available at entry'}]
+    {name:'Premium response',weight:15,points:null,evidence:'Not available at entry'}]
 });
 
 describe('entry confidence',()=>{
@@ -43,6 +43,6 @@ describe('entry confidence',()=>{
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('summary').textContent).toContain('0/100');
     expect(fixture.nativeElement.textContent).toContain('85% evidence');
-    expect(fixture.nativeElement.textContent).toContain('Pressure —');
+    expect(fixture.nativeElement.textContent).toContain('Premium response —');
   });
 });

@@ -26,11 +26,6 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     private readonly ConcurrentDictionary<string, GrowwQuoteRequest> identities = new(StringComparer.Ordinal);
     private Dictionary<string, JsonElement> catalog = new(StringComparer.Ordinal);
     private DateOnly catalogDate;
-    private SensexPressureChain? sensexOptions;
-    internal SensexPressureChain? SensexOptions
-    {
-        get { lock (catalogSnapshotLock) return catalogDate == Today ? sensexOptions : null; }
-    }
     private DateTimeOffset nextQuoteAt;
     private long retryNotBeforeTicks;
     private readonly ConcurrentDictionary<string, (DateTimeOffset At, DateTimeOffset Requested, GrowwHistoricalCandles Data)> histories = new();
@@ -289,8 +284,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         }
         token.ThrowIfCancellationRequested();
         if (date != Today || mapped.Count == 0) throw new InvalidDataException("No current Upstox catalog.");
-        var options = SensexPressureChain.FromCatalog(date, mapped.Values);
-        lock (catalogSnapshotLock) { catalog = mapped; catalogDate = date; sensexOptions = options; }
+        lock (catalogSnapshotLock) { catalog = mapped; catalogDate = date; }
         histories.Clear(); chains.Clear();
         foreach (var key in requested.Where(x => clock.GetUtcNow() - x.Value > TimeSpan.FromMinutes(1)).Select(x => x.Key))
         { requested.TryRemove(key, out _); identities.TryRemove(key, out _); }

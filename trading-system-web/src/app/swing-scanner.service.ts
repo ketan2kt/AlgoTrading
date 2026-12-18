@@ -10,12 +10,13 @@ export interface SwingScannerRow {
   entryPlan:null | {maximumPendingSessions:number; maximumPremiumRise:number; lastEntryTime:string; preserveDecisionStop:boolean};
 }
 export interface SwingScannerBoard {
+  session?:null|{closedAt:string;status:string;setup:string|null;pick:SwingScannerRow|null};
   market:SwingMarket; checkedAt:string; asOf:string|null; status:string; setup:string|null;
   underlyingInvalidation:number|null; rows:SwingScannerRow[]; universeCount:number; evaluatedCount:number; notes:string[];
 }
 export interface SwingAutomationView {
   state:{market:SwingMarket;status:string;detail:string;checkedAt:string;scan:SwingScannerBoard|null;
-    pending:null|{signalDate:string;contract:SwingScannerRow;reference:number|null;decisionFloor:number|null;sessions:number;setup:string}};
+    pending:null|{signalDate:string;contract:SwingScannerRow;reference:number|null;decisionFloor:number|null;sessions:number;setup:string;sessionClose?:string|null}};
   positions:SwingPosition[];
 }
 export interface SwingPosition {

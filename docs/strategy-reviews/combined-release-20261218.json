@@ -1,0 +1,17 @@
+{
+  "kind": "strategy",
+  "reason": "Replace regular Sensex CE/PE momentum and peer entries with failed-break retests and defended trend pullbacks. Remove pressure as an entry, delay and fill input on both indexes and remove its feeds and UI. Include Swing Scanner session entries for Nifty and Sensex.",
+  "affected": ["nifty", "sensex"],
+  "tests": [
+    "tests/TradingSystem.UnitTests/SensexLevelEntryPolicyTests.cs",
+    "tests/TradingSystem.UnitTests/HistoricalSensexSignalPolicyTests.cs",
+    "tests/TradingSystem.UnitTests/EntryConfidenceTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Minutes.cs",
+    "tests/TradingSystem.UnitTests/SwingSessionTests.cs",
+    "tests/TradingSystem.IntegrationTests/SwingAutomationPersistenceTests.cs"
+  ],
+  "baseline": "a1dd555609b6dfb62cab89e23105104d8a6a41fd",
+  "financialStatus": "UNVERIFIED",
+  "limitations": "No verified combined after-cost or unseen-period result. The Sensex feasibility check used synthetic option quotes, the Nifty ledger label does not isolate pressure timing, and the swing-only research has incomplete prices. No changes to arming, stop settings or exit thresholds.",
+  "relatedResearch": "docs/strategy-reviews/research/swing-session-20261217.json"
+}

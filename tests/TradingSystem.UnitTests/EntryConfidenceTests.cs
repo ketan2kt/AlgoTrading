@@ -13,7 +13,7 @@ public sealed class EntryConfidenceTests
     [InlineData("nifty", Direction.Sell)]
     [InlineData("sensex", Direction.Buy)]
     [InlineData("sensex", Direction.Sell)]
-    public void MeasuresPressureOnThesisSideAndUsesOnlyQualifiedEvidence(string market, Direction side)
+    public void IntradayScoresUseOnlyRemainingEvidence(string market, Direction side)
     {
         var structure = new MarketStructureQualitySnapshot(MarketStructureQualityState.CleanTrend,
             side, .7m, .2m, .8m, .6m, 1.2m, .8m, true, []);
@@ -21,21 +21,14 @@ public sealed class EntryConfidenceTests
             IntradayMarketStateV2.BearTrend, side, .9m, .7m, .1m, .2m, .6m, 1m, .6m, []);
         var premium = new PremiumResponseResult(new(At, 20, 5, market == "nifty" ? "NSE" : "BSE"),
             "Groww", 100, 110, null);
-        var frame = new PressureWindow("Upstox","FUT", At, At.AddSeconds(-1),
-            side == Direction.Buy ? 70 : 30, 50, 50, 50, 30, 90, 1, "High") { Market = market };
-        EntryConfidence Score(PressureWindow p) => EntryConfidenceReview.Intraday(market, At, At, side,
-            structure, state, p, premium, 100, 90, 110, 200, 99.9m, 100);
-        var aligned = Score(frame);
+        var aligned = EntryConfidenceReview.Intraday(market, At, At, side,
+            structure, state, premium, 100, 90, 110, 200, 99.9m, 100);
         Assert.Equal(100, aligned.Coverage);
-        Assert.Equal(7, aligned.Factors.Count);
-        Assert.Equal(15, aligned.Score - Score(frame with { Buy = 100 - frame.Buy }).Score);
-        foreach (var missing in new[] { frame with { EndUtc = At.AddMinutes(1) }, frame with { Samples = 1 },
-            frame with { Market = market == "nifty" ? "sensex" : "nifty" } })
-        {
-            var result = Score(missing);
-            Assert.Equal(85, result.Coverage);
-            Assert.Null(result.Factors.Single(f => f.Name == "Pressure").Points);
-        }
+        Assert.Equal(6, aligned.Factors.Count);
+        var missing = EntryConfidenceReview.Intraday(market, At, At, side,
+            structure, state, null, 100, 90, 110, 200, 99.9m, 100);
+        Assert.Equal(82, missing.Coverage);
+        Assert.Null(missing.Factors.Single(f => f.Name == "Premium response").Points);
         Assert.Equal(aligned.ToJson(), EntryConfidence.Read(aligned.ToJson())?.ToJson());
     }
 

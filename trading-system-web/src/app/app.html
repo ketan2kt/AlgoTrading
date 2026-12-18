@@ -349,10 +349,6 @@
                 <small class="desk-previous-close" [attr.title]="'Last recorded regular-session closing candle · ' + (quote.previousDate || 'unavailable')">Prev close <b>{{quote.previousClose !== null ? (quote.previousClose | number:'1.2-2') : '—'}}</b></small>
                 @if (!quote.fresh) { <small class="desk-quote-status">{{quote.price === null ? 'Waiting for session price' : 'Last recorded · not live'}}</small> }
               }
-              @if (selectedMarket && selectedMarket !== 'natural-gas') {
-                <app-futures-pressure [market]="selectedMarket" [minutes]="chartTimeframeMinutes"
-                  [now]="marketClockNow" [quote]="view.indexQuote" />
-              }
             </div>
             <div class="desk-session-summary">
               <span>Session P&amp;L <strong [class.good]="(displaySessionNet(view) ?? 0) > 0" [class.bad]="(displaySessionNet(view) ?? 0) < 0">{{displaySessionNet(view)==null ? 'Awaiting fresh quote' : '₹'+(displaySessionNet(view) | number:'1.0-0')}}</strong></span>
@@ -888,9 +884,6 @@
                       }
                     }
                   </details>
-                }
-                @if (a.pressureReview?.length) {
-                  <details class="daily-analysis-section"><summary>Market pressure · entry timing</summary><app-daily-pressure-review [rows]="a.pressureReview ?? []" /></details>
                 }
                 <details class="daily-analysis-section"><summary>Profit protection · entry and exit review</summary><app-daily-profit-review [report]="a" /></details>
                 <details class="daily-analysis-section daily-analysis-flags"><summary>Entry decisions · review flags · data quality @if(a.telemetryWarnings.length){<strong> · {{a.telemetryWarnings.length}} warnings</strong>}</summary>

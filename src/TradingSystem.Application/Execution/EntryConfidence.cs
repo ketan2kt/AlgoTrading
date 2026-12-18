@@ -38,8 +38,9 @@ public static class EntryConfidenceReview
     // Normalise only over observed inputs. Publish the denominator as evidence coverage.
     private static EntryConfidence Build(string profile, DateTimeOffset at, params ConfidenceFactor[] factors)
     {
-        var coverage = factors.Where(f => f.Points.HasValue).Sum(f => f.Weight);
-        var score = (int)decimal.Round(100m * factors.Sum(f => f.Points ?? 0) / coverage, 0, MidpointRounding.AwayFromZero);
+        var observed = factors.Where(f => f.Points.HasValue).Sum(f => f.Weight);
+        var score = (int)decimal.Round(100m * factors.Sum(f => f.Points ?? 0) / observed, 0, MidpointRounding.AwayFromZero);
+        var coverage = (int)decimal.Round(100m * observed / factors.Sum(f => f.Weight), 0, MidpointRounding.AwayFromZero);
         return new("v1", profile, at.ToUniversalTime(), score, coverage, factors);
     }
 
@@ -50,7 +51,7 @@ public static class EntryConfidenceReview
 
     public static EntryConfidence Intraday(string market, DateTimeOffset at, DateTimeOffset candleEnd,
         Direction side, MarketStructureQualitySnapshot? structure, MarketStateAssessmentV2? state,
-        PressureWindow? pressure, PremiumResponseResult? premium, decimal entry, decimal stop,
+        PremiumResponseResult? premium, decimal entry, decimal stop,
         decimal target, int units, decimal? bid, decimal? ask, decimal? roomAtr = null)
     {
         var chart = structure is { State: not MarketStructureQualityState.Unavailable } ? structure : null;
@@ -59,17 +60,12 @@ public static class EntryConfidenceReview
         var maturity = chart?.MoveMaturityAtr ?? context?.MoveMaturityAtr;
         var room = chart?.RoomToRiskRatio;
         var quality = chart?.TrendQuality ?? context?.DirectionalEfficiency;
-        decimal? sidePressure = pressure != null && pressure.QualifiedAt(candleEnd) &&
-            (pressure.Market == null || pressure.Market == market) && candleEnd <= at &&
-            at - candleEnd <= FuturesPressureEntryPolicy.Validity
-            ? side == Direction.Buy ? pressure.Buy : 100 - pressure.Buy : null;
         var response = premium is { Unavailable: null, Window.RequiredGain: > 0m } &&
             premium.Window.EndUtc == candleEnd && candleEnd <= at ? premium.Gain / premium.Window.RequiredGain : null;
         return Build("Intraday", at,
             Factor("Direction & structure", 20, bias == null ? null : bias == side ? .5m + quality / 2 : 0m,
                 $"{(side == Direction.Buy ? "CE" : "PE")} vs {bias} bias · quality {quality:P0}"),
             Factor("Entry timing", 15, 1m - maturity / 3m, $"Move already travelled {maturity:F2} ATR"),
-            Factor("Pressure", 15, (sidePressure - 35m) / 30m, $"{sidePressure:F0}% on the trade side · {pressure?.Provider}"),
             room.HasValue
                 ? Factor("Room to next level", 15, room / 1.5m, $"{room:F2}R to opposing structure")
                 : Factor("Room to next level", 15, roomAtr / 1.5m, $"{roomAtr:F2} ATR to opposing structure"),

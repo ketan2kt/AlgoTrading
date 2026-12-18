@@ -8,10 +8,9 @@ using TradingSystem.Application.MarketData;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-// The display cache is not an input to trading. At ingress only, forward
-// authentic timestamped Groww index marks separately to pressure.
+// The display cache is not an input to trading.
 // Never polls, changes provider selection, or advances trading/capture clocks.
-internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock, WorkspaceFuturesPressureCache? pressure = null) : IWorkspaceIndexQuoteSink
+internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock) : IWorkspaceIndexQuoteSink
 {
     private readonly ConcurrentDictionary<string, WorkspaceIndexQuote> latest = new();
     private readonly Dictionary<string, Channel<bool>> changes = MarketWorkspaceRefreshQueue.Markets
@@ -23,9 +22,6 @@ internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock, WorkspaceFutu
         var market = request.Segment == "CASH" ? (request.Exchange, request.TradingSymbol) switch
         { ("NSE", "NIFTY") => "nifty", ("BSE", "SENSEX") => "sensex", _ => null } : null;
         var native = GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds);
-        if (market == "sensex" && quote.Source == "Groww" && native is { } stamp &&
-            receivedAtUtc <= clock.GetUtcNow())
-            pressure?.SensexSpot(new(market, quote.LastPrice, quote.Source, stamp, receivedAtUtc));
         if (market is not null && (native ?? quote.ObservedAtUtc) is { } source)
             Observe(market, quote.LastPrice, quote.Source, source, receivedAtUtc);
     }
@@ -40,15 +36,7 @@ internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock, WorkspaceFutu
             source > old.SourceAtUtc || source == old.SourceAtUtc && received > old.ReceivedAtUtc ? value : old);
         if (ReferenceEquals(stored, value)) channel.Writer.TryWrite(true);
     }
-    public WorkspaceIndexQuote? Read(string market)
-    {
-        var quote = latest.GetValueOrDefault(market);
-        return quote == null || pressure == null ? quote : quote with
-        {
-            FuturesPressure = pressure.Read(market),
-            BookPressure = pressure.BookReadings(market)
-        };
-    }
+    public WorkspaceIndexQuote? Read(string market) => latest.GetValueOrDefault(market);
     internal ChannelReader<bool> Changes(string market) => changes[market].Reader;
 }
 

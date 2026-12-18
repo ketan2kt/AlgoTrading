@@ -23,24 +23,6 @@ export type StopComparisonRow={paperAt:string|null;paperStop:number|null;paperQu
 export type LivePnlComparison={status:string;reason:string;closedUnits:number|null;liveGross:number|null;estimatedCharges:number|null;estimatedNet:number|null;matchedPaperGross:number|null;executionDifference:number|null;entryDifference:number|null;exitDifference:number|null};
 export type DailyLivePnlSummary={confirmed:number;comparable:number;paperOnly:number;notFilled:number;open:number;incomplete:number;confirmedGrossSubtotal:number|null;estimatedNetSubtotal:number|null;matchedPaperGrossSubtotal:number|null;matchedExecutionDifference:number|null};
 export type ExecutionReviewRow={pnl?:LivePnlComparison|null;tradeId:string;market:string;symbol:string;intentStatus:string;finding:string;entryRoute?:string|null;observedAtUtc:string|null;paperToIntentSeconds:number|null;intentToSubmittedSeconds:number|null;stopHistory?:StopComparisonRow[]};
-export type PressureTrial = {
-  atUtc: string; side: string; status: string; symbol?: string|null; units?: number|null;
-  earlierNet?: number|null; laterNet?: number|null; earlierAtUtc?: string|null;
-  laterAtUtc?: string|null; endAtUtc?: string|null; source?: string|null;
-  overlapSymbol?: string|null; overlapNet?: number|null;
-};
-export type PressureReview = {
-  feedDetails?: {provider:string;state:string;count:number;lastBlockedMinuteEndUtc?:string|null;lastDetail?:string|null}[]; lateScans?:number|null;
-  feedChecks?: number; upstoxReady?: number; growwReady?: number; growwRescues?: number; optionRescues?: number;
-  bookChecks?: number; bookScans?: number;
-  feedOnlyChecks?: number; feedOnlyReady?: number;
-  deferredBreaks?: number; earlyEntries?: number; earlyEntryNet?: number;
-  market: string; scans: number; ratedScans: number; backupScans: number;
-  closedTrades: number; ratedTrades: number; actualNet: number; omissionNet: number|null;
-  actualDrawdown: number; omissionDrawdown: number|null; avoidedLosses: number; missedProfits: number;
-  entries: {tradeId: string; symbol: string; atUtc: string; action: string; reason: string; net: number}[];
-  turns: PressureTrial[];
-};
 export type DailyEngineHealth = {
   market: string; status: string; coverageWarning: string|null; observations: number;
   issues: {engine:string; phase:string; code:string; description:string; count:number;
@@ -58,7 +40,7 @@ export interface StrategyReview {
     advisoryFraction:number|null; approvedUnits:number|null; filledUnits:number|null;
     plannedRisk:number|null; sizeStatus:string; closedNet:number|null; fullSizeDespiteSuggestion:boolean}[];
 }
-export type DailyDiagnostics={swingConfidence?:import('./entry-confidence').SwingConfidence[];strategyReview?:StrategyReview|null;engineHealth?:DailyEngineHealth[];pressureReview?:PressureReview[];capitalSummary?:DailyCapitalSummary|null;profitReview?:DailyProfitReview|null;timeline?:SessionTimeline|null;livePnl?:DailyLivePnlSummary|null;executionReview?:ExecutionReviewRow[];tradingDate:string;market:string;generatedAtUtc:string;summary:{informationalDecisionCount?:number;noSetupDecisionCount?:number;mirroredDecisionCount?:number;decisionCount:number;acceptedDecisionCount:number;rejectedDecisionCount:number;completedTradeCount:number;openTradeCount:number;wins:number;losses:number;grossPnl:number;costs:number;netRealisedPnl:number;outcomes:Record<string,number>;lastCandleAtUtc:string|null};decisions:{market:string;source:string;candleTimeUtc:string;outcome:string;confidence:number;regime:string|null;bias:string|null;price:number|null;evidenceJson:string;signalId:string|null}[];trades:DailyDiagnosticsTrade[];systemEvents:{occurredAtUtc:string;severity:string;eventType:string;message:string;detailsJson:string|null}[];telemetryWarnings:string[];feeds:{provider:string;isAvailable:boolean;errorCode:string|null;lastSuccessAtUtc:string|null}[]};
+export type DailyDiagnostics={swingConfidence?:import('./entry-confidence').SwingConfidence[];strategyReview?:StrategyReview|null;engineHealth?:DailyEngineHealth[];capitalSummary?:DailyCapitalSummary|null;profitReview?:DailyProfitReview|null;timeline?:SessionTimeline|null;livePnl?:DailyLivePnlSummary|null;executionReview?:ExecutionReviewRow[];tradingDate:string;market:string;generatedAtUtc:string;summary:{informationalDecisionCount?:number;noSetupDecisionCount?:number;mirroredDecisionCount?:number;decisionCount:number;acceptedDecisionCount:number;rejectedDecisionCount:number;completedTradeCount:number;openTradeCount:number;wins:number;losses:number;grossPnl:number;costs:number;netRealisedPnl:number;outcomes:Record<string,number>;lastCandleAtUtc:string|null};decisions:{market:string;source:string;candleTimeUtc:string;outcome:string;confidence:number;regime:string|null;bias:string|null;price:number|null;evidenceJson:string;signalId:string|null}[];trades:DailyDiagnosticsTrade[];systemEvents:{occurredAtUtc:string;severity:string;eventType:string;message:string;detailsJson:string|null}[];telemetryWarnings:string[];feeds:{provider:string;isAvailable:boolean;errorCode:string|null;lastSuccessAtUtc:string|null}[]};
 @Injectable({providedIn:'root'})
 export class PaperReportService {
   private readonly http=inject(HttpClient);

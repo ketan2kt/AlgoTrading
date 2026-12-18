@@ -4,7 +4,7 @@ using TradingSystem.Domain.Trading;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-// Same fixed equity panel as the historical study, not futures trade pressure.
+// Fixed equity volume panel for Nifty peer-turn absorption.
 // The first five are HDFC Bank, ICICI Bank, SBI, Axis and Kotak. The rest are
 // Reliance, Infosys, TCS, L&T and Bharti Airtel. No stock is ever an order target.
 internal sealed class PeerTurnVolumeCache(TimeProvider clock)
@@ -48,42 +48,6 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
     {
         internal string Reason => FormattableString.Invariant(
             $"Peer-turn absorption: {(Rejected ? "failed break" : "clear")}; heavy volume {First}/{Count}, {Last}/{Count} across the final two minutes.");
-    }
-
-    // Independent breadth, never inferred transaction volume. Require the
-    // same names to confirm over both one and five completed minutes.
-    internal readonly record struct MissingBar(string Symbol, DateTimeOffset EndUtc, string Cause);
-    private static readonly string[] Symbols =
-        ["HDFCBANK", "ICICIBANK", "SBIN", "AXISBANK", "KOTAKBANK", "RELIANCE", "INFY", "TCS", "LT", "BHARTIARTL"];
-
-    internal (int Votes, int Core)? SensexVotes(DateTimeOffset end, int direction, out MissingBar? missing)
-    {
-        missing = null;
-        var now = clock.GetUtcNow();
-        if (direction is not (-1 or 1) || now < end || now - end > FuturesPressureEntryPolicy.Validity) return null;
-        int votes = 0, core = 0;
-        lock (sync)
-        {
-            for (var i = 0; i < Keys.Count; i++)
-            {
-                var series = volumes[Keys[i]];
-                for (var j = 1; j <= 6; j++)
-                {
-                    var open = end.AddMinutes(-j);
-                    var found = series.TryGetValue(open, out var bar);
-                    if (found && bar is { Volume: > 0, Close: > 0 }) continue;
-                    missing = new(Symbols[i], open.AddMinutes(1), !found ? "MissingStockBar" :
-                        bar.Close == null && bar.Volume > 0 ? "MissingStockClose" : "ConflictingStockBar");
-                    return null;
-                }
-                var latest = series[end.AddMinutes(-1)].Close!.Value;
-                if (Math.Sign(latest - series[end.AddMinutes(-2)].Close!.Value) != direction ||
-                    Math.Sign(latest - series[end.AddMinutes(-6)].Close!.Value) != direction) continue;
-                votes++;
-                if (i is 0 or 1 or 5) core++; // HDFC Bank, ICICI Bank, Reliance
-            }
-        }
-        return (votes, core);
     }
 
     internal Reading? Read(string market, string route, IReadOnlyList<StrategyPriceBar> bars, Direction direction)

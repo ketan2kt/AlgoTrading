@@ -15,23 +15,19 @@ public sealed record HistoricalSensexSignalDecision(
 
 // Counterfactual normal Sensex discovery on an as-of clock. Every mathematical
 // policy is the production policy; no original trade is used as a candidate.
-// The prior-session thesis must be supplied when it existed in production.
+// The prior-session thesis is retained only for historical manifest compatibility.
 public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
     DateOnly tradingDate, string futuresSymbol, HistoricalSensexEntrySettings settings,
     IReadOnlyList<NiftyOptionContractCandidate> contracts,
     PersistentDirectionalThesisV1? priorSessionThesis = null) : IHistoricalReplayPortfolioPolicy
 {
     private static readonly TimeSpan IndiaOffset = TimeSpan.FromHours(5.5);
-    private readonly object thesisCacheGate = new();
-    private StrategyPriceBar[] cachedThesisBars = [];
-    private SensexFutureVolumeBar[] cachedThesisVolumes = [];
-    private PersistentDirectionalThesisV1? cachedThesis;
     private SensexContinuationHold? continuationHold;
     public bool ProductionPolicyParityVerified => settings.IntervalSeconds is 60 or 300;
     public string? ObservedInputClockVersion => HistoricalObservedEvaluation.ClockVersion;
-    public string CodeVersion => "sensex-normal-entry-v10-causal-profitable-reset/" + SensexStalledTrendEntryPolicy.Version +
+    public string CodeVersion => "sensex-normal-entry-v11-levels/" + SensexStalledTrendEntryPolicy.Version +
         "/" + SensexWeakRetryEntryPolicy.Version + "/" + SensexMaturePullbackConfirmationPolicy.Version +
-        "/" + OptionRiskBudgetPolicy.Version + "/" + SensexEntrySelectionPolicy.Version +
+        "/" + OptionRiskBudgetPolicy.Version + "/" + SensexLevelEntryPolicy.Version +
         "/" + MorningOpeningContextPolicy.Version + "/" + SensexContinuationEntryPolicy.Version + "/" + SensexBreakoutAtFill.Version;
     public string ConfigurationManifest => JsonSerializer.Serialize(new
     {
@@ -73,21 +69,15 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
             Math.Min(21, bars.Length));
         var state = MarketStateRouterV2.Analyze(bars, confirmation.Vwap, fast, slow);
         var lifecycle = SensexSetupLifecyclePolicy.Evaluate(bars);
-        var momentum = IndexMomentumBreakoutPolicy.Evaluate(session.Select(value =>
-            new Candle(CandleId(value.OpenTimeUtc), underlyingInstrumentId, value.OpenTimeUtc,
-                value.IntervalSeconds, value.Open, value.High, value.Low, value.Close,
-                value.Volume, "HistoricalReplay", value.OpenInterest)).ToArray());
-        var thesis = ReconstructThesis(bars, futures);
         var previous = frame.Market.CompletedBars.Where(value => value.Symbol == "SENSEX" &&
                 value.IntervalSeconds == settings.IntervalSeconds && value.OpenTimeUtc < bars[0].OpenTimeUtc)
             .OrderByDescending(value => value.OpenTimeUtc).Take(2500)
             .GroupBy(value => DateOnly.FromDateTime(value.OpenTimeUtc.ToOffset(IndiaOffset).DateTime))
             .OrderByDescending(value => value.Key).Take(5).SelectMany(value => value)
             .OrderBy(value => value.OpenTimeUtc).Select(ToBar).ToArray();
-        var selection = SensexEntrySelectionPolicy.Evaluate(new(momentum.Direction,
-            momentum.Confidence, "Index momentum breakout", momentum.Reasons), bars,
-            lifecycle, thesis, state, confirmation.Vwap, fast, slow, frame.OpenPositions.Count > 0,
-            s=>SensexEntryOpportunityReadiness.Assess(s,bars,previous,lifecycle,confirmation.Vwap,settings.IntervalSeconds,now));
+        var selection = SensexLevelEntryPolicy.Select(bars, settings.IntervalSeconds, frame.OpenPositions.Count > 0,
+            state.Confidence, s => SensexEntryOpportunityReadiness.Assess(
+                s, bars, previous, lifecycle, confirmation.Vwap, settings.IntervalSeconds, now));
         if (selection.Candidate.Direction is not { } direction) return new([], "NoSignal");
         if (settings.IntervalSeconds == 60 && SensexContinuationEntryPolicy.BlocksRetry(
             continuationHold, selection.Candidate.Strategy, direction, bars))
@@ -221,40 +211,6 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
         };
     }
 
-    // Memoize only an identical causal prefix, never an unqualified "last state".
-    // Backward clocks, corrected candles and late/revised futures volumes rebuild
-    // from the original prior thesis. Portfolio state is deliberately not cached.
-    private PersistentDirectionalThesisV1? ReconstructThesis(StrategyPriceBar[] bars,
-        HistoricalReplayBar[] futures)
-    {
-        var volumes = futures.Where(value => value.OpenTimeUtc <= bars[^1].OpenTimeUtc)
-            .Select(value => new SensexFutureVolumeBar(value.OpenTimeUtc, value.Volume)).ToArray();
-        lock (thesisCacheGate)
-        {
-            var canExtend = cachedThesisBars.Length >= 12 && bars.Length >= cachedThesisBars.Length &&
-                bars.Take(cachedThesisBars.Length).SequenceEqual(cachedThesisBars) &&
-                volumes.TakeWhile(value => value.OpenTimeUtc <= cachedThesisBars[^1].OpenTimeUtc)
-                    .SequenceEqual(cachedThesisVolumes);
-            var thesis = canExtend ? cachedThesis : priorSessionThesis;
-            var first = canExtend ? cachedThesisBars.Length + 1 : 12;
-            var opening = bars.Take(3).ToArray();
-            for (var count = first; count <= bars.Length; count++)
-            {
-                var prefix = bars.Take(count).ToArray();
-                var confirmation = SensexFutureConfirmationPolicy.Evaluate(prefix,
-                    volumes.TakeWhile(value => value.OpenTimeUtc <= prefix[^1].OpenTimeUtc).TakeLast(40).ToArray(),
-                    settings.IntervalSeconds);
-                if (!confirmation.Ready) continue;
-                thesis = PersistentDirectionalThesisAnalyzerV1.Analyze(prefix, confirmation.Vwap,
-                    opening.Max(value => value.High), opening.Min(value => value.Low), thesis);
-            }
-            cachedThesisBars = bars.ToArray();
-            cachedThesisVolumes = volumes;
-            cachedThesis = thesis;
-            return thesis;
-        }
-    }
-
     private SensexFutureConfirmation Confirmation(HistoricalReplayBar[] session,
         HistoricalReplayBar[] futures) => SensexFutureConfirmationPolicy.Evaluate(session.Select(ToBar).ToArray(),
         futures.Where(value => value.OpenTimeUtc <= session[^1].OpenTimeUtc).TakeLast(40)
@@ -265,13 +221,6 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
         strategy.StartsWith("Expansion Pair|", StringComparison.Ordinal) || strategy.StartsWith("PaperOnly|Pyramid|", StringComparison.Ordinal);
     private static StrategyPriceBar ToBar(HistoricalReplayBar bar) => new(bar.OpenTimeUtc,
         bar.Open, bar.High, bar.Low, bar.Close);
-    private Guid CandleId(DateTimeOffset at)
-    {
-        var bytes = underlyingInstrumentId.ToByteArray();
-        BitConverter.GetBytes(at.UtcTicks).CopyTo(bytes, 0);
-        bytes[15] = 1;
-        return new Guid(bytes);
-    }
     private static decimal Atr(HistoricalReplayBar[] bars) => bars.Skip(1).Select((bar, index) =>
         Math.Max(bar.High - bar.Low, Math.Max(Math.Abs(bar.High - bars[index].Close),
             Math.Abs(bar.Low - bars[index].Close)))).DefaultIfEmpty(0m).Average();

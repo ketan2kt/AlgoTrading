@@ -7,6 +7,7 @@ public interface ISwingScanDataSource
     Task<IReadOnlyList<SwingDay>> IndexDaysAsync(string market, DateOnly through, CancellationToken token);
     Task<IReadOnlyList<SwingContract>> ContractsAsync(string market, CancellationToken token);
     Task<SwingDay?> ContractDayAsync(string key, DateOnly sessionDate, CancellationToken token);
+    Task<IReadOnlyList<SwingMinute>> SessionMinutesAsync(string market, string? contractKey, CancellationToken token);
 }
 
 public sealed record SwingScannerRow(string Contract, string Right, decimal Strike, DateOnly Expiry,
@@ -27,6 +28,7 @@ public sealed record SwingScannerBoard(string Market, DateTimeOffset CheckedAt, 
     public IReadOnlyList<DateOnly> SessionDates { get; init; } = [];
     public decimal? LastIndexClose { get; init; }
     public IReadOnlyList<SwingDay> CompletedDays { get; init; } = [];
+    public SwingSessionScan? Session { get; init; }
 }
 
 // Bounded daily discovery, one scan at a time, cached for 15 minutes. No broker subscriptions.
@@ -91,5 +93,30 @@ public sealed class SwingScannerBoardService(ISwingScanDataSource source, TimePr
         finally { gate.Release(); }
 
     }
+    // Outside the daily cache lock: neither a slow option nor another index may hold up management.
+    public async Task<SwingSessionScan> ReadSessionAsync(SwingScannerBoard board, DateTimeOffset end, CancellationToken token)
+    {
+        if (!SwingSessionPolicy.Fresh(end, clock.GetUtcNow()) || !source.Enabled ||
+            board.Status is "Stale" or "Unavailable" || board.CompletedDays.Count < 20 ||
+            board.AsOf != board.CompletedDays[^1].Date || !SwingOpportunityScanner.Markets.Contains(board.Market))
+            return new(end, "Unavailable");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        var minutes = await source.SessionMinutesAsync(board.Market, null, ct);
+        var bars = SwingSessionPolicy.IndexBars(minutes, end);
+        if (bars.Length == 0) return new(end, "MissingIndex");
+        var signal = SwingSessionPolicy.Detect(board.Market, board.CompletedDays, bars);
+        if (signal is null) return new(end, "NoSetup");
+        var contracts = SwingSessionPolicy.Universe(signal, await source.ContractsAsync(board.Market, ct));
+        var observations = new Dictionary<SwingContract, SwingMinute[]>();
+        foreach (var contract in contracts)
+        {
+            var history = await source.SessionMinutesAsync(board.Market, contract.Key, ct);
+            observations.Add(contract, SwingSessionPolicy.OptionMinutes(history, end));
+        }
+        return SwingSessionPolicy.Rank(signal, end, observations);
+    }
+
     public void Dispose() => gate.Dispose();
 }

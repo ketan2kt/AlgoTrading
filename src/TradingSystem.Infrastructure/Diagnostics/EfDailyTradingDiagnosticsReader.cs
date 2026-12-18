@@ -621,23 +621,6 @@ internal sealed class EfDailyTradingDiagnosticsReader(
                 }
             }
         }
-        IReadOnlyList<DailyPressureReview> pressureReview = [];
-        if (!withTimeline && engineCoverage.Any(e => e.EngineKey.EndsWith(".pressure", StringComparison.Ordinal)))
-        {
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            budget.CancelAfter(TimeSpan.FromSeconds(2));
-            try
-            {
-                pressureReview = await DailyPressureReviewReader.ReadAsync(db, selectedMarketCodes,
-                    startUtc, endUtc, trades, budget.Token);
-            }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
-                ex is OperationCanceledException or TimeoutException or System.Data.Common.DbException or
-                    InvalidOperationException or System.Text.Json.JsonException or ArithmeticException)
-            {
-                warnings.Add("Pressure comparison unavailable. Ledger totals are unaffected.");
-            }
-        }
         // Swing belongs to its own ledger. Report closed swing entries separately,
         // by exit day, without changing any intraday totals, exposure or win rates.
         var swingMarkets = selectedMarketCodes.Select(code => "swing-" + code).ToArray();
@@ -667,7 +650,6 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             CapitalSummary = capitalSummary,
             StrategyReview = withTimeline ? null : DailyStrategyReviewBuilder.Build(capitalTrades,
                 entryEvidence, normalizedMarket == "ALL", missingCapitalEntries),
-            PressureReview = pressureReview,
             LivePnl = LiveFillPnl.Summarize(reviews.Select(r=>r.Pnl!)),
             ExpansionPairObservations = audits
                 .Where(value => value.Outcome == "ExpansionPair:Observation")

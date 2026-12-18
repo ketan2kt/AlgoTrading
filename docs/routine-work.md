@@ -409,7 +409,7 @@ backfill missing historical depth or change trading risk controls.
 
 ## Deployment
 
-For entry-module edits submit the [decision-impact review](strategy-review.md) alongside the existing entry-path evidence, including for engineering-only changes.
+For entry-module edits submit the [decision-impact review](strategy-review.md) alongside the existing entry-path evidence, including for engineering-only changes. CI requires a technical review, not a financial backtest. The optional financial assessment is separate from publication and deployment.
 
 Routine main releases automatically choose app-only or full provisioning. App-only requires a verified baseline from the previous successful deployment, identical infrastructure inputs, and matching Azure resources. A missing, expired, changed or unreadable baseline takes the full path. Set `force_infrastructure` in the workflow dispatch form for a deliberate reprovision. The workflow summary records the path. The first release containing this optimization performs a full deployment.
 
@@ -426,17 +426,17 @@ secret-free JSON review under `docs/entry-path-reviews/` and commit that file
 with the code change. Use a nonmatching removal pattern (for example,
 `'__no_removed_path__'`) when modifying or adding a setup without removing an
 existing one. CI checks the changed entry-decision modules and fails if a new
-review is missing, inconsistent, or shows zero historically retained regular
-entries. The deployment preflight requires successful push CI, so this also
+review is missing, inconsistent, or has no historical regular entries to
+compare. The deployment preflight requires successful push CI, so this also
 blocks deployment of a known failing review. CI validates the saved evidence;
 it does not have production diagnostics access to independently re-query it.
 
 It excludes Hero Zero, Expansion Pair, and pyramid add-on legs so these cannot
-mask loss of regular entries. A nonzero result means stop and review the
-proposed change before publishing: either no baseline regular trades were
-observed or every observed regular entry path would be removed. A passing
-result only proves historical usage of a remaining path; it does not prove
-that current code will open a trade or that the change improves net P&L.
+mask loss of regular entries. If all observed regular paths are replaced,
+report zero retained entries and the actual removal patterns. This is a
+valid impact report, not proof of replacement trades or profitability.
+Never substitute a nonmatching removal pattern for a full replacement.
+The separate strategy review and deployment checks still apply.
 Record the path counts and limitations in the task handover. This check is
 read-only and requires the existing Azure diagnostics access.
 

@@ -67,7 +67,6 @@ public sealed class GrowwReadOnlyContractTests
             CancellationToken.None);
 
         Assert.Equal(24500.25m, quote.LastPrice);
-        Assert.Equal(65, quote.LastTradeQuantity);
         Assert.Equal(2000m, quote.OpenInterest);
         Assert.Contains("exchange=NSE", captured!.RequestUri!.Query, StringComparison.Ordinal);
         Assert.Contains("segment=FNO", captured.RequestUri.Query, StringComparison.Ordinal);

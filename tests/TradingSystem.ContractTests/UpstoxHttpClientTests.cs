@@ -9,7 +9,7 @@ namespace TradingSystem.ContractTests;
 public sealed class UpstoxHttpClientTests
 {
     [Fact]
-    public async Task DisplayResolvesBothStreamsWithoutStartingCaptureOrBrokerCalls()
+    public async Task DisplayResolvesMinuteRecoveryWithoutStartingCaptureOrBrokerCalls()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -20,11 +20,8 @@ public sealed class UpstoxHttpClientTests
         services.AddSingleton<IConfiguration>(config);
         services.AddTradingSystemInfrastructure(config);
         await using var provider = services.BuildServiceProvider(validateScopes: true);
-        var standby = provider.GetRequiredService<WorkspaceFuturesStream>();
-        Assert.NotNull(provider.GetRequiredService<Infrastructure.Diagnostics.PressureShadowObserver>());
-        Assert.Same(standby, provider.GetRequiredService<IFuturesDisplaySubscriptions>());
+        Assert.NotNull(provider.GetRequiredService<SensexMinuteCache>());
         Assert.IsType<UpstoxIndexStreamTransport>(provider.GetRequiredService<IUpstoxIndexStreamTransport>());
-        Assert.Empty(standby.Subscriptions());
         Assert.DoesNotContain(services, d => d.ImplementationType == typeof(GrowwHistoricalFeedCaptureService));
     }
     [Theory]

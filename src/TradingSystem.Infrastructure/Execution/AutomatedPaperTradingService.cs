@@ -32,8 +32,7 @@ internal sealed partial class AutomatedPaperTradingService(
     TradingEngineEvidenceRecorder evidenceRecorder,
     ILogger<AutomatedPaperTradingService> logger,
     PaperDataSource? paperDataSource = null, PositionLifecycleGate? lifecycle = null,
-    ProtectionQuoteCache? protectionQuotes = null, PressureShadowObserver? pressureShadow = null,
-    WorkspaceFuturesPressureCache? futuresPressure = null, PeerTurnVolumeCache? peerVolumes = null) : BackgroundService
+    ProtectionQuoteCache? protectionQuotes = null, PeerTurnVolumeCache? peerVolumes = null) : BackgroundService
 {
     private readonly PositionLifecycleGate lifecycleGate = lifecycle ?? new();
     private string DataSource => paperDataSource?.Source ?? "Groww";
@@ -570,15 +569,10 @@ internal sealed partial class AutomatedPaperTradingService(
                         sessionBars,previousBars,now,[..alternatives,peer]);
             }
         }
-        var frame = latestCandle.IntervalSeconds == 60 ? futuresPressure?.AtClose("nifty",candleDecisionTime) : null;
-        if (strategyEvaluation.Signal == null && discovered.Signal == null && tradeState.OpenPositions.Count == 0)
-            strategyEvaluation = NiftyEntryOpportunityPolicy.OfferPressure(strategyEvaluation,strategyContext,
-                sessionBars,previousBars,timeProvider.GetUtcNow(),frame);
         if (strategyEvaluation.Signal is null && discovered.Signal is null && tradeState.OpenPositions.Count == 0)
             strategyEvaluation = NiftyEntryOpportunityPolicy.OfferFailedRebound(strategyEvaluation,
                 strategyContext, sessionBars, previousBars, timeProvider.GetUtcNow());
-        // Evaluate the selected route, not every candidate. A rejected turn must
-        // not be re-labelled as a pressure entry on this same candle.
+        // Evaluate stock-volume absorption only on the selected peer turn.
         if (strategyEvaluation.Signal is { StrategyId: NiftyPeerTurnEntryPolicy.Id } peerEntry)
         {
             var activity = peerVolumes?.Read("nifty", peerEntry.StrategyId, sessionBars, peerEntry.Direction);
@@ -586,10 +580,6 @@ internal sealed partial class AutomatedPaperTradingService(
             if (activity is { Rejected: true } rejected)
                 strategyEvaluation = new(null, [rejected.Reason]);
         }
-        var delay = FuturesPressureEntryPolicy.DelayReason(strategyEvaluation.Signal?.Opportunity,sessionBars,frame);
-        var pressureScan = pressureShadow?.Scan("nifty", instrument.Id, sessionBars,
-            latestCandle.IntervalSeconds, strategyEvaluation.Signal?.Direction, strategyEvaluation.Signal?.Opportunity, delay);
-        if (delay != null) strategyEvaluation = new(null,[delay]);
         var signal = strategyEvaluation.Signal;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);
@@ -1044,7 +1034,7 @@ internal sealed partial class AutomatedPaperTradingService(
             optionProposal = optionProposal with
             {
                 EntryConfidence = EntryConfidenceReview.Intraday("nifty", timeProvider.GetUtcNow(),
-                    candleDecisionTime, signal.Direction, shadowStructure, marketStateV2, frame,
+                    candleDecisionTime, signal.Direction, shadowStructure, marketStateV2,
                     premiumResponse, pricing.EntryPrice, decision.FinalStopLoss, decision.FinalTarget,
                     decision.ApprovedQuantity, quote.BidPrice, quote.OfferPrice)
             };
@@ -1107,15 +1097,12 @@ internal sealed partial class AutomatedPaperTradingService(
         var receiptExpired = receipt.ReceivedAtUtc > submitAt || submitAt - receipt.ReceivedAtUtc > quoteAgeLimit;
         var opportunityHeld=signal.Opportunity is not {} intent || EntryOpportunityPolicy.AllowsExecution(intent,
             submitAt,finalBars.LastOrDefault()?.Close??latestCandle.Close,finalBars);
-        var pressureHeld = signal.Opportunity?.PressureTrigger is not { } trigger ||
-            FuturesPressureEntryPolicy.StillConfirmed(signal.Opportunity,futuresPressure?.AtClose("nifty",trigger.EndUtc),submitAt);
-        if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld || receiptExpired || !pressureHeld)
+        if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld || receiptExpired)
         {
             if (finalSourceChanged) lastEvaluatedCandleUtc = null;
             var reasons = finalSourceChanged
                 ? new[] { "Paper provider changed before submission; refresh the entry inputs." }
                 : receiptExpired ? new[] {"The option quote expired before submission."}
-                : !pressureHeld ? new[] {"The early futures pressure confirmation expired or was lost before submission."}
                 : !opportunityHeld ? new[] {submitAt > signal.Opportunity!.ExpiresAtUtc
                     ? "The original entry opportunity expired before submission."
                     : "Price left the original entry opportunity's approved area."} : finalTiming.Reasons;
@@ -1130,7 +1117,6 @@ internal sealed partial class AutomatedPaperTradingService(
         }
 
         var entryReference = $"{signal.SignalId:N}-ENTRY";
-        pressureShadow?.AtEntry(pressureScan, signal.SignalId, signal.Direction);
         await broker.SubmitAsync(new BrokerOrderRequest(entryReference,
             selectedOption.InstrumentId, Direction.Buy, decision.ApprovedQuantity,
             pricing.EntryPrice), cancellationToken);

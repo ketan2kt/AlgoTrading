@@ -36,9 +36,23 @@ public sealed class HistoricalSensexSignalPolicyTests
     }
 
     [Fact]
+    public void OldMomentumWithoutAHeldLevelCannotPassDiscovery()
+    {
+        Assert.Empty(Policy().Evaluate(Frame(Session(), 31)));
+    }
+
+    [Fact]
+    public void HeldLevelStillNeedsRoomBelowAMatureHigh()
+    {
+        var nearHigh = Session(true).Select(b => b.OpenTimeUtc == Start.AddMinutes(27)
+            ? b with { High = 73010.15m } : b).ToArray();
+        Assert.Empty(Policy().Evaluate(Frame(nearHigh, 31)));
+    }
+
+    [Fact]
     public void RealSensexSetupCanPassDiscoveryAdmissionAndLaterModeledExit()
     {
-        var bars = Session();
+        var bars = Session(true);
         var signalAt = Start.AddMinutes(31);
         var policy = Policy();
         var frame = new HistoricalReplayPortfolioFrame(new(signalAt, bars,
@@ -46,6 +60,7 @@ public sealed class HistoricalSensexSignalPolicyTests
         var decision = policy.EvaluateDetailed(frame);
         Assert.True(decision.Candidates.Count == 1, decision.Outcome);
         var candidate = Assert.Single(decision.Candidates);
+        Assert.Equal(SensexLevelEntryPolicy.Pullback, candidate.Strategy);
         Assert.Equal(Direction.Buy, candidate.UnderlyingDirection);
         Assert.Equal(Contract.TradingSymbol, candidate.Symbol);
         var positionPolicy = new HistoricalMarketOptionPositionPolicy(policy, "sensex", "SENSEX",
@@ -133,20 +148,26 @@ public sealed class HistoricalSensexSignalPolicyTests
     private static ProfessionalTradeAssessmentInput Context() => new("sensex",
         ProfessionalTradeRegime.Directional, .8m, 1m, 2m, null, null, null,
         8, null, null, 0m, false, 0, true);
-    private static HistoricalReplayBar[] Session()
+    private static HistoricalReplayBar[] Session(bool heldLevel = false)
     {
         var spot = Enumerable.Range(0, 27).Select(index =>
         {
             var open = 73000m + index * .35m;
             return new HistoricalReplayBar(Start.AddMinutes(index), 60,
                 open, open + .395m, open - .15m, open + .245m) { Symbol = "SENSEX" };
-        }).Concat(new[]
+        }).Concat((heldLevel ? new[]
+        {
+            new HistoricalReplayBar(Start.AddMinutes(27), 60, 73009.65m, 73011.15m, 73009.55m, 73010.07m),
+            new HistoricalReplayBar(Start.AddMinutes(28), 60, 73010.07m, 73010.11m, 73009.73m, 73009.87m),
+            new HistoricalReplayBar(Start.AddMinutes(29), 60, 73009.87m, 73009.88m, 73009.48m, 73009.55m),
+            new HistoricalReplayBar(Start.AddMinutes(30), 60, 73009.55m, 73009.83m, 73009.53m, 73009.80m)
+        } : new[]
         {
             new HistoricalReplayBar(Start.AddMinutes(27), 60, 73009.30m, 73009.45m, 73007.50m, 73007.70m),
             new HistoricalReplayBar(Start.AddMinutes(28), 60, 73007.70m, 73008.10m, 73007.50m, 73007.95m),
             new HistoricalReplayBar(Start.AddMinutes(29), 60, 73007.95m, 73008.10m, 73007.55m, 73007.80m),
             new HistoricalReplayBar(Start.AddMinutes(30), 60, 73007.80m, 73008.80m, 73007.65m, 73008.65m)
-        }.Select(value => value with { Symbol = "SENSEX" })).ToArray();
+        }).Select(value => value with { Symbol = "SENSEX" })).ToArray();
         return spot.Concat(spot.Select(value => value with { Symbol = "SENSEX-FUT", Volume = 100 }))
             .Append(new HistoricalReplayBar(Start.AddDays(-1), 60, 72900m, 72950m, 72880m, 72920m)
                 { Symbol = "SENSEX" }).ToArray();

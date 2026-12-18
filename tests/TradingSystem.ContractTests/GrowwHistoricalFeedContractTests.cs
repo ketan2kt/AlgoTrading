@@ -123,14 +123,15 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
 
 
     [Fact]
-    public void DepthUsesSecondBestPricesRegardlessOfWireOrderAndDoesNotReplaceTop()
+    public void DepthUsesBestPricesRegardlessOfWireOrder()
     {
         var row = GrowwHistoricalFeedCodec.Decode(Envelope(5, Join(Double(1, At.ToUnixTimeMilliseconds()),
             Chunk(2, Book(97, 4)), Chunk(2, Book(99, 10)), Chunk(2, Book(98, 20)),
             Chunk(3, Book(102, 30)), Chunk(3, Book(103, 6)), Chunk(3, Book(101, 12)))), "depth", At, "NSE", "FNO");
         Assert.Equal(99m, row.Bid);
         Assert.Equal(101m, row.Offer);
-        Assert.Equal(new PressureDepthLevel(98, 20, 102, 30), row.SecondLevel);
+        Assert.Equal(10, row.BidQuantity);
+        Assert.Equal(12, row.OfferQuantity);
     }
 
     [Fact]
@@ -139,8 +140,6 @@ public sealed class GrowwHistoricalFeedContractTests : IDisposable
         var price = GrowwHistoricalFeedCodec.Decode(Envelope(4, Join(Double(1, At.ToUnixTimeMilliseconds()),
             Double(13, 100), Double(6, 1000), Double(14, 5000),
             Double(8, 321), Double(9, 456))), "price", At, "NSE", "FNO");
-        Assert.Equal(321m, price.AggregateBid);
-        Assert.Equal(456m, price.AggregateAsk);
         Assert.Null(price.BidQuantity);
         Assert.Null(price.OfferQuantity);
         Assert.Equal(100, price.Last);

@@ -55,9 +55,6 @@ public sealed record GrowwQuote(
 {
     public string Source { get; init; } = "Groww";
     public DateTimeOffset? ObservedAtUtc { get; init; }
-    // Native REST execution size, not resting quantity. Do not expose in API payloads.
-    [System.Text.Json.Serialization.JsonIgnore]
-    public long? LastTradeQuantity { get; init; }
 }
 
 public sealed record GrowwHistoricalCandleRequest(

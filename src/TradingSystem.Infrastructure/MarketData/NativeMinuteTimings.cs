@@ -1,5 +1,3 @@
-using TradingSystem.Application.Execution;
-
 namespace TradingSystem.Infrastructure.MarketData;
 
 // Offset from the exact candle close, not a broker/exchange print time.
@@ -31,7 +29,7 @@ internal sealed record NativeMinuteTrace(string Provider, DateTimeOffset EndUtc,
         get
         {
             var last = Retry ?? First;
-            var limit = FuturesPressureEntryPolicy.Validity.TotalMilliseconds;
+            var limit = SensexMinuteCache.Deadline.TotalMilliseconds;
             if (last.ProviderMismatch) return "ProviderChanged";
             if (last.BeganMs > limit)
             {

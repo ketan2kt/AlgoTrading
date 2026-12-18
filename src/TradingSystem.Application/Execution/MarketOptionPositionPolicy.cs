@@ -9,13 +9,13 @@ public sealed record MarketOptionPositionDecision(string? ExitReason, int Partia
 
 public static class MarketOptionPositionPolicy
 {
-    // These two established trend-entry paths do not contain "directional" or
-    // "continuation" in their names. Do not let naming disable their runners.
-    // Keep their existing stop/partial plan unchanged; live structure must still qualify.
+    // Replacement entries inherit the original momentum runner eligibility.
+    // Their plan remains Transition; live structure must still qualify.
     public static bool AllowsTargetExtension(string strategy) =>
         ProfessionalExitPolicy.For(Regime(strategy)).ExtendTarget ||
         strategy.Equals("Index momentum breakout", StringComparison.OrdinalIgnoreCase) ||
-        strategy.Equals("Sensex controlled early pullback", StringComparison.OrdinalIgnoreCase);
+        strategy.Equals("Sensex controlled early pullback", StringComparison.OrdinalIgnoreCase) ||
+        strategy is SensexLevelEntryPolicy.Reversal or SensexLevelEntryPolicy.Pullback;
 
     public static ProfessionalTradeRegime Regime(string strategy) =>
         strategy.Contains("range", StringComparison.OrdinalIgnoreCase)

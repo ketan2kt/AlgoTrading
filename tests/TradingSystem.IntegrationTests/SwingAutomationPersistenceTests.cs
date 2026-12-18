@@ -21,6 +21,34 @@ public sealed class SwingAutomationPersistenceTests
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly int[] ExitQuantities = [40,20];
     [DockerFact]
+    public async Task MiddayConfirmationSurvivesRestartWithoutReusingAClosedOrExpiredSetup()
+    {
+        await using var f = await Fixture.CreateAsync();
+        f.Clock.Now = new(2026, 11, 30, 7, 1, 0, TimeSpan.Zero);
+        var start = f.Clock.Now;
+        foreach (var market in SwingOpportunityScanner.Markets)
+        {
+            f.Clock.Now = start;
+            await f.SeedAsync(market, session: true);
+            f.Data.Stale = true;
+            await f.Worker.CycleAsync(market, default);
+            var pending = await f.Worker.ReadAsync(market, default);
+            Assert.Empty(pending.Positions);
+            Assert.Equal(start.AddMinutes(-1), pending.State.Pending?.SessionClose);
+            f.Data.Stale = false;
+            using var restarted = f.NewWorker();
+            await restarted.CycleAsync(market, default);
+            var admitted = Assert.Single((await restarted.ReadAsync(market, default)).Positions);
+            Assert.Equal("Active", admitted.Status);
+            f.Data.Bid = 210; f.Data.Ask = 211;
+            f.Clock.Now = start.AddSeconds(5);
+            await restarted.CycleAsync(market, default);
+            f.Data.Bid = 99; f.Data.Ask = 101;
+            await f.Worker.CycleAsync(market, default);
+            Assert.Equal("SwingTarget", Assert.Single((await f.Worker.ReadAsync(market, default)).Positions).Status);
+        }
+    }
+    [DockerFact]
     public async Task AllMarketsReuseLotsPersistAcrossRestartAndExitWithoutTouchingIntraday()
     {
         await using var f=await Fixture.CreateAsync();
@@ -218,6 +246,8 @@ public sealed class SwingAutomationPersistenceTests
         public Task<IReadOnlyList<SwingDay>> IndexDaysAsync(string m,DateOnly d,CancellationToken t)=>throw new NotSupportedException();
         public Task<IReadOnlyList<SwingContract>> ContractsAsync(string m,CancellationToken t)=>throw new NotSupportedException();
         public Task<SwingDay?> ContractDayAsync(string k,DateOnly d,CancellationToken t)=>throw new NotSupportedException();
+        public Task<IReadOnlyList<SwingMinute>> SessionMinutesAsync(string market, string? contractKey, CancellationToken token) =>
+            throw new NotSupportedException();
     }
     private sealed class ExecutionBroker(Clock clock,Instrument instrument):ILiveExecutionBrokerGateway
     {
@@ -259,7 +289,7 @@ public sealed class SwingAutomationPersistenceTests
             await using var scope=f.Services.CreateAsyncScope();await scope.ServiceProvider.GetRequiredService<TradingDbContext>().Database.EnsureCreatedAsync();
             f.Worker=f.NewWorker();return f;
         }
-        public async Task SeedAsync(string market)
+        public async Task SeedAsync(string market, bool session = false)
         {
             await using var scope=Services.CreateAsyncScope();var db=scope.ServiceProvider.GetRequiredService<TradingDbContext>();
             var exchange=market=="SENSEX"?"BSE":"NSE";var lot=market=="NIFTY"?65:market=="SENSEX"?20:30;
@@ -271,6 +301,11 @@ public sealed class SwingAutomationPersistenceTests
                 [new(exchange+"_FO|"+market+"123","CE",60000,new(2026,12,29),lot,102,71.4m,204,102*lot,"Candidate",SwingMultiplierPolicy.Plan(market))
                     {SpotForDouble=60700,EntryBoundary=59750,SignalSpot=60500,DailyRange=1600}],1,1,[])
                 {SessionDates=[new(2026,11,27)],CompletedDays=[new(new(2026,11,27),60000,61000,59000,60500,10000,0)]};
+            if (session) board = board with
+            {
+                Session = new(Clock.Now.AddMinutes(-1), "Candidate", "FreshSupportReclaim", 59000, board.Rows[0]),
+                Rows = []
+            };
             db.ApplicationSettings.Add(new(Guid.NewGuid(),TradingMode.Paper,"SwingAutomaticScan:"+market,JsonSerializer.Serialize(board,Json),Clock.Now));
             if(market=="SENSEX")db.MarketPaperPositions.Add(new(Guid.NewGuid(),"sensex",index.Id,option.Id,"intraday",Direction.Buy,30,100,90,120,Clock.Now));
             await db.SaveChangesAsync();

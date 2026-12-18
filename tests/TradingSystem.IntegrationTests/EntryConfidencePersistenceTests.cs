@@ -20,9 +20,9 @@ public sealed class EntryConfidencePersistenceTests
         var options = new DbContextOptionsBuilder<TradingDbContext>().UseNpgsql(connection).Options;
         var at = new DateTimeOffset(2026, 12, 17, 5, 10, 0, TimeSpan.Zero);
         var nifty = EntryConfidenceReview.Intraday("nifty", at, at, Direction.Sell,
-            null, null, null, null, 100, 90, 110, 650, 99, 100);
+            null, null, null, 100, 90, 110, 650, 99, 100);
         var sensex = EntryConfidenceReview.Intraday("sensex", at, at, Direction.Buy,
-            null, null, null, null, 100, 90, 110, 200, 95, 100);
+            null, null, null, 100, 90, 110, 200, 95, 100);
         await using (var db = new TradingDbContext(options, TimeProvider.System))
         {
             await db.Database.MigrateAsync();

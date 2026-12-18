@@ -8,6 +8,7 @@ public sealed record SwingPendingSetup(DateOnly SignalDate, SwingScannerRow Cont
     decimal? DecisionFloor, string Setup)
 {
     public DateTimeOffset? LastObservedAt { get; init; }
+    public DateTimeOffset? SessionClose { get; init; }
 }
 public sealed record SwingAutomationSnapshot(string Market, string Status, string Detail, DateTimeOffset CheckedAt,
     SwingScannerBoard? Scan, SwingPendingSetup? Pending, DateOnly? LastConsumedSignal,
@@ -15,6 +16,7 @@ public sealed record SwingAutomationSnapshot(string Market, string Status, strin
 {
     public string? ExitReason { get; init; }
     public DateTimeOffset? LastExitQuoteAt { get; init; }
+    public DateTimeOffset? LastConsumedBar { get; init; }
 }
 public sealed record SwingAutomationPosition(Guid Id, string Contract, string Status, int Quantity,
     decimal Entry, decimal Current, decimal Stop, decimal Target, decimal NetPnl, decimal Costs,
@@ -61,7 +63,9 @@ public static class SwingAutomationPolicy
     {
         var india = India(now); var today = DateOnly.FromDateTime(india.DateTime);
         if (!ExchangeOpen(now) || india.TimeOfDay > new TimeSpan(15, 0, 0)) return "Outside swing entry window";
-        if (today <= p.SignalDate || today >= p.Contract.Expiry) return "Waiting for next eligible session";
+        if (!EligibleDate(p, today)) return "Waiting for eligible session";
+        if (p.SessionClose.HasValue && (!DecisionWindow(p, now) || !DecisionWindow(p, q.SourceAt)))
+            return "Session confirmation expired";
         if (!Fresh(q, now)) return "Waiting for fresh executable depth";
         if (quantity <= 0 || p.Contract.LotSize <= 0 || quantity % p.Contract.LotSize != 0 || q.AskSize < quantity || q.BidSize < quantity) return "Insufficient whole-lot depth";
         if (p.Reference is null || p.ReferenceAt is null) return "Opening reference missing";
@@ -78,10 +82,19 @@ public static class SwingAutomationPolicy
     public static bool DecisionWindow(DateTimeOffset at) =>
         India(at).TimeOfDay >= new TimeSpan(9, 20, 0) && India(at).TimeOfDay <= new TimeSpan(9, 45, 0);
 
+    public static bool DecisionWindow(SwingPendingSetup pending, DateTimeOffset at) =>
+        pending.SessionClose is { } end ? SwingSessionPolicy.Fresh(end, at) : DecisionWindow(at);
+
+    private static bool EligibleDate(SwingPendingSetup pending, DateOnly session) =>
+        session < pending.Contract.Expiry && (pending.SessionClose is { } end
+            ? pending.SignalDate == session && DateOnly.FromDateTime(India(end).DateTime) == session
+                && pending.ReferenceAt == end && pending.Reference == pending.Contract.EntryReference
+            : session > pending.SignalDate);
+
     public static string? MultiplierRejection(SwingPendingSetup p, decimal ask, decimal spot)
     {
         if (!CurrentPlan(p.Contract) || p.Reference is not > 0 || spot <= 0 || ask <= 0 ||
-            p.LastSession is not { } session || session <= p.SignalDate || session >= p.Contract.Expiry)
+            p.LastSession is not { } session || !EligibleDate(p, session))
             return "Incomplete multiplier setup.";
         if (p.Contract.Right == "CE" ? spot <= p.Invalidation : spot >= p.Invalidation)
             return "The index broke the tested level.";

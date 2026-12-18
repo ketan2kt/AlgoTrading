@@ -1,10 +1,12 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Changes')]
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory, ParameterSetName = 'Changes')]
     [string]$Base,
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory, ParameterSetName = 'Changes')]
     [string]$Head,
+    [Parameter(Mandatory, ParameterSetName = 'Receipt')]
     [string]$ReviewOnly,
+    [Parameter(ParameterSetName = 'Changes')]
     [switch]$WorkingTree
 )
 
@@ -52,13 +54,21 @@ foreach ($path in $reviews) {
     if ($to.DayNumber -lt $from.DayNumber -or $to.DayNumber - $from.DayNumber -gt 30) {
         throw "Invalid review window in $path."
     }
+    # Zero retained is valid for a full replacement. Missing counts are not zero.
+    foreach ($field in 'historicalRegularEntries', 'historicallyRemoved', 'historicallyRetained') {
+        if ($review.$field -isnot [int] -and $review.$field -isnot [long]) {
+            throw "Missing or invalid count '$field' in $path."
+        }
+    }
     $total = [int]$review.historicalRegularEntries
     $removed = [int]$review.historicallyRemoved
     $retained = [int]$review.historicallyRetained
     $breakdownCount = 0
     $breakdownRemoved = 0
     foreach ($group in @($review.strategyBreakdown)) {
-        if ([int]$group.count -le 0 -or [string]::IsNullOrWhiteSpace($group.strategy)) {
+        if (($group.count -isnot [int] -and $group.count -isnot [long]) -or
+            [int]$group.count -le 0 -or $group.removed -isnot [bool] -or
+            [string]::IsNullOrWhiteSpace($group.strategy)) {
             throw "Invalid strategy breakdown in $path."
         }
         $matchesRemoval = @($review.removeStrategies | Where-Object {
@@ -70,10 +80,13 @@ foreach ($path in $reviews) {
         $breakdownCount += [int]$group.count
         if ($matchesRemoval) { $breakdownRemoved += [int]$group.count }
     }
-    if ($total -le 0 -or $removed -lt 0 -or $retained -le 0 -or
+    if ($total -le 0 -or $removed -lt 0 -or $retained -lt 0 -or
         $total -ne $removed + $retained -or $total -ne $breakdownCount -or
         $removed -ne $breakdownRemoved) {
-        throw "Entry-path review failed in ${path}: zero or inconsistent historically retained regular entries."
+        throw "Entry-path review failed in ${path}: missing baseline or inconsistent regular entry counts."
+    }
+    if ($retained -eq 0) {
+        Write-Output "Full replacement for $($review.market): all $total observed regular entries used displaced paths."
     }
     Write-Output "Entry-path review passed: $path ($($review.market): $retained/$total regular entries historically retained)."
 }

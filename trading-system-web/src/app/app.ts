@@ -5,7 +5,6 @@ import { RouterOutlet } from '@angular/router';
 import { catchError, finalize, of, startWith, Subscription } from 'rxjs';
 import { AuthService, CurrentUser } from './auth.service';
 import { NiftyChartComponent } from './nifty-chart.component';
-import { FuturesPressureComponent } from './futures-pressure.component';
 import { TradeExitPriceComponent } from './trade-exit-price.component';
 import { CompactTradeLedgerComponent } from './compact-trade-ledger.component';
 import {DailyConfidenceComponent,EntryConfidenceComponent,confidenceText} from './entry-confidence';
@@ -27,7 +26,6 @@ import { HeroZeroMonitor, HeroZeroService } from './hero-zero.service';
 import { SwingScannerComponent } from './swing-scanner.component';
 import { SessionTimelineComponent } from './session-timeline.component';
 import { DailyProfitReviewComponent } from './daily-profit-review.component';
-import { DailyPressureReviewComponent } from './daily-pressure-review.component';
 import { DailyCapitalSummaryComponent } from './daily-capital-summary.component';
 import { DailyStrategyReviewComponent } from './daily-strategy-review.component';
 import { LiveProtectionMonitorComponent } from './live-protection-monitor.component';
@@ -43,7 +41,7 @@ import {
 
 @Component({
   selector: 'app-root',
-  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, FuturesPressureComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, EntryConfidenceComponent, DailyConfidenceComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyPressureReviewComponent, DailyCapitalSummaryComponent, DailyStrategyReviewComponent, LiveProtectionMonitorComponent],
+  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, EntryConfidenceComponent, DailyConfidenceComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyCapitalSummaryComponent, DailyStrategyReviewComponent, LiveProtectionMonitorComponent],
   templateUrl: './app.html',
   styleUrls: ['./app.scss', './trading-desk.scss', './chart-terminal.scss'],
 })
@@ -647,7 +645,6 @@ export class App implements OnInit, OnDestroy {
       `Closed legs: ${p.summary.completedTradeCount}; wins ${p.summary.wins}; losses ${p.summary.losses}; gross ₹${p.summary.grossPnl.toFixed(2)}; charges ₹${p.summary.costs.toFixed(2)}; net ₹${p.summary.netRealisedPnl.toFixed(2)}. Telemetry ${p.summary.decisionCount}: entry gates ${p.summary.acceptedDecisionCount} passed / ${p.summary.rejectedDecisionCount} blocked; ${p.summary.noSetupDecisionCount ?? 'unknown'} no setup; ${p.summary.informationalDecisionCount ?? 'unknown'} informational; ${p.summary.mirroredDecisionCount ?? 'unknown'} mirrored. These are events, not unique setups or trades.\n`+
       p.trades.map(t => `${t.market} ${t.symbol} ${t.openedAtUtc}→${t.closedAtUtc ?? 'open'}: ${t.exitReason ?? 'open'}, net ₹${t.netRealisedPnl.toFixed(2)}; peak ₹${t.maximumFavourableExcursion ?? 'unavailable'} at ${t.maximumFavourableExcursionAtUtc ?? 'time unavailable'}, adverse ₹${t.maximumAdverseExcursion ?? 'unavailable'} at ${t.maximumAdverseExcursionAtUtc ?? 'time unavailable'}; ${t.excursionCoverage ?? 'coverage unavailable'} (${t.excursionSampleCount ?? 0} observations) · ${confidenceText(t.entryConfidence)} [${t.tradeId}]`).join('\n')+
       `\nSystem health by index: ${p.engineHealth?.length ? JSON.stringify(p.engineHealth) : 'Unverified'}. Review failures even when trades completed. Counts include retries and overlapping observations, not confirmed missed trades. Distinguish engine times from decision candles; convert UTC to IST.\n`+
-      `\nPressure by provider (overlapping scans): ${JSON.stringify(p.pressureReview?.map(r=>({market:r.market,scans:r.scans,rated:r.ratedScans,late:r.lateScans,feeds:r.feedDetails})) ?? null)}. Missing evidence is unknown.\n`+
       `\nRegular paper strategy review: ${JSON.stringify(p.strategyReview ?? null)}. Groupings overlap. Do not add them. Distinguish advisory size from approved and filled units. Check re-entries after wins and same-side exposure. Do not infer avoidable losses.\n`+
       `\nProtection receipts: ${JSON.stringify(p.trades.map(t => ({tradeId:t.tradeId,exitReason:t.exitReason,receipts:t.protectionReceipts ?? []})))}\n`+
       `\nTelemetry outcomes (includes informational records): ${JSON.stringify(p.summary.outcomes)}\n`+

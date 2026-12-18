@@ -67,8 +67,7 @@ internal static partial class UpstoxIndexStreamCodec
         var value = new Reader(feed); ReadOnlySpan<byte> ltpc = default;
         while (value.Next(out var field, out var wire))
             if (field == 1 && wire == 2) ltpc = value.Bytes(); else value.Skip(wire);
-        // A held option can also be a pressure leg. Full mode embeds the
-        // same LTPC; never substitute the book's timestamp for a trade.
+        // Full mode also embeds LTPC; never use the book timestamp for a trade.
         if (ltpc.IsEmpty && held?.ContainsKey(key) == true)
         {
             try

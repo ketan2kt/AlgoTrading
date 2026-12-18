@@ -130,8 +130,7 @@ public sealed partial class UpstoxIndexStreamingTests
         DateTimeOffset published, string interval = "I1")
     {
         var data = LeaderFrame(key, open, volume, published, interval);
-        UpstoxIndexStreamCodec.ObserveFutures(data, published, new Dictionary<string,FuturesDisplayContract>(),
-            null, leaders: leaders);
+        UpstoxIndexStreamCodec.ObserveMinutes(data, published, null, null, leaders: leaders);
     }
 
     [Fact]
