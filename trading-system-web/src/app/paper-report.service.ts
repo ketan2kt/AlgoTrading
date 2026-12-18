@@ -32,6 +32,7 @@ export type PressureTrial = {
 export type PressureReview = {
   feedDetails?: {provider:string;state:string;count:number;lastBlockedMinuteEndUtc?:string|null;lastDetail?:string|null}[]; lateScans?:number|null;
   feedChecks?: number; upstoxReady?: number; growwReady?: number; growwRescues?: number; optionRescues?: number;
+  bookChecks?: number; bookScans?: number;
   deferredBreaks?: number; earlyEntries?: number; earlyEntryNet?: number;
   market: string; scans: number; ratedScans: number; backupScans: number;
   closedTrades: number; ratedTrades: number; actualNet: number; omissionNet: number|null;

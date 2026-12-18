@@ -43,7 +43,11 @@ internal sealed class WorkspaceIndexQuoteCache(TimeProvider clock, WorkspaceFutu
     public WorkspaceIndexQuote? Read(string market)
     {
         var quote = latest.GetValueOrDefault(market);
-        return quote != null && pressure?.Read(market) is { } data ? quote with { FuturesPressure = data } : quote;
+        return quote == null || pressure == null ? quote : quote with
+        {
+            FuturesPressure = pressure.Read(market),
+            BookPressure = pressure.BookReadings(market)
+        };
     }
     internal ChannelReader<bool> Changes(string market) => changes[market].Reader;
 }

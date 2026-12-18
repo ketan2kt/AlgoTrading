@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TradingSystem.Application.Execution;
+using TradingSystem.Application.MarketData;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure.MarketData;
@@ -17,6 +18,8 @@ internal sealed record PressureObservation(string Market, Guid Underlying, DateT
     public PressureMinuteHealth? UpstoxMinute { get; init; }
     public PressureMinuteHealth? GrowwMinute { get; init; }
     public SensexOptionCheck? SensexOptions { get; init; }
+    public bool BookChecked { get; init; }
+    public WorkspaceBookPressure? Book { get; init; }
     public NativeMinuteTrace? MinuteArrival { get; init; }
     public bool DecisionLate { get; init; }
 }
@@ -49,6 +52,8 @@ internal sealed partial class PressureShadowObserver(WorkspaceFuturesPressureCac
             {
                 UpstoxReady = upstoxReady, GrowwReady = growwReady,
                 SensexOptions = options,
+                BookChecked = seen - end <= FuturesPressureEntryPolicy.Validity,
+                Book = cache.BookAtClose(market, end),
                 MinuteArrival = sources != null
                     ? arrivals?.Read(market, sources.GetSource(market), end) : null,
                 DecisionLate = seen - end > FuturesPressureEntryPolicy.Validity,

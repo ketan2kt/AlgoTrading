@@ -5,9 +5,15 @@ import {WorkspaceIndexQuote} from './workspace-valuation';
   selector: 'app-futures-pressure',
   template: `
     @let flow = reading();
+    @let book = bookReading();
     <button type="button" [attr.aria-expanded]="expanded()" title="Estimated market pressure · Show sample details"
       (click)="openFor.set(expanded() ? '' : context())" (blur)="openFor.set('')" (keydown.escape)="openFor.set('')">
-      @if (flow && flow.buyPercent !== null) {
+      @if (book) {
+        <span>Book</span>
+        <span class="buy">Bid {{book.bidPercent}}%</span>
+        <span class="meter" aria-hidden="true"><i [style.width.%]="book.bidPercent"></i></span>
+        <span class="sell">Ask {{100-book.bidPercent}}%</span>
+      } @else if (flow && flow.buyPercent !== null) {
         <span class="caption">{{flow.optionsConfirmed ? 'Opt. + stocks' : 'Fut.'}}</span>
         <span class="buy">{{flow.optionsConfirmed ? 'Bull' : 'Buy'}} {{flow.buyPercent}}%</span>
         <span class="meter" aria-hidden="true"><i [style.width.%]="flow.buyPercent"></i></span>
@@ -19,8 +25,12 @@ import {WorkspaceIndexQuote} from './workspace-valuation';
     </button>
     @if (expanded()) {
       <div class="explanation">
-        <strong>{{flow?.optionsConfirmed ? 'Options + stocks · last closed' : 'Futures pressure ·'}} {{minutes()}}m</strong>
-        @if (flow) {
+        <strong>{{book ? 'Order book · rolling' : flow?.optionsConfirmed ? 'Options + stocks · last closed' : 'Futures pressure ·'}} {{minutes()}}m</strong>
+        @if (book) {
+          <span>{{book.contract}} · {{book.provider}}</span>
+          <span>Bid and ask pressure from changes in resting orders, not executed trades. Display only.</span>
+          <span>{{book.changedSeconds}} seconds with changes · {{book.minimumCoverage}}% of seconds in the quietest minute.</span>
+        } @else if (flow) {
           <span>{{flow.contract}} · {{flow.provider}}</span>
           @if (flow.optionsConfirmed) {
             <span>Three call/put pairs confirmed by heavyweight stocks. Put pressure is reversed.</span>
@@ -60,6 +70,17 @@ export class FuturesPressureComponent {
   protected readonly context = computed(() => this.market() + ':' + this.minutes());
   protected readonly openFor = signal('');
   protected readonly expanded = computed(() => this.context() === this.openFor());
+  protected readonly bookReading = computed(() => {
+    const quote = this.quote(), flow = this.reading(), minutes = this.minutes();
+    if (quote?.market !== this.market() || ![1, 5, 15].includes(minutes) ||
+        (flow && flow.buyPercent !== null && flow.confidence !== 'Low')) return null;
+    const row = quote.bookPressure?.find(x => x.minutes === minutes);
+    if (!row || (flow && !flow.optionsConfirmed && row.contract !== flow.contract)) return null;
+    const age = Math.max(this.now(), Date.parse(quote.receivedAtUtc)) - Date.parse(row.asOfUtc);
+    return age >= 0 && age <= 8000 && Number.isInteger(row.bidPercent) && row.bidPercent >= 0 &&
+      row.bidPercent <= 100 && row.minimumCoverage >= 40 && row.minimumCoverage <= 100 &&
+      row.changedSeconds >= 24 * minutes && row.changedSeconds <= 60 * minutes ? row : null;
+  });
   protected readonly reading = computed(() => {
     const quote = this.quote();
     if (quote?.market !== this.market()) return null;

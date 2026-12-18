@@ -18,6 +18,24 @@ describe('futures pressure', () => {
   }
 
   for (const market of ['nifty','sensex']) {
+    it('keeps '+market+' resting orders separate and rejects stale or thin books', () => {
+      const {read,set,fixture}=setup(market,1);
+      const book={minutes:1,asOfUtc:stamp,contract:'FUT',provider:'Groww',bidPercent:68,changedSeconds:24,minimumCoverage:40};
+      const quote={market,receivedAtUtc:stamp,bookPressure:[book]};
+      set('quote',quote);
+      expect(read()).toContain('Book');
+      expect(read()).toContain('Bid 68%');
+      expect(read()).toContain('Ask 32%');
+      fixture.nativeElement.querySelector('button').click();
+      expect(read()).toContain('not executed trades');
+      set('quote',{...quote,bookPressure:[{...book,changedSeconds:23}]});
+      expect(read()).not.toContain('Bid 68%');
+      set('quote',{...quote,futuresPressure:[{...book,openUtc:new Date(open).toISOString(),buyPercent:55,confidence:'Medium'}]});
+      expect(read()).toContain('Buy 55%');
+      expect(read()).not.toContain('Bid 68%');
+      set('quote',quote); set('now',tick+8001);
+      expect(read()).not.toContain('Bid 68%');
+    });
     it('follows the selected '+market+' candle without showing another index or expired results', () => {
       const {read,set,fixture}=setup(market,1);
       expect(read()).toContain('Buy 63%');

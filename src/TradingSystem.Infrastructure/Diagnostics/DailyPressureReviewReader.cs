@@ -79,6 +79,8 @@ internal static class DailyPressureReviewReader
             entries.Add(new(trade.TradeId, trade.Symbol, trade.OpenedAtUtc, opinion.Action, opinion.Reason, trade.NetRealisedPnl));
         }
         var skipped = entries.Where(e => e.Action == "Wait").ToArray();
+        var bookChecks = scans.Where(s => s.BookChecked && s.SeenUtc >= s.EndUtc &&
+            s.SeenUtc - s.EndUtc <= FuturesPressureEntryPolicy.Validity).ToArray();
         var keep = closed.Where(t => !skipped.Any(e => e.TradeId == t.TradeId)).ToArray();
         return new(market, scans.Length, scans.Count(Rated), scans.Count(s => s.Window?.Provider == "Groww"),
             closed.Length, entries.Count, closed.Sum(t => t.NetRealisedPnl),
@@ -87,6 +89,9 @@ internal static class DailyPressureReviewReader
             skipped.Sum(e => Math.Max(e.Net, 0m)), entries, trials)
         {
             DeferredBreaks = scans.Count(s => s.Opinion.Action == "Deferred"),
+            BookChecks = bookChecks.Length,
+            BookScans = bookChecks.Count(s => s.Book is { Minutes: 5, MinimumCoverage: >= 40,
+                ChangedSeconds: >= 120 } b && b.AsOfUtc < s.EndUtc && s.EndUtc - b.AsOfUtc <= TimeSpan.FromSeconds(8)),
             FeedChecks = scans.Count(s => s.UpstoxReady.HasValue && s.GrowwReady.HasValue),
             LateScans = scans.Length == 0 ? null : scans.Count(s => s.SeenUtc - s.EndUtc > FuturesPressureEntryPolicy.Validity),
             FeedDetails = scans.SelectMany(s => new[] {
@@ -102,6 +107,9 @@ internal static class DailyPressureReviewReader
                         && m.Detail == null) return summary;
                     var detail = FormattableString.Invariant($"{m.Samples} classified trades · {m.ClassifiedPercent}% volume · {m.IncompleteSize} partial sizes · {m.MissingBook} missing books · {m.InsideSpread} inside spread · {m.VerifiedPauses} verified pauses");
                     if (m.FirstGap != null) detail += $" · first gap: {m.FirstGap}";
+                    if (m.CounterProof != null) detail += $" · counter: {m.CounterProof}";
+                    if (m.IdentifiedSizePercent is int limit) detail += $" · identifiable size before classification: {limit}%";
+                    if (m.RecoveredBooks > 0) detail += $" · delayed matches: {m.RecoveredBooks}";
                     return summary with { LastBlockedMinuteEndUtc = last.EndUtc, LastDetail = detail };
                 })
                 .Concat(scans.Where(s => s.SensexOptions != null)
@@ -114,6 +122,7 @@ internal static class DailyPressureReviewReader
                             detail = FormattableString.Invariant($"{detail} · {last.Samples} classified trades · {last.ClassifiedPercent}% volume");
                         else if (last.Votes != null)
                             detail = FormattableString.Invariant($"{last.Votes}/10 stocks · {last.Core}/3 core");
+                        if (last.IdentifiedSizePercent is int limit) detail += $" · identifiable size before classification: {limit}%";
                         return new PressureFeedSummary("Options + stocks", g.Key, g.Count())
                             { LastBlockedMinuteEndUtc = last.BlockedMinuteEndUtc, LastDetail = detail };
                     }))

@@ -166,6 +166,13 @@ public sealed class PressureShadowTests
             GrowwMinute = null };
         var summary = DailyPressureReviewReader.Summarize(market, [timely, late], [], [], []);
         Assert.Equal(1, summary.LateScans);
+        Assert.Equal(0, summary.BookChecks);
+        var sampled = timely with { Window = null, BookChecked = true,
+            Book = new(5, End.AddSeconds(-1), "Groww", "FUT", 78, 254, 70) };
+        var bookReport = DailyPressureReviewReader.Summarize(market, [sampled, late with { BookChecked = true }], [], [], []);
+        Assert.Equal(1, bookReport.BookChecks);
+        Assert.Equal(1, bookReport.BookScans);
+        Assert.Equal(0, bookReport.RatedScans);
         Assert.Contains(new PressureFeedSummary("Upstox", "IncompleteMinute", 2), summary.FeedDetails);
         Assert.Contains(new PressureFeedSummary("Groww", "NoVolumeUpdate", 1), summary.FeedDetails);
         Assert.Contains(new PressureFeedSummary("Groww", "Unverified", 1), summary.FeedDetails);

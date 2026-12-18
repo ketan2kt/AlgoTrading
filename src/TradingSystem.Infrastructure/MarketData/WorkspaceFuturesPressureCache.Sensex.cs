@@ -10,6 +10,7 @@ internal sealed record SensexOptionCheck(string State, int? Atm = null, string? 
     public DateTimeOffset? BlockedMinuteEndUtc { get; init; }
     public int? Samples { get; init; }
     public int? ClassifiedPercent { get; init; }
+    public int? IdentifiedSizePercent { get; init; }
 }
 
 internal sealed partial class WorkspaceFuturesPressureCache
@@ -122,7 +123,7 @@ internal sealed partial class WorkspaceFuturesPressureCache
                 check = new(state, atm, data.Contract)
                 {
                     BlockedMinuteEndUtc = failed, Samples = health.Samples,
-                    ClassifiedPercent = health.ClassifiedPercent,
+                    ClassifiedPercent = health.ClassifiedPercent, IdentifiedSizePercent = health.IdentifiedSizePercent,
                     Cause = state == "NeedsFiveMinutes" ? health.Detail ?? health.State : state
                 };
                 return null;

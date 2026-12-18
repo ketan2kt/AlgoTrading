@@ -16,9 +16,14 @@ export interface WorkspaceFuturesPressure {
   buyPercent:number|null; confidence:'Low'|'Medium'|'High'; coveragePercent:number; samples:number;
   optionsConfirmed?:boolean;
 }
+export interface WorkspaceBookPressure {
+  minutes:number; asOfUtc:string; provider:string; contract:string; bidPercent:number;
+  changedSeconds:number; minimumCoverage:number;
+}
 export interface WorkspaceIndexQuote {
   market:string;price:number;provider:string;sourceAtUtc:string;receivedAtUtc:string;
   futuresPressure?:WorkspaceFuturesPressure[]|null;
+  bookPressure?:WorkspaceBookPressure[]|null;
 }
 export function indexQuoteFresh(q:WorkspaceIndexQuote,now=Date.now()):boolean {
   const source=Date.parse(q.sourceAtUtc),receipt=Date.parse(q.receivedAtUtc);
