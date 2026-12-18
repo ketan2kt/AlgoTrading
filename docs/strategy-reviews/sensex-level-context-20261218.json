@@ -1,0 +1,14 @@
+{
+  "kind": "strategy",
+  "reason": "Let regular Sensex level retests and failed breaks assess a fresh index candle without a mandatory positive futures print. Use the verified same-minute futures context when ready; otherwise use the existing unweighted index price reference with no participation credit. Preserve option admission, management, and Nifty.",
+  "affected": ["sensex"],
+  "tests": [
+    "tests/TradingSystem.UnitTests/SensexLevelEntryPolicyTests.cs",
+    "tests/TradingSystem.UnitTests/HistoricalSensexSignalPolicyTests.cs",
+    "tests/TradingSystem.UnitTests/SensexFutureConfirmationPolicyTests.cs",
+    "tests/TradingSystem.IntegrationTests/PaperDataFallbackIntegrationTests.cs"
+  ],
+  "baseline": "6046bf01873dbf6b56bb3f47258df20a35dbd0d7",
+  "financialStatus": "UNVERIFIED",
+  "limitations": "33 of 46 distinct completed Sensex minutes from 13:28 through 14:13 IST on 18 Dec had no positive futures participation and timed out before strategy evaluation. These are not 33 missed trades. The entry-path receipt counts prior labels only; its 17 closed positions preceded the new level policy. No claim about fills, winners retained or net profitability."
+}

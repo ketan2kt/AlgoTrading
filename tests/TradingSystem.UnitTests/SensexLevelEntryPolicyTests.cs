@@ -86,6 +86,37 @@ public sealed class SensexLevelEntryPolicyTests
         }
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void ZeroPrintUsesPriceOnlyForBothPatternsAndDoesNotRaiseConviction(bool reversal, bool call)
+    {
+        var bars = Example(reversal, call, 60);
+        var futures = bars.Select(b => new SensexFutureVolumeBar(b.OpenTimeUtc, 100)).ToArray();
+        var ready = SensexFutureConfirmationPolicy.Evaluate(bars, futures);
+        var normal = SensexLevelEntryPolicy.Context(bars, ready, 1010m, 1000m);
+        Assert.Equal(ready.Vwap, normal.Reference);
+        Assert.Equal(1m, normal.RelativeVolume);
+        futures[^1] = futures[^1] with { Volume = 0 };
+        var quiet = SensexFutureConfirmationPolicy.Evaluate(bars, futures);
+        var fallback = SensexLevelEntryPolicy.Context(bars, quiet, 1010m, 1000m);
+        Assert.Equal(bars.Average(b => (b.High + b.Low + b.Close) / 3m), fallback.Reference);
+        Assert.Equal(0m, fallback.RelativeVolume);
+        Assert.Equal(0m, fallback.Vwap);
+        Assert.Contains(fallback.State.Evidence, e => e.Contains("NoRecentParticipation", StringComparison.Ordinal));
+        Assert.DoesNotContain(fallback.State.Evidence, e => e.Contains("VWAP", StringComparison.Ordinal));
+        var selection = SensexLevelEntryPolicy.Select(bars, 60, false, fallback.State.Confidence,
+            _ => new(true, "Ready", []));
+        Assert.Equal(Select(bars).Opportunity, selection.Opportunity);
+        Assert.Equal(call ? Direction.Buy : Direction.Sell, selection.Candidate.Direction);
+        var plan = ProfessionalTradeFramework.Assess(new("sensex", ProfessionalTradeRegime.Directional,
+            .90m, fallback.RelativeVolume, 2m, .1m, 500, 500, 5, null, null, 1.5m, false, 0, true));
+        Assert.Equal(ProfessionalSetupTier.Standard, plan.Tier);
+        Assert.False(plan.PermitWinnerAddOn);
+    }
+
     [Fact]
     public void AWickWithoutAFailedCloseOrABounceWithoutARetestDoesNotQualify()
     {

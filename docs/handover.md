@@ -1,10 +1,19 @@
 # Current handover — 18 December 2026
 
-## Combined release — 18 Dec, technical preflight passed
+## Sensex level-entry context — 18 Dec release
 
-- Requested main release from a1dd555 includes Sensex level entries, both-market pressure removal and Swing Scanner session entries. The user made financial validation optional for deployment. The separate financial review still rejects incomplete evidence. Combined financial result UNVERIFIED. Regular-entry review, test paths, builds, technical CI, checked package and session safety remain mandatory. No arming, orders or risk-setting changes.
+- All 33 blocked minutes below had an Upstox no-participation audit for the same futures minute, followed by stale-index expiry. Three other waits recovered. Stored zero volume cannot distinguish genuine inactivity from a provider omission. The 33 missed evaluations are not verified trades.
+- Regular CE/PE reversal and trend retest now share price-only context when same-minute futures are not ready. The existing up-to-40-bar typical price is not recorded as VWAP; no volume credit. Healthy aligned context stays intact. Cash saves independently of the supplemental futures fetch. Nifty, stops, exits, sizing and live switches unchanged.
+- Local backend: 1,970 passed, 35 opt-in tests skipped. Two of the 35 PostgreSQL provider tests passed separately on isolated databases (sharing a database polluted the closing-minute fixture). Entry review passed; 17 legacy trades in the label inventory, not a profitability comparison. Financial effect UNVERIFIED. No production changes. If released, check fresh DecisionSnapshot:v2 state evidence for Sensex price-only context and aligned recovery in the same session.
+
+## Combined release — 18 Dec, deployed and verified
+
+- Published main `6046bf01873dbf6b56bb3f47258df20a35dbd0d7`. [CI 50250342290](https://github.com/ketan2kt/AlgoTrading/actions/runs/50250342290) passed. [Deployment 50251834283](https://github.com/ketan2kt/AlgoTrading/actions/runs/50251834283) succeeded at 13:27 IST; portal build matched, pressure workers stopped and both swing scanners advanced through 14:15. Sensex regular entries: 13 level scans and 33 minutes blocked by futures confirmation over 13:28–14:13 IST (distinct candle times).
+- Removed the 16:00 device automation to avoid duplicate dispatch. Ketan explicitly authorized in-session timing for this project. No automatic 4 PM scheduling or second market-hours confirmation on an explicit deployment request. Keep technical CI and package verification.
+
+- Requested main release from a1dd555 includes Sensex level entries, both-market pressure removal and Swing Scanner session entries. The user made financial validation optional for deployment. The separate financial review still rejects incomplete evidence. Combined financial result UNVERIFIED. Regular-entry review, test paths, builds, technical CI, and checked package remain mandatory. No arming, orders or risk-setting changes.
 - Completed 16–17 Dec: 14/14 observed Sensex regular entries displaced, 0 retained (9 early resumption, 3 controlled pullback, 1 directional participation, 1 persistent thesis). Actual counts required, zero retained allowed. Policy tests, all 206 receipts and working-tree review passed. The Nifty ledger groups regular trades under NiftyAutomation and does not isolate the effect of removing pressure.
-- Combined scope: docs/strategy-reviews/combined-release-20261218.json. Original incomplete swing study preserved separately under research/. Dispatch only after a successful CI run for the exact main SHA and outside the active session. Earlier in-session exceptions are consumed.
+- Combined scope: docs/strategy-reviews/combined-release-20261218.json. Original incomplete swing study preserved separately under research/.
 
 ## Sensex regular-entry replacement — included in combined release
 

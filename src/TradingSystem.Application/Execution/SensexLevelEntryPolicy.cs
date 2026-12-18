@@ -7,11 +7,35 @@ namespace TradingSystem.Application.Execution;
 // a breakout signal. All levels are fixed before the trade's confirming bar.
 public static class SensexLevelEntryPolicy
 {
-    public const string Version = "sensex-level-entries-v1/" + EntryOpportunityPolicy.Version;
+    public const string Version = "sensex-level-entries-v2/" + EntryOpportunityPolicy.Version;
     public const string Scan = "Sensex level test";
     public const string Reversal = "Sensex failed breakout reversal";
     public const string Pullback = "Sensex trend zone retest";
     private const int Window = 15;
+
+    // The level patterns use index OHLC. Only the regime and structure checks
+    // need a reference price. Never turn a quiet future into participation.
+    public sealed record LevelContext(decimal Reference, MarketStateAssessmentV2 State,
+        decimal Vwap, decimal RelativeVolume);
+
+    public static LevelContext Context(
+        IReadOnlyList<StrategyPriceBar> bars, SensexFutureConfirmation futures, decimal fast, decimal slow)
+    {
+        // Cash can arrive first. Do not credit an active previous minute to
+        // a new candle whose actual futures volume is not yet known.
+        if (bars.Count > 0 && futures.Ready && futures.LatestFutureAtUtc == bars[^1].OpenTimeUtc)
+            return new(futures.Vwap, MarketStateRouterV2.Analyze(bars, futures.Vwap, fast, slow),
+                futures.Vwap, futures.RelativeVolume);
+
+        var reason = futures.Ready ? "AwaitingSameMinute" : futures.Status;
+        var reference = bars.Count == 0 ? 0m : EarlyPeerEntryPolicy.IndexReference(bars);
+        var state = MarketStateRouterV2.Analyze(bars, reference, fast, slow, "Index mean");
+        return new(reference, state with
+        {
+            Evidence = [.. state.Evidence, FormattableString.Invariant(
+                $"Sensex price-only context: {reason}; {Math.Min(40, bars.Count)}-bar index mean {reference:F2}. No futures volume credit.")]
+        }, 0m, 0m);
+    }
 
     private sealed record Setup(Direction Side, string Name, decimal Level, decimal Boundary,
         decimal Limit, DateTimeOffset Origin, string Reason);

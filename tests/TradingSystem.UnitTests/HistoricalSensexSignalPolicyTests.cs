@@ -92,6 +92,68 @@ public sealed class HistoricalSensexSignalPolicyTests
         Assert.Empty(Policy().Evaluate(frame));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HeldLevelReachesOptionAdmissionOnEitherSideWithoutFuturesCredit(bool call)
+    {
+        var contract = call ? Contract : Contract with
+        {
+            TradingSymbol = "SENSEX73000PE", Type = InstrumentType.PutOption
+        };
+        var signalAt = Start.AddMinutes(31);
+        var bars = Session(true).Select(b => call ? b : b with
+        {
+            Open = 146000m - b.Open, Close = 146000m - b.Close,
+            High = 146000m - b.Low, Low = 146000m - b.High
+        }).ToArray();
+        var spot = bars.Where(b => b.Symbol == "SENSEX").ToArray();
+        var futures = bars.Where(b => b.Symbol == "SENSEX-FUT").ToArray();
+        var policy = new HistoricalSensexSignalPolicy(Guid.NewGuid(), Date, "SENSEX-FUT",
+            new(new(9, 15), new(15, 0), new(15, 15), 5, 60, 10m, 90), [contract]);
+        var ready = Assert.Single(policy.Evaluate(Frame(bars, 31)));
+        Assert.Equal(1m, ready.DeferredSensexProfessionalContext!.RelativeVolume);
+        foreach (var history in new HistoricalReplayBar[][]
+        {
+            [], futures[..^1], futures[..^2], [.. futures[..^1], futures[^1] with { Volume = 0 }],
+            [futures[^1]], [futures[^1] with { OpenTimeUtc = signalAt }]
+        })
+        {
+            var decision = policy.EvaluateDetailed(Frame([.. spot, .. history], 31));
+            Assert.True(decision.Candidates.Count == 1, decision.Outcome);
+            var pending = decision.Candidates[0];
+            Assert.Equal(contract.TradingSymbol, pending.Symbol);
+            Assert.Equal(SensexLevelEntryPolicy.Pullback, pending.Strategy);
+            Assert.Equal(0m, pending.DeferredSensexProfessionalContext!.RelativeVolume);
+            Assert.Equal(ready.EntryOpportunity, pending.EntryOpportunity);
+            var quote = new HistoricalReplayQuote(contract.TradingSymbol, signalAt.AddSeconds(2), 100m)
+                { BidPrice = 99.5m, OfferPrice = 100m, Volume = 1000, OpenInterest = 5000m };
+            var frame = new HistoricalReplayPortfolioFrame(new(quote.AvailableAtUtc, spot,
+                new Dictionary<string, HistoricalReplayQuote>()), null, []);
+            Assert.Null(policy.AssessDeferredEntry(frame, pending, quote with { BidPrice = null }));
+            var admitted = Assert.IsType<HistoricalReplayCandidate>(policy.AssessDeferredEntry(frame, pending, quote));
+            Assert.Equal(90m, admitted.PlannedStopPrice);
+            Assert.Equal(110m, admitted.PlannedTargetPrice);
+        }
+        Assert.Empty(policy.Evaluate(Frame(spot, 32)));
+        Assert.Empty(policy.Evaluate(Frame(spot.Where(b => b.OpenTimeUtc != Start.AddMinutes(26)).ToArray(), 31)));
+    }
+
+    [Fact]
+    public void LateFuturesDoNotCreateAnotherEntryForTheSameIndexCandle()
+    {
+        var policy = Policy();
+        var all = Session(true);
+        var now = Start.AddMinutes(31);
+        HistoricalReplayPortfolioFrame At(HistoricalReplayBar[] history, DateTimeOffset at) =>
+            new(new(at, history, new Dictionary<string, HistoricalReplayQuote>())
+            {
+                ObservedEvaluation = new([new("SENSEX", "regular", at, Guid.NewGuid())])
+            }, null, []);
+        Assert.Single(policy.Evaluate(At(all.Where(b => b.Symbol == "SENSEX").ToArray(), now)));
+        Assert.Equal("AlreadyEvaluated", policy.EvaluateDetailed(At(all, now.AddSeconds(3))).Outcome);
+    }
+
     [Fact]
     public void IncrementalRepeatedAndBackwardFramesMatchFreshReconstruction()
     {

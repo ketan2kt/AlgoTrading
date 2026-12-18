@@ -61,12 +61,12 @@ public interface IDailyResearchPipelineV2Reader
 public static class MarketStateRouterV2
 {
     public static MarketStateAssessmentV2 Analyze(IReadOnlyList<StrategyPriceBar> source,
-        decimal vwap, decimal fastEma, decimal slowEma)
+        decimal vwap, decimal fastEma, decimal slowEma, string referenceName = "VWAP")
     {
         ArgumentNullException.ThrowIfNull(source);
         if (source.Count < 15 || vwap <= 0m)
             return new(IntradayMarketStateV2.Unavailable, null, 0m, 0m, 0m, 0m,
-                .5m, 0m, 0m, ["At least 15 completed candles and VWAP are required."]);
+                .5m, 0m, 0m, [$"At least 15 completed candles and {referenceName} are required."]);
 
         var bars = source.TakeLast(Math.Min(30, source.Count)).ToArray();
         var atr = Atr(bars.TakeLast(15).ToArray());
@@ -135,11 +135,11 @@ public static class MarketStateRouterV2
         }, 0m, .95m);
         return new(state, bias, confidence, efficiency, flipRate, crossRate, rangePosition,
             emaSeparation, maturity,
-            [$"Efficiency {efficiency:P0}; direction flips {flipRate:P0}; VWAP crosses {crossRate:P0}.",
+            [$"Efficiency {efficiency:P0}; direction flips {flipRate:P0}; {referenceName} crosses {crossRate:P0}.",
              $"EMA separation {emaSeparation:F2} ATR; move maturity {maturity:F2} ATR.",
              $"Price occupies {rangePosition:P0} of the observed range.",
              persistentBullTrend || persistentBearTrend
-                 ? $"Persistent-session override: {Math.Max(bullishVwapPersistence, bearishVwapPersistence)} of {recentTen.Length} recent closes remain on the trend side of VWAP."
+                 ? $"Persistent-session override: {Math.Max(bullishVwapPersistence, bearishVwapPersistence)} of {recentTen.Length} recent closes remain on the trend side of {referenceName}."
                  : "No persistent-session trend override is active."]);
     }
 

@@ -37,12 +37,15 @@ public static class EarlyPeerEntryPolicy
         public bool WeakBounce => Unit > 0 && BelowMean && OpeningGap > 0 && Change(5) < -Unit && Change(1) > 0;
     }
 
+    public static decimal IndexReference(IReadOnlyList<StrategyPriceBar> bars) =>
+        bars.TakeLast(40).Average(b => (b.High + b.Low + b.Close) / 3m);
+
     public static MarketStateAssessmentV2 PriceState(IReadOnlyList<StrategyPriceBar> bars)
     {
         // The cash index has no traded volume. Match the study's unweighted
         // 40-bar typical price; do not substitute futures or equity volume.
         var closes = bars.Select(b => b.Close).ToArray();
-        return MarketStateRouterV2.Analyze(bars, bars.TakeLast(40).Average(b => (b.High+b.Low+b.Close)/3m),
+        return MarketStateRouterV2.Analyze(bars, IndexReference(bars),
             TechnicalIndicators.ExponentialMovingAverage(closes,9),
             TechnicalIndicators.ExponentialMovingAverage(closes,21));
     }

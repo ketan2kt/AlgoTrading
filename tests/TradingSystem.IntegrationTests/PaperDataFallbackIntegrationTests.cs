@@ -461,7 +461,7 @@ public sealed class PaperDataFallbackIntegrationTests
             config, new FuturesFeedHealthMonitor(), clock, NullLogger<GrowwNiftyFuturesMarketDataService>.Instance);
         using var worker = new GrowwSensexFuturesMarketDataService(scopes, primary, new GrowwQuoteNormalizer(),
             config, clock, NullLogger<GrowwSensexFuturesMarketDataService>.Instance, timing);
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await ticker.StartAsync(limit.Token);
         await worker.StartAsync(limit.Token);
         try
@@ -520,6 +520,23 @@ public sealed class PaperDataFallbackIntegrationTests
                 .Join(db.Instruments.Where(i => i.Type == InstrumentType.Index), c => c.InstrumentId,
                     i => i.Id, (c,i) => c.Close).ToArrayAsync(limit.Token);
             Assert.Equal([105m,107m,107m],prices.Order());
+            // A futures timeout must not swallow that minute's valid cash bar,
+            // delay Nifty or cause duplicate candles when the future recovers.
+            var quiet = other.AddMinutes(1);
+            primary.SensexFutureTimeout = true;
+            clock.Now = quiet.AddSeconds(2);
+            while (timing.Read("sensex","Groww",quiet)?.First.Failure != "FuturesHistoryTimeout" ||
+                   timing.Read("nifty","Groww",quiet)?.Stage != "HistoryReadyWithinDeadline")
+                await Task.Delay(50, limit.Token);
+            Assert.True(timing.Read("sensex","Groww",quiet)?.First.CurrentSpot);
+            var recoveredSpot = db.Candles.Where(c => c.OpenTimeUtc == other &&
+                c.Source == "Groww" && c.InstrumentId == sensexId);
+            Assert.Single(await recoveredSpot.ToArrayAsync(limit.Token));
+            primary.SensexFutureTimeout = false;
+            clock.Now = quiet.AddSeconds(6);
+            while (timing.Read("sensex","Groww",quiet)?.Retry?.CurrentFuture != true)
+                await Task.Delay(50,limit.Token);
+            Assert.Single(await recoveredSpot.ToArrayAsync(limit.Token));
             // The quote loops are still stalled. Advance to 15:30:02 IST: both native
             // series for every market should include the last actual minute of the day.
             var end = new DateTimeOffset(close.UtcDateTime.Date.AddHours(10), TimeSpan.Zero);
@@ -608,6 +625,7 @@ public sealed class PaperDataFallbackIntegrationTests
         public int QuoteCalls;
         public bool Available;
         public bool MissingDepth;
+        public bool SensexFutureTimeout;
         public int HistoryCalls;
         public DateTimeOffset? HistoricalMinute;
         public bool StaleHistory;
@@ -628,6 +646,8 @@ public sealed class PaperDataFallbackIntegrationTests
         public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest request, CancellationToken token)
         {
             if (!Available) throw Outage();
+            if (SensexFutureTimeout && request.Exchange == "BSE" && request.Segment == "FNO")
+                throw new TimeoutException("Optional future unavailable");
             HistoryCalls++;
             var closed = HoldQuotes ? NiftyClosedMinuteRefresh.CloseAt(clock.Now) : clock.Now;
             if (request.Segment == "CASH" && request.StartUtc == closed.AddMinutes(-1))

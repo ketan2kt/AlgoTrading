@@ -29,7 +29,7 @@ internal sealed partial class MultiMarketPaperTradingService(
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private readonly ConcurrentDictionary<string, DateTimeOffset> lastEvaluated = new(StringComparer.OrdinalIgnoreCase);
-    private (DateTimeOffset Candle, string Status, DateTimeOffset? Future)? lastSensexConfirmationWait;
+    private DateTimeOffset? lastStaleSensexCandle;
     private readonly ConcurrentDictionary<Guid, decimal> favourablePriceByPosition = new();
     private readonly ConcurrentDictionary<string, bool> degradedManagement = new();
     private readonly ConcurrentDictionary<string, EngineCycleTiming> entryTimings = new(StringComparer.OrdinalIgnoreCase);
@@ -271,10 +271,12 @@ internal sealed partial class MultiMarketPaperTradingService(
                 new { latest.OpenTimeUtc, interval, count = candles.Count }, cancellationToken);
             return;
         }
+        var priceBars = candles.Select(x =>
+            new StrategyPriceBar(x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray();
         SensexFutureConfirmation? preparedConfirmation = null;
         if (market == TradingMarketCatalog.Sensex)
         {
-            entryTimings[market.Code].Enter("FuturesConfirmation");
+            entryTimings[market.Code].Enter("SensexLevelContext");
             var future = await db.Instruments.AsNoTracking().Where(value => value.Exchange == "BSE" &&
                     value.Type == InstrumentType.Future && value.TradingSymbol.StartsWith("SENSEX") &&
                     value.ExpiryDate >= today && value.IsActive)
@@ -286,27 +288,18 @@ internal sealed partial class MultiMarketPaperTradingService(
                     value.OpenTimeUtc <= latest.OpenTimeUtc)
                 .OrderByDescending(value => value.OpenTimeUtc).Take(40)
                 .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
-            preparedConfirmation = SensexFutureConfirmationPolicy.Evaluate(candles.Select(value =>
-                    new StrategyPriceBar(value.OpenTimeUtc, value.Open, value.High, value.Low, value.Close)).ToArray(),
+            preparedConfirmation = SensexFutureConfirmationPolicy.Evaluate(priceBars,
                 futureCandles.Select(value => new SensexFutureVolumeBar(value.OpenTimeUtc, value.Volume)).ToArray(), interval);
             if (!SensexFutureConfirmationPolicy.IsCurrentDecisionCandle(latest.OpenTimeUtc, interval, timeProvider.GetUtcNow()))
-                preparedConfirmation = preparedConfirmation with { Vwap = 0m, RelativeVolume = 0m, Status = "StaleIndexCandle" };
-            if (!preparedConfirmation.Ready)
             {
-                var wait = (latest.OpenTimeUtc, preparedConfirmation.Status, preparedConfirmation.LatestFutureAtUtc);
-                if (lastSensexConfirmationWait != wait)
+                if (lastStaleSensexCandle != latest.OpenTimeUtc)
                 {
-                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                        preparedConfirmation.Status == "NoRecentParticipation" ? "FuturesParticipationUnavailable" : "DataIncomplete", 0m,
-                        [$"Sensex futures confirmation: {preparedConfirmation.Status}; provider {candleSource}; latest futures candle {preparedConfirmation.LatestFutureAtUtc:O}. Entry remains blocked; late confirmation will be retried while this index candle is current."],
-                        cancellationToken);
-                    lastSensexConfirmationWait = wait;
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "DataIncomplete", 0m,
+                        [$"StaleIndexCandle: {candleSource} Sensex candle is outside its decision window."], cancellationToken);
+                    lastStaleSensexCandle = latest.OpenTimeUtc;
                 }
-                // Do not consume the candle or advance a directional thesis on
-                // incomplete confirmation. The next loop can see a late import.
                 return;
             }
-            lastSensexConfirmationWait = null;
         }
         entryTimings[market.Code].Enter("EvidencePersistence");
         await evidenceRecorder.RecordAsync(market.Code, "regular", "CompletedCandles", "Evaluating",
@@ -316,8 +309,6 @@ internal sealed partial class MultiMarketPaperTradingService(
         lastEvaluated[market.Code] = latest.OpenTimeUtc;
         entryTimings[market.Code].Enter("StrategyAndConfirmation");
 
-        var priceBars = candles.Select(x =>
-            new StrategyPriceBar(x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray();
         var lifecycle = market == TradingMarketCatalog.Sensex
             ? SensexSetupLifecyclePolicy.Evaluate(priceBars)
             : null;
@@ -335,7 +326,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 : Evaluate(candles);
         MarketStateAssessmentV2? marketStateV2 = null;
         DecisionFeatureSnapshotV2? decisionSnapshotV2 = null;
-        var sensexVwap = 0m;
+        var sensexReference = 0m;
         var sensexRelativeVolume = 0m;
         if (market == TradingMarketCatalog.Sensex)
         {
@@ -344,18 +335,18 @@ internal sealed partial class MultiMarketPaperTradingService(
             var slowV2 = TechnicalIndicators.ExponentialMovingAverage(closes,
                 Math.Min(21, closes.Length));
             var confirmation = preparedConfirmation!;
-            var vwapV2 = confirmation.Vwap;
-            var relativeVolumeV2 = confirmation.RelativeVolume;
-            sensexVwap = vwapV2;
-            sensexRelativeVolume = relativeVolumeV2;
-            var stateV2 = MarketStateRouterV2.Analyze(priceBars, vwapV2, fastV2, slowV2);
+            var (reference, stateV2, vwapV2, relativeVolume) =
+                SensexLevelEntryPolicy.Context(priceBars, confirmation, fastV2, slowV2);
+            sensexReference = reference;
+            sensexRelativeVolume = relativeVolume;
             marketStateV2 = stateV2;
             var openingV2 = candles.Take(Math.Min(3, candles.Count)).ToArray();
-            // Keep the diagnostic series independent of level-based trade selection.
-            await DirectionalThesisShadowAudit.RecordAsync(db, market.Code, underlying.Id,
-                latest.OpenTimeUtc, priceBars, vwapV2,
-                openingV2.Max(value => value.High), openingV2.Min(value => value.Low),
-                cancellationToken);
+            // The separate VWAP study must never see an index mean as VWAP.
+            if (vwapV2 > 0m)
+                await DirectionalThesisShadowAudit.RecordAsync(db, market.Code, underlying.Id,
+                    latest.OpenTimeUtc, priceBars, confirmation.Vwap,
+                    openingV2.Max(value => value.High), openingV2.Min(value => value.Low),
+                    cancellationToken);
             var multiTimeframeV2 = MultiTimeframeDecisionPolicy.Analyze(priceBars,
                 decision.Direction, openingV2.Max(value => value.High),
                 openingV2.Min(value => value.Low));
@@ -372,7 +363,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 vwapV2, fastV2, slowV2,
                 latest.Close <= 0m ? 0m : researchAtrV2 /
                     latest.Close * 100m,
-                relativeVolumeV2, openingV2.Max(value => value.High),
+                sensexRelativeVolume, openingV2.Max(value => value.High),
                 openingV2.Min(value => value.Low), researchStopV2, researchTargetV2,
                 [.. decision.Reasons, .. multiTimeframeV2.Evidence], []);
             decisionSnapshotV2 = snapshotV2;
@@ -398,7 +389,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             var previousBars=opportunityPrevious.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
             var selection = SensexLevelEntryPolicy.Select(priceBars, interval, hasActivePosition,
                 marketStateV2!.Confidence, s => SensexEntryOpportunityReadiness.Assess(
-                    s, priceBars, previousBars, lifecycle!, sensexVwap, interval, now));
+                    s, priceBars, previousBars, lifecycle!, sensexReference, interval, now));
             entryOpportunity = selection.Opportunity;
             decision = new(selection.Candidate.Direction,
                 selection.Candidate.Confidence, selection.Candidate.Strategy,
@@ -475,7 +466,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             var openingBars = candles.Take(Math.Min(3, candles.Count)).ToArray();
             var structureAtr = AverageTrueRange(candles.TakeLast(15).ToArray());
             var structure = MarketStructureQualityAnalyzer.Analyze(completedSessionBars,
-                decision.Direction.Value, latest.Close, sensexVwap,
+                decision.Direction.Value, latest.Close, sensexReference,
                 latest.Close <= 0m ? 0m : structureAtr / latest.Close * 100m,
                 openingBars.Max(value => value.High), openingBars.Min(value => value.Low));
             entryStructure = structure;

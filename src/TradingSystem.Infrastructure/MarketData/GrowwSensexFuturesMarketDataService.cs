@@ -13,8 +13,8 @@ namespace TradingSystem.Infrastructure.MarketData;
 
 /// <summary>
 /// Independent closed-minute history for each index, plus Sensex quotes.
-/// The cash index itself has no useful traded volume, so substituting its zero volume makes
-/// every Sensex volume rule and VWAP audit misleading.
+/// Sensex index history must be usable independently of optional futures context.
+/// Cash volume is never substituted for futures participation.
 /// </summary>
 internal sealed partial class GrowwSensexFuturesMarketDataService(
     IServiceScopeFactory scopeFactory,
@@ -110,7 +110,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                     i.ExpiryDate >= day && i.IsActive).OrderBy(i => i.ExpiryDate).ThenBy(i => i.TradingSymbol)
                     .FirstOrDefaultAsync(timeout.Token);
                 if (market == TradingMarketCatalog.Sensex) minutes?.Track(future);
-                if (future?.GrowwSymbol is null)
+                if (future?.GrowwSymbol is null && market != TradingMarketCatalog.Sensex)
                 {
                     timings.Failed(market.Code, provider, now, "MissingFuturesInstrument");
                     continue;
@@ -145,7 +145,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         error is OperationCanceledException or TimeoutException ? "Timeout" : "Failed";
 
     private async Task<bool> RefreshPairAsync(TradingDbContext db, TradingMarketDefinition market,
-        Instrument future, Instrument? index,
+        Instrument? future, Instrument? index,
         string provider, DateTimeOffset start, DateTimeOffset now, GrowwHistoricalCandleImporter importer,
         CancellationToken token, bool bootstrap = false)
     {
@@ -158,7 +158,9 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             {
                 var from = repair ? expected : bootstrap && segment == "CASH" ? start.AddDays(-7) : start;
                 var request = new GrowwHistoricalCandleRequest(market.Exchange, segment, symbol, from, now, "1minute");
-                result = repair && gateway is PaperMarketDataGateway paper
+                // A supplemental Sensex future must not flip the cash/option provider.
+                var pinned = market == TradingMarketCatalog.Sensex ? segment == "FNO" : repair;
+                result = pinned && gateway is PaperMarketDataGateway paper
                     ? await paper.ReadNativeHistoryAsync(provider, request, token)
                     : await gateway.GetHistoricalCandlesAsync(request, token);
             }
@@ -174,20 +176,58 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 mismatch: result.Source != provider);
             return result;
         }
-        var futures = Fetch("FNO", future.GrowwSymbol!);
+        bool Current(GrowwHistoricalCandles bars) => bars.Candles.Any(x =>
+            GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == expected);
+        if (market == TradingMarketCatalog.Sensex)
+        {
+            // Save fresh cash first, within the same bounded cycle. Groww normally
+            // closes it on a quote; only repair the last minute if it is absent.
+            var repair = index is null;
+            index ??= await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
+                i.Exchange == market.Exchange && i.Type == InstrumentType.Index && i.IsActive &&
+                i.TradingSymbol == market.UnderlyingSymbol, token);
+            if (index?.GrowwSymbol is null)
+            {
+                timings.Failed(market.Code, provider, now, "MissingIndexInstrument");
+                return false;
+            }
+            var complete = true;
+            if (!repair || !await db.Candles.AnyAsync(c => c.InstrumentId == index.Id &&
+                c.IntervalSeconds == 60 && c.Source == provider && c.OpenTimeUtc == expected, token))
+            {
+                timings.RequestSpot(market.Code, provider, now);
+                var cash = await Fetch("CASH", index.GrowwSymbol, repair);
+                if (cash.Source != provider || cash.IntervalInMinutes != 1 ||
+                    PaperDataSource.Of(gateway, market.Code) != provider) return false;
+                await importer.ImportAsync(index, cash, now, token,
+                    repair ? expected : null, repair ? expected.AddMinutes(1) : null);
+                complete = Current(cash);
+                timings.Record(market.Code, provider, now, spot: true, saved: true, current: complete);
+            }
+            if (future?.GrowwSymbol is null)
+            {
+                timings.Failed(market.Code, provider, now, "MissingFuturesInstrument");
+                return complete;
+            }
+            var supplement = await Fetch("FNO", future.GrowwSymbol);
+            if (supplement.Source != provider || supplement.IntervalInMinutes != 1) return false;
+            if (complete && provider == "Upstox" && minutes != null && !Current(supplement))
+                supplement = minutes.SupplyMissingFuture(future.TradingSymbol, expected, supplement);
+            await importer.ImportAsync(future, supplement, now, token);
+            var fresh = Current(supplement);
+            timings.Record(market.Code, provider, now, spot: false, saved: true, current: fresh);
+            return complete && fresh;
+        }
+        if (future?.GrowwSymbol is null) return false;
+        var futures = Fetch("FNO", future.GrowwSymbol);
         var spot = index is null ? null : Fetch("CASH", index.GrowwSymbol!);
         if (spot != null) await Task.WhenAll(futures, spot);
         var history = await futures;
         var indexHistory = spot == null ? null : await spot;
         if (history.Source != provider || history.IntervalInMinutes != 1 ||
             indexHistory != null && (indexHistory.Source != provider || indexHistory.IntervalInMinutes != 1)) return false;
-        // Persist futures first, so observing the new spot never implies a future from the other source.
-        if (market == TradingMarketCatalog.Sensex && provider == "Upstox" && minutes != null &&
-            indexHistory != null && Current(indexHistory) && !Current(history))
-            history = minutes.SupplyMissingFuture(future.TradingSymbol,expected,history);
+        // Nifty still requires the matched pair.
         await importer.ImportAsync(future, history, now, token);
-        bool Current(GrowwHistoricalCandles bars) => bars.Candles.Any(x =>
-            GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == expected);
         var active = Current(history);
         if (indexHistory != null || !active)
             timings.Record(market.Code, provider, now, spot: false, saved: true, current: active);

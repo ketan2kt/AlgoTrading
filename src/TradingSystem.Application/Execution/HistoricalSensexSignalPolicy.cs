@@ -57,8 +57,11 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
                 value.IntervalSeconds == settings.IntervalSeconds && value.AvailableAtUtc <= now &&
                 DateOnly.FromDateTime(value.OpenTimeUtc.ToOffset(IndiaOffset).DateTime) == tradingDate)
             .OrderBy(value => value.OpenTimeUtc).ToArray();
-        var confirmation = Confirmation(session, futures);
-        if (!confirmation.Ready) return new([], "FuturesConfirmation");
+        if (!SensexFutureConfirmationPolicy.IsCurrentDecisionCandle(session[^1].OpenTimeUtc, settings.IntervalSeconds, now))
+            return new([], "CompletedCandles");
+        var confirmation = SensexFutureConfirmationPolicy.Evaluate(bars,
+            futures.Where(value => value.OpenTimeUtc <= bars[^1].OpenTimeUtc).TakeLast(40)
+                .Select(value => new SensexFutureVolumeBar(value.OpenTimeUtc, value.Volume)).ToArray(), settings.IntervalSeconds);
         if (frame.Market.ObservedEvaluation is not null)
         {
             if (observedLastEvaluated == session[^1].OpenTimeUtc) return new([], "AlreadyEvaluated");
@@ -67,7 +70,8 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
         var fast = TechnicalIndicators.ExponentialMovingAverage(bars.Select(value => value.Close).ToArray(), 9);
         var slow = TechnicalIndicators.ExponentialMovingAverage(bars.Select(value => value.Close).ToArray(),
             Math.Min(21, bars.Length));
-        var state = MarketStateRouterV2.Analyze(bars, confirmation.Vwap, fast, slow);
+        var context = SensexLevelEntryPolicy.Context(bars, confirmation, fast, slow);
+        var (reference, state, _, relativeVolume) = context;
         var lifecycle = SensexSetupLifecyclePolicy.Evaluate(bars);
         var previous = frame.Market.CompletedBars.Where(value => value.Symbol == "SENSEX" &&
                 value.IntervalSeconds == settings.IntervalSeconds && value.OpenTimeUtc < bars[0].OpenTimeUtc)
@@ -77,7 +81,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
             .OrderBy(value => value.OpenTimeUtc).Select(ToBar).ToArray();
         var selection = SensexLevelEntryPolicy.Select(bars, settings.IntervalSeconds, frame.OpenPositions.Count > 0,
             state.Confidence, s => SensexEntryOpportunityReadiness.Assess(
-                s, bars, previous, lifecycle, confirmation.Vwap, settings.IntervalSeconds, now));
+                s, bars, previous, lifecycle, reference, settings.IntervalSeconds, now));
         if (selection.Candidate.Direction is not { } direction) return new([], "NoSignal");
         if (settings.IntervalSeconds == 60 && SensexContinuationEntryPolicy.BlocksRetry(
             continuationHold, selection.Candidate.Strategy, direction, bars))
@@ -93,7 +97,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
         var high = openingBars.Max(value => value.High);
         var low = openingBars.Min(value => value.Low);
         var structure = MarketStructureQualityAnalyzer.Analyze(bars, direction, bars[^1].Close,
-            confirmation.Vwap, atr / bars[^1].Close * 100m, high, low);
+            reference, atr / bars[^1].Close * 100m, high, low);
         if (!NiftyPreQuoteEntryGatePolicy.Evaluate(time, bars, previous, direction, structure,
                 MultiTimeframeDecisionPolicy.Analyze(bars, direction, high, low),
                 settings.IntervalSeconds, atr, high, low,
@@ -143,7 +147,7 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
                 .Permitted) return new([], "EvidenceGate");
         var professional = new ProfessionalTradeAssessmentInput("sensex",
             selection.PersistentDirectional ? ProfessionalTradeRegime.Directional : ProfessionalTradeFramework.Map(state),
-            selection.Candidate.Confidence, confirmation.RelativeVolume, adaptive.RoomToOpposingLevelAtr,
+            selection.Candidate.Confidence, relativeVolume, adaptive.RoomToOpposingLevelAtr,
             null, null, null, dte, null, null, 0m, frame.PortfolioOpenPositions.Any(value =>
                 value.Symbol.StartsWith("NIFTY", StringComparison.Ordinal) && IsSide(value.Symbol, direction)),
             0, selection.Supplemental || adaptive.Setup == "ContinuationOrRetest");
@@ -211,10 +215,6 @@ public sealed class HistoricalSensexSignalPolicy(Guid underlyingInstrumentId,
         };
     }
 
-    private SensexFutureConfirmation Confirmation(HistoricalReplayBar[] session,
-        HistoricalReplayBar[] futures) => SensexFutureConfirmationPolicy.Evaluate(session.Select(ToBar).ToArray(),
-        futures.Where(value => value.OpenTimeUtc <= session[^1].OpenTimeUtc).TakeLast(40)
-            .Select(value => new SensexFutureVolumeBar(value.OpenTimeUtc, value.Volume)).ToArray(), settings.IntervalSeconds);
     private static bool IsSide(string symbol, Direction direction) =>
         symbol.EndsWith(direction == Direction.Buy ? "CE" : "PE", StringComparison.Ordinal);
     private static bool Specialty(string strategy) => strategy.StartsWith("Hero Zero|", StringComparison.Ordinal) ||
