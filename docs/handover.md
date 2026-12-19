@@ -1,4 +1,12 @@
-# Current handover — 18 December 2026
+# Current handover — 19 December 2026
+
+## Sensex lower time premium + recovery timing — authorized release, 19 Dec 2026
+
+- User selected the research candidate overlay8 from study 0610d513e9530f534f649704. On top of 43eec39: keep original score and continuous signal watch; preselect a liquid same-side, same-expiry strike with lower time value per unit of price sensitivity. The first valid rebound is **not an order**. Next minute, a watch different from the original scored strike always needs its own fresh recovery on the selected option. Otherwise dated timing chooses between first fresh offer and a fresh recovery. Missed or replaced contracts, stale offers and missing trigger bars cannot be filled from historical bars. Shared Sensex regular CE/PE path; no Nifty, exit, stop, sizing or live-switch changes.
+- Embedded recovery-timing.json: weighted ridge contrast of new bounce vs direct, training only before each block month with >=40 distinct dates, clipped outcomes ±20,000, equal weight per date, 0.75 ridge, median-centred, standard-deviation scaled features clipped to ±3. Changed-watch branch always waits; unshifted CE and PE coefficients fold in direction. The latest available block on/before each session is used. This does not extend the separate study32 forecast ending Dec 31.
+- Compiled selection matched 2,415/2,415 recorded strike choices; timing matched 2,411/2,411 with closed bars (1,547 wait; 864 direct); remaining 4 missing bars rejected. This is decision parity, not execution or profitability validation. Two-second historical path estimates depended on fill timing; high-first below target and no untouched holdout. Deployment authorized only after successful main CI; dispatch and completion not yet verified at commit time.
+
+- Local checks: Release backend (1,992 passed; 36 opt-in skipped); after adding the exact-contract handoff check, separately ran all 10 FastPositionProtectionTests on isolated loopback PostgreSQL, including CE/PE contract substitution, duplicate suppression and missing prior history. No broker execution or production verification.
 
 ## Sensex option dip recovery (study 32) — 18 Dec release
 

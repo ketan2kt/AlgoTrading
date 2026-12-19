@@ -1,0 +1,15 @@
+{
+  "kind": "strategy",
+  "reason": "Update regular one-minute Sensex CE and PE dip recovery. Preselect a same-expiry option by time premium per unit of price sensitivity. The original rebound is a signal, not an order. If the scored and watched strikes differ, the selected option must show a new recovery. Otherwise the dated timing model chooses a fresh opening offer or a new recovery. Preserve Nifty, sizing, admission, risk controls, stops, exits and live switches.",
+  "affected": [
+    "sensex"
+  ],
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ],
+  "baseline": "43eec392b1a88a37f721876fe23faca6342f6b30",
+  "financialStatus": "UNVERIFIED",
+  "evidence": "Study 0610d513e9530f534f649704, overlay8. Compiled strike selection matched 2415 archived decisions; timing matched 2411 available trigger bars. The other four were missing. Synthetic database tests exercise original signal suppression, entry on the chosen CE/PE contract and invalidation on contract replacement.",
+  "limitations": "Historical label counts do not measure changed trade outcomes. The prior single-stage entry is displaced under the same label. The matched 401-date research sample has no independent holdout or verified subminute fills. The high-first simulation was below target. The original study32 setup forecast still ends in December 2026."
+}

@@ -5,10 +5,14 @@ using G=TradingSystem.Application.Execution.ProfessionalTradeRegime;
 namespace TradingSystem.Application.Execution.SensexContinuation;
 
 public sealed record Setup(int Minute, int Side, int OriginalStrike, int Kind, double Score, decimal Low, decimal High, decimal Close);
+public enum RecoveryStage { Signal, OpeningOffer, Rebound }
 public sealed record EntryPlan(DateTimeOffset Start,DateOnly Expiry,int Minute,Setup Setup,int Strike,
     decimal ReferenceClose, decimal Unit, decimal Tick)
 {
-    public decimal Ceiling=>ReferenceClose+(Setup.Kind==2?.70m:.20m)*Unit;
+    public RecoveryStage Stage { get; init; }
+    public int? SignalStrike { get; init; }
+    internal RecoveryStrike? Choice { get; init; }
+    public decimal Ceiling=>ReferenceClose+(Stage==RecoveryStage.Signal && Setup.Kind==2?.70m:.20m)*Unit;
     public decimal Trigger(decimal low)=>decimal.Ceiling((low+Math.Max(.50m,.15m*Unit))/Tick)*Tick;
     public bool Crossed(decimal open,decimal low,decimal prior,decimal current)
     {
@@ -25,12 +29,15 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
     private int last=-1;
     private Setup? pending;
     private EntryPlan? watching;
+    private EntryPlan? confirmed;
     private decimal first,low,prior;
     private DateTimeOffset observed;
     private string? feed;
     public Setup? CurrentSignal=>pending;
     public const string Strategy = "Sensex option dip recovery";
     public bool Watching => watching is not null;
+    public int? AwaitingStrike => confirmed?.Choice?.Strike;
+    public int? AwaitingKey => AwaitingStrike * confirmed?.Setup.Side;
 
     private static bool Usable(SessionData d,int r) =>
         r>=16 && r<345 && d.DaysToExpiry is >=1 and <=9 && d.Cash.Length>=r &&
@@ -82,7 +89,9 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         ArgumentNullException.ThrowIfNull(d);
         if(occupied)Cancel();
         if(r<=last)return null;
-        if(r!=last+1)pending=null;
+        if(r!=last+1)Cancel();
+        var signal=confirmed;
+        confirmed=null;
         last=r;
         watching=null;
         feed=null;
@@ -91,6 +100,25 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         if(occupied||!Usable(d,r)||d.Session!=session||tick<=0||
             d.Cash[r-1].OpenTimeUtc!=open.AddMinutes(r-1))
         { pending=null;return null; }
+        // Consume a confirmed signal once. Do not let a new score replace it or
+        // move the strike after seeing the signal-minute close.
+        if (signal != null)
+        {
+            if (signal.Minute + 1 != r || signal.Expiry != session.AddDays(d.DaysToExpiry) ||
+                signal.Tick != tick || signal.Choice is not { } choice ||
+                !d.Chain.TryGetValue(choice.Strike * signal.Setup.Side, out var chain) ||
+                chain.Length < r || !chain[r - 1].Valid || chain[r - 1].Volume <= 0)
+                return null;
+            var triggerBar = chain[r - 1];
+            var wait = RecoveryTiming.Wait(d, signal, choice, triggerBar);
+            watching = new(open.AddMinutes(r), signal.Expiry, r, signal.Setup, choice.Strike,
+                triggerBar.Close, choice.Unit, tick)
+            {
+                Stage = wait ? RecoveryStage.Rebound : RecoveryStage.OpeningOffer,
+                SignalStrike = signal.Strike
+            };
+            return watching;
+        }
         var fresh=Score(forecast,d,r);
         if(fresh!=null)pending=fresh;
         var s=pending;
@@ -115,13 +143,18 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
             count++;total+=p.High-p.Low;
         }
         if(count<9||total<=count)return null;
-        watching=new(open.AddMinutes(r),session.AddDays(d.DaysToExpiry),r,s,strike,path[r-1].Close,total/count,tick);
+        var selected = RecoveryStrike.Select(d, r, w, strike);
+        if (selected is null || r + 1 >= 345) return null;
+        watching=new(open.AddMinutes(r),session.AddDays(d.DaysToExpiry),r,s,strike,path[r-1].Close,total/count,tick)
+        {
+            Choice = selected
+        };
         return watching;
     }
 
     public void Cancel()
     {
-        pending=null;watching=null;
+        pending=null;watching=null;confirmed=null;
     }
 
     // No fill inferred from a completed candle. Require the observed ask at the crossing.
@@ -139,6 +172,12 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         if(first==0)
         {
             if(q.At-p.Start>maxAge){watching=null;return null;}
+            if (p.Stage == RecoveryStage.OpeningOffer)
+            {
+                // Only the first actual trade and its book, never a later or inferred open.
+                Cancel();
+                return q.Ask > 0 && q.Ask % p.Tick == 0 ? new(p, q.At, q.Price, q.Ask) : null;
+            }
             first=low=prior=q.Price;
             feed=q.Source;
             return null;
@@ -147,8 +186,9 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         {
             var trigger=p.Trigger(low);
             Cancel();
-            return q.Ask>0&&q.Ask<=p.Ceiling&&q.Ask>=trigger&&q.Ask%p.Tick==0
-                ?new(p,q.At,trigger,q.Ask):null;
+            if (q.Ask < trigger || q.Ask > p.Ceiling || q.Ask % p.Tick != 0) return null;
+            if (p.Stage == RecoveryStage.Signal) confirmed = p;
+            return new(p,q.At,trigger,q.Ask);
         }
         low=Math.Min(low,q.Price);
         prior=q.Price;

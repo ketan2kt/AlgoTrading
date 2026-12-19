@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TradingSystem.Application.Broker;
 using TradingSystem.Application.Execution;
+using TradingSystem.Application.Execution.SensexContinuation;
 using TradingSystem.Application.MarketData;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
@@ -725,6 +726,25 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
 
         entryTimings[market.Code].Enter("OptionQuote");
+        if (recovery is { Plan.Stage: RecoveryStage.Signal })
+        {
+            entryTimings[market.Code].Enter("OptionDipSignal");
+            await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
+                recovery.Engine, recovery.Plan, cancellationToken);
+            if (recovery.Engine.AwaitingStrike is { } selected)
+            {
+                confirmedContract = recovery.Panel.Contracts[selected * recovery.Plan.Setup.Side];
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoverySignalObserved",
+                    decision.Confidence, [$"{execution.TradingSymbol}: rebound confirmed; evaluate strike {selected} next minute. No entry yet."],
+                    cancellationToken);
+            }
+            else
+            {
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
+                    decision.Confidence, [$"{execution.TradingSymbol}: no fresh qualifying signal rebound."], cancellationToken);
+            }
+            return;
+        }
         SensexContinuationFeed.Fill? recoveryFill = null;
         EntryQuoteAcquisition.Receipt entryQuote;
         var window = OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, priceBars,
@@ -740,7 +760,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             if (recoveryFill == null)
             {
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
-                    decision.Confidence, [$"{execution.TradingSymbol}: no continuous, fresh dip and rebound within the entry ceiling."],
+                    decision.Confidence, [$"{execution.TradingSymbol}: no valid fresh {recovery.Plan.Stage} offer."],
                     cancellationToken);
                 return;
             }

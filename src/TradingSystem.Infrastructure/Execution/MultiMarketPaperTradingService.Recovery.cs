@@ -15,6 +15,7 @@ internal sealed partial class MultiMarketPaperTradingService
     // Owned only by the serial Sensex entry lane. Neither management loop waits for an entry.
     private (DateOnly Day, DateOnly Expiry, string Source, string Peer, long Generation)? recoverySession;
     private SensexContinuationEngine? recoveryEngine;
+    private SensexContinuationFeed.Binding? confirmedContract;
 
     internal sealed record RecoveryWatch(SensexContinuationFeed Feed, SensexContinuationFeed.Panel Panel,
         SensexContinuationFeed.Binding Binding, SensexContinuationEngine Engine, EntryPlan Plan)
@@ -25,7 +26,12 @@ internal sealed partial class MultiMarketPaperTradingService
             var direction = Plan.Setup.Side > 0 ? Direction.Buy : Direction.Sell;
             return new(new(direction, confidence, SensexContinuationEngine.Strategy,
                 [FormattableString.Invariant($"Option recovery: {Contract.TradingSymbol}, setup minute {Plan.Setup.Minute}, head {Plan.Setup.Kind}, rank {Plan.Setup.Score:F3}."),
-                 FormattableString.Invariant($"Require a traded dip and fresh rebound offer at or below {Plan.Ceiling:F2}.")]),
+                 Plan.Stage switch
+                 {
+                     RecoveryStage.Signal => FormattableString.Invariant($"Signal only: require a rebound offer at or below {Plan.Ceiling:F2}."),
+                     RecoveryStage.OpeningOffer => $"Signal strike {Plan.SignalStrike}: require the first fresh opening offer.",
+                     _ => FormattableString.Invariant($"Signal strike {Plan.SignalStrike}: require a new dip and rebound at or below {Plan.Ceiling:F2}.")
+                 }]),
                 true, false, null, null);
         }
     }
@@ -40,6 +46,7 @@ internal sealed partial class MultiMarketPaperTradingService
         if (occupied)
         {
             recoveryEngine?.Cancel();
+            confirmedContract = null;
             return Skip("An active position already occupies the Sensex entry lane.");
         }
         var model = ContinuationForecast.Packaged;
@@ -74,7 +81,9 @@ internal sealed partial class MultiMarketPaperTradingService
             }
             panel = feed.Snapshot(open, r);
             stocks = leaders.Closes(open, r);
+            var waitingFor = recoveryEngine?.AwaitingKey;
             if (panel != null && panel.Prices.Values.Any(a => a[^1].Liquid) && closes[^1] > 0 &&
+                (waitingFor == null || (panel.Prices.TryGetValue(waitingFor.Value, out var selected) && selected[^1].Volume > 0)) &&
                 stocks.Values.All(a => a[^1] > 0)) break;
             if (++attempts >= 6 || timeProvider.GetUtcNow() >= end.AddSeconds(4)) break;
             await Task.Delay(TimeSpan.FromMilliseconds(300), timeProvider, token);
@@ -90,6 +99,7 @@ internal sealed partial class MultiMarketPaperTradingService
         {
             recoverySession = key;
             recoveryEngine = new(model, day);
+            confirmedContract = null;
         }
         var data = new SessionData(day, panel.Expiry.DayNumber - day.DayNumber, cash, closes, stocks, panel.Prices);
         var plan = recoveryEngine.BeginMinute(data, r, false, .05m);
@@ -98,6 +108,14 @@ internal sealed partial class MultiMarketPaperTradingService
             binding.Instrument.TickSize <= 0 ||
             InstrumentPriceIncrement.FromGrowwInstrumentMaster(binding.Instrument.TickSize) != plan.Tick)
             return Skip("Selected Sensex contract has no verified matching tick.");
+        // Track preserves the binding instance only while that exact series stays subscribed.
+        // A rolling strip can lose just this contract without changing the feed generation.
+        if (plan.Stage != RecoveryStage.Signal && !ReferenceEquals(confirmedContract, binding))
+        {
+            recoveryEngine.Cancel();
+            return Skip("Selected Sensex contract changed between signal and entry.");
+        }
+        confirmedContract = null;
         var watch = new RecoveryWatch(feed, panel, binding, recoveryEngine, plan);
         return (watch.Select(confidence), watch);
     }

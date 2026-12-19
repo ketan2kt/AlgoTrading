@@ -17,6 +17,12 @@ public sealed partial class UpstoxIndexStreamingTests
     [Theory]
     [InlineData(1, "fill")]
     [InlineData(-1, "fill")]
+    [InlineData(1, "occupied")]
+    [InlineData(-1, "missingClose")]
+    [InlineData(1, "cancel")]
+    [InlineData(-1, "expired")]
+    [InlineData(1, "noSecondDip")]
+    [InlineData(-1, "highOffer")]
     [InlineData(1, "reconnect")]
     [InlineData(-1, "late")]
     [InlineData(1, "badAsk")]
@@ -51,8 +57,12 @@ public sealed partial class UpstoxIndexStreamingTests
         for (int i = 0; i < count; i++)
         {
             var c = 1500 + (i + 1 - count) * 6 + (80000 - Math.Abs(bind.SignedStrike)) * side / 2;
+            // The fourth strike bends the price curve. The third strike can
+            // trigger the signal but the second has the best eligible value.
+            if (bind.SignedStrike == 80000 * side - 400) c -= 10;
             var stamp = start.AddMinutes(i);
-            feed.Bar(bind.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, 1400, 12000));
+            var volume = bind.SignedStrike > side * 80000 ? 150 : 1400;
+            feed.Bar(bind.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, volume, 12000));
         }
         var panel = Assert.IsType<SensexContinuationFeed.Panel>(feed.Snapshot(start, count));
         var data = new SessionData(Day, 2, bars, peer, Symbols.ToDictionary(name => name, _ => peer), panel.Prices);
@@ -83,16 +93,104 @@ public sealed partial class UpstoxIndexStreamingTests
         if (scenario == "offerMoved") SendPrint(1300, 1648, 1648.05m, binding.Key);
         if (scenario == "bookOnly") SendPrint(1200, 1647, 1648.05m, binding.Key);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        Assert.Null(await feed.WatchAsync(panel, binding, engine, plan, deadline.Token));
+        if (scenario is not ("fill" or "occupied" or "missingClose" or "cancel" or "expired" or "noSecondDip" or "highOffer"))
+        {
+            Assert.Null(engine.AwaitingStrike);
+            return;
+        }
+        Assert.Equal(80000 - 200 * side, engine.AwaitingStrike);
+        var next = start.AddMinutes(count);
+        binding = panel.Contracts[side * engine.AwaitingStrike!.Value];
+        if (scenario != "missingClose")
+            feed.Bar(binding.Key, next, next.AddSeconds(59), new(1600, 1610, 1590, 1600, 1500, 12000));
+        clock.Now = next.AddMinutes(1);
+        panel = Assert.IsType<SensexContinuationFeed.Panel>(feed.Snapshot(start, count + 1));
+        data = data with { Cash = [.. bars, new(next, 80000, 80010, 79990, 80000)],
+            Nifty = [.. peer, peer[^1]], Chain = panel.Prices };
+        if (scenario == "cancel") engine.Cancel();
+        if (scenario == "expired") data = data with { DaysToExpiry = 1 };
+        var attempt = engine.BeginMinute(data, count + 1, scenario == "occupied", .05m);
+        Assert.Null(engine.AwaitingStrike);
+        if (scenario is "occupied" or "missingClose" or "cancel" or "expired")
+        {
+            Assert.Null(attempt);
+            return;
+        }
+        plan = Assert.IsType<EntryPlan>(attempt);
+        Assert.Equal(RecoveryStage.Rebound, plan.Stage);
+        Assert.Equal(80000 - 200 * side, plan.Strike);
+        SendPrint(100, 1600, 1600.05m, binding.Key);
+        SendPrint(700, scenario == "noSecondDip" ? 1600 : 1594, 1594.05m, binding.Key);
+        SendPrint(1200, 1597, scenario == "highOffer" ? 1604.05m : 1597.05m, binding.Key);
         var fill = await feed.WatchAsync(panel, binding, engine, plan, deadline.Token);
-        if (scenario != "fill") { Assert.Null(fill); return; }
+        if (scenario is "noSecondDip" or "highOffer")
+        {
+            Assert.Null(fill);
+            return;
+        }
         Assert.NotNull(fill);
-        Assert.Equal(1647m, fill.Intent.Trigger);
-        Assert.Equal(1647.05m, fill.Intent.Ask);
+        Assert.Equal(1597m, fill.Intent.Trigger);
+        Assert.Equal(1597.05m, fill.Intent.Ask);
         Assert.False(engine.Watching);
         Assert.True(feed.Current(panel, binding, plan, fill, clock.Now));
         Assert.False(feed.Current(panel, binding, plan, fill, clock.Now.AddSeconds(3)));
         feed.Disconnect();
         Assert.False(feed.Current(panel, binding, plan, fill, clock.Now));
+    }
+
+    [Theory]
+    [InlineData(1, 0, "open")]
+    [InlineData(-1, 10, "open")]
+    [InlineData(-1, 0, "wait")]
+    [InlineData(1, 0, "noOffer")]
+    [InlineData(-1, 10, "lateOffer")]
+    public void RecoveryUsesCompletedSignalBarForTiming(int side, int change, string scenario)
+    {
+        var start = IndexEntrySession.Start(Day);
+        var bars = Enumerable.Range(0, 31).Select(i =>
+        {
+            decimal c = 80000 + side * (i - 29) * 10;
+            return new StrategyPriceBar(start.AddMinutes(i), c - 10 * side, c + 12, c - 12, c);
+        }).ToArray();
+        var peer = bars.Select(b => (double)b.Close / 3).ToArray();
+        var chain = new Dictionary<int, Premium[]>();
+        for (int j = -5; j <= 5; j++)
+        {
+            var path = new Premium[31];
+            for (int i = 0; i <= 30; i++)
+            {
+                var c = 1500 + (i - 29) * 6 + 50 * j - (j == 4 ? 10 : 0);
+                // An illiquid secondary strike keeps the initial watch on the scored strike.
+                path[i] = new(c - 1, c + 10, c - 10, c, j == 3 ? 50 : j < 0 ? 150 : 1400, 12000);
+            }
+            chain[80000 * side - j * 100] = path;
+        }
+        var data = new SessionData(Day, 2, bars, peer, Symbols.ToDictionary(name => name, _ => peer), chain);
+        var engine = new SensexContinuationEngine(ContinuationForecast.Packaged, Day);
+        var signal = Assert.IsType<EntryPlan>(engine.BeginMinute(data, 30, false, .05m));
+        Assert.Equal(signal.Setup.OriginalStrike, signal.Strike);
+        var t = signal.Start;
+        var maxAge = TimeSpan.FromSeconds(2);
+        foreach (var price in new[] { 1550m, 1544m, 1547m })
+        {
+            t = t.AddMilliseconds(200);
+            engine.Observe(new(signal.Expiry, signal.Strike, side, "Upstox", t, price, price + .05m), t, maxAge, true);
+        }
+        Assert.Equal(80000 * side - 200, engine.AwaitingKey);
+        chain[80000 * side - 200][30] = new(1600, 1620, 1580, 1600 + change, 1400, 12000);
+        var plan = Assert.IsType<EntryPlan>(engine.BeginMinute(data, 31, false, .05m));
+        Assert.Equal(scenario == "wait" ? RecoveryStage.Rebound : RecoveryStage.OpeningOffer, plan.Stage);
+        Assert.Equal(signal.Strike, plan.SignalStrike);
+        Assert.Equal(80000 - 200 * side, plan.Strike);
+        var at = plan.Start.AddMilliseconds(scenario == "lateOffer" ? 2100 : 200);
+        var tick = new OptionPrint(plan.Expiry, plan.Strike, side, "Upstox", at, 1600,
+            scenario == "noOffer" ? 0 : 1600.05m);
+        var result = engine.Observe(tick, at, maxAge, true);
+        if (scenario == "open") Assert.Equal(1600.05m, Assert.IsType<EntryIntent>(result).Ask);
+        else Assert.Null(result);
+        Assert.Null(engine.Observe(tick with { At = at.AddMilliseconds(50), Ask = 1600.05m },
+            at.AddMilliseconds(50), maxAge, true));
     }
 
     private static byte[] RecoveryFrame(string key, DateTimeOffset time, double price, double ask, bool live)

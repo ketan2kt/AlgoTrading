@@ -168,7 +168,14 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
                 if (engine.Observe(print, tick.Received, Fresh, true) is { } intent)
                 {
                     var fill = new Fill(intent, tick);
-                    return Current(panel, binding, plan, fill, clock.GetUtcNow()) ? fill : null;
+                    if (!Current(panel, binding, plan, fill, clock.GetUtcNow()))
+                    {
+                        engine.Cancel();
+                        return null;
+                    }
+                    // A confirmed first watch only arms the next minute. It is
+                    // never a fill, even when the eventual strike is the same.
+                    return plan.Stage == RecoveryStage.Signal ? null : fill;
                 }
                 if (!engine.Watching) return null;
             }

@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\TradingSystem.Domain\TradingSystem.Domain.csproj" />
     <EmbeddedResource Include="Execution/SensexContinuation/study32-model.json" LogicalName="SensexContinuation.Model" />
+    <EmbeddedResource Include="Execution/SensexContinuation/recovery-timing.json" LogicalName="SensexContinuation.Timing" />
   </ItemGroup>
 
   <PropertyGroup>
