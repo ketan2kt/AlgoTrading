@@ -1246,9 +1246,10 @@ internal sealed partial class AutomatedPaperTradingService(
         if (NiftyForecastPolicy.Owns(open.Signal.StrategyId))
         {
             // The admission target is a planning value only. Never loosen committed protection.
-            var stop = await PersistLiveProtectionDesiredAsync(researchDb, open.Signal.SignalId,
+            var stop = await PersistLiveProtectionDesiredAsync(researchDb, open.Signal,
                 underlyingInstrumentId, open.Entry.Direction, open.StopLoss, optionInstrument.TickSize,
                 open.StopLoss, open.RemainingQuantity, cancellationToken);
+            cycleTiming.Enter("PositionExitEvaluation");
             var reason = NiftyForecastPolicy.Exit(price, stop, open.Target, TimeOnly.FromTimeSpan(indiaTime),
                 ParseTime(options.Value.ForcedExit), fresh, manualExitRequested, killSwitchActive);
             if (reason != PaperExitReason.None)
@@ -1333,8 +1334,7 @@ internal sealed partial class AutomatedPaperTradingService(
             };
         }
 
-        cycleTiming.Enter("PositionProtectionSync");
-        effectiveStop = await PersistLiveProtectionDesiredAsync(researchDb, open.Signal.SignalId,
+        effectiveStop = await PersistLiveProtectionDesiredAsync(researchDb, open.Signal,
             underlyingInstrumentId, open.Entry.Direction, open.StopLoss, optionInstrument.TickSize, effectiveStop, open.RemainingQuantity, cancellationToken);
 
         cycleTiming.Enter("PositionExitEvaluation");
@@ -1780,19 +1780,20 @@ internal sealed partial class AutomatedPaperTradingService(
     [LoggerMessage(LogLevel.Warning, "Paper protection trace unavailable for {sourceId}: {failureType}.")]
     private static partial void LogProtectionTraceUnavailable(ILogger logger, Guid sourceId, string failureType);
 
-    private async Task<decimal> PersistLiveProtectionDesiredAsync(TradingDbContext db, Guid signalId,
+    private async Task<decimal> PersistLiveProtectionDesiredAsync(TradingDbContext db, StrategySignal signal,
         Guid underlyingInstrumentId, Direction direction, decimal initialStop, decimal tickSize, decimal effectiveStop,
         int remainingQuantity, CancellationToken cancellationToken)
     {
-        var outcome = $"LiveProtectionDesired:{signalId:N}";
-        var previous = await db.MarketStrategyAudits.AsNoTracking().Where(value =>
-                value.Market == TradingMarketCatalog.Nifty.Code && value.Outcome == outcome)
-            .OrderByDescending(value => value.CandleTimeUtc)
-            .Select(value => value.ReasonsJson).FirstOrDefaultAsync(cancellationToken);
+        var signalId = signal.SignalId;
+        cycleTiming.Enter("PositionProtectionRead");
+        var previous = await NiftyProtectionHistory.Latest(db, signalId, signal.MarketDataTimestampUtc)
+            .FirstOrDefaultAsync(cancellationToken);
         var recorded = AutomaticLiveExecutionService.TryReadDesiredStop(previous, out var priorStop);
         effectiveStop = PaperProtectiveStopPolicy.ExecutableTrail(direction, effectiveStop,
             recorded ? priorStop : initialStop, tickSize);
         if (recorded && priorStop == effectiveStop) return effectiveStop;
+        cycleTiming.Enter("PositionProtectionWrite");
+        var outcome = NiftyProtectionHistory.Outcome(signalId);
         var now = timeProvider.GetUtcNow();
         db.MarketStrategyAudits.Add(new MarketStrategyAudit(Guid.NewGuid(),
             TradingMarketCatalog.Nifty.Code, underlyingInstrumentId, now, outcome, 0m,

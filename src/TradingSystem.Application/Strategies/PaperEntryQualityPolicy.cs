@@ -21,9 +21,16 @@ public static class PaperEntryQualityPolicy
 
         if (relaxedNiftyEntries)
         {
+            // Both single-signal and consensus EMA use this path before the
+            // standard pass or the broader trial can approve the same setup.
+            if (strategyId is ("ema-pullback-continuation" or "exploration-ema-pullback-continuation") &&
+                structure.State != MarketStructureQualityState.Unavailable &&
+                Execution.EntryConfidenceReview.EntryTiming(structure.MoveMaturityAtr) is { Points: 0 } timing)
+                reasons.Add($"Nifty EMA entry timing 0/{timing.Weight}: {timing.Evidence}. Wait for a fresh setup.");
+
             var standard = Evaluate(structure, candidateDirection, strategyId,
                 strongRegimeAligned, regimeConfidence, relativeVolume);
-            if (standard.Permitted) return standard;
+            if (standard.Permitted && reasons.Count == 0) return standard;
             if (structure.State == MarketStructureQualityState.MatureTrend &&
                 strategyId.Contains("ema-pullback-continuation", StringComparison.Ordinal) &&
                 completedBars is not null && Execution.FirstEntryTimingPolicy.HasUnresetImpulse(completedBars, candidateDirection))

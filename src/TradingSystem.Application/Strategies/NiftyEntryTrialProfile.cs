@@ -5,7 +5,7 @@ namespace TradingSystem.Application.Strategies;
 // An explicit Nifty-only entry-selectivity trial. Never used for exits or risk sizing.
 public static class NiftyEntryTrialProfile
 {
-    public const string Version = "nifty-broader-entry-trial-v1";
+    public const string Version = "nifty-entry-trial-v2-positive-ema-timing";
     public const decimal VolumeScale = .80m;
     public const decimal ScoreReduction = .05m;
     public const decimal CooldownScale = .50m;

@@ -49,6 +49,11 @@ public static class EntryConfidenceReview
             ? new(name, weight, (int)decimal.Round(weight * Math.Clamp(value, 0m, 1m), 0, MidpointRounding.AwayFromZero), evidence)
             : new(name, weight, null, "Not available at entry");
 
+    // Keep the displayed rounding and the Nifty EMA admission boundary identical.
+    // The aggregate score and the other factors remain advisory.
+    internal static ConfidenceFactor EntryTiming(decimal? maturity) =>
+        Factor("Entry timing", 15, 1m - maturity / 3m, $"Move already travelled {maturity:F2} ATR");
+
     public static EntryConfidence Intraday(string market, DateTimeOffset at, DateTimeOffset candleEnd,
         Direction side, MarketStructureQualitySnapshot? structure, MarketStateAssessmentV2? state,
         PremiumResponseResult? premium, decimal entry, decimal stop,
@@ -65,7 +70,7 @@ public static class EntryConfidenceReview
         return Build("Intraday", at,
             Factor("Direction & structure", 20, bias == null ? null : bias == side ? .5m + quality / 2 : 0m,
                 $"{(side == Direction.Buy ? "CE" : "PE")} vs {bias} bias · quality {quality:P0}"),
-            Factor("Entry timing", 15, 1m - maturity / 3m, $"Move already travelled {maturity:F2} ATR"),
+            EntryTiming(maturity),
             room.HasValue
                 ? Factor("Room to next level", 15, room / 1.5m, $"{room:F2}R to opposing structure")
                 : Factor("Room to next level", 15, roomAtr / 1.5m, $"{roomAtr:F2} ATR to opposing structure"),

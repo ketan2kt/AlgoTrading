@@ -1,3 +1,4 @@
+using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
 
@@ -5,6 +6,38 @@ namespace TradingSystem.UnitTests;
 
 public sealed class PaperEntryQualityPolicyTests
 {
+    [Theory]
+    [InlineData("exploration-ema-pullback-continuation", Direction.Buy, 512)]
+    [InlineData("exploration-ema-pullback-continuation", Direction.Sell, 468)]
+    [InlineData("ema-pullback-continuation", Direction.Sell, 379)]
+    [InlineData("ema-pullback-continuation", Direction.Buy, 300)]
+    [InlineData("exploration-ema-pullback-continuation", Direction.Buy, 291)]
+    [InlineData("ema-pullback-continuation", Direction.Sell, 290)]
+    [InlineData("exploration-ema-pullback-continuation", Direction.Buy, 289)]
+    public void NiftyEmaRequiresPositiveDisplayedTimingBeforeEitherAdmissionPath(
+        string strategy, Direction side, int hundredths)
+    {
+        foreach (var standard in new[] { true, false })
+        {
+            var chart = Snapshot(standard ? MarketStructureQualityState.DevelopingTrend :
+                MarketStructureQualityState.NoisyChop, standard) with
+                { ObservedBias = side, MoveMaturityAtr = hundredths / 100m };
+            var now = DateTimeOffset.UnixEpoch;
+            var report = EntryConfidenceReview.Intraday("nifty", now, now, side, chart,
+                null, null, 100m, 90m, 120m, 65, 99m, 100m);
+            var timing = Assert.Single(report.Factors, f => f.Name == "Entry timing");
+            // The existing decimal calculation rounds 2.90 to zero.
+            Assert.Equal(hundredths < 290 ? 1 : 0, timing.Points);
+            var result = PaperEntryQualityPolicy.Evaluate(chart, side, strategy,
+                true, .85m, 2m, relaxedNiftyEntries: true);
+            Assert.Equal(timing.Points > 0, result.Permitted);
+            if (!result.Permitted) Assert.Contains("timing 0/15", Assert.Single(result.Reasons));
+            Assert.True(PaperEntryQualityPolicy.Evaluate(chart, side,
+                "intraday-range-breakout-retest", relaxedNiftyEntries: true).Permitted);
+            if (standard) Assert.True(PaperEntryQualityPolicy.Evaluate(chart, side, strategy).Permitted);
+        }
+    }
+
     [Fact]
     public void BroaderNiftyTrialAdmitsModerateMaturityButRetainsDirectionAndRoomChecks()
     {
@@ -111,6 +144,9 @@ public sealed class PaperEntryQualityPolicyTests
         bars[^2] = bars[^2] with { Close = 105.9m, Low = 105.9m };
         Assert.False(Check("exploration-ema-pullback-continuation").Permitted);
         bars[^2] = bars[^2] with { Close = 100m, Low = 99m };
+        // The impulse reset is necessary but cannot override a still-exhausted timing score.
+        Assert.Contains("timing 0/15", Assert.Single(Check("exploration-ema-pullback-continuation").Reasons));
+        mature = mature with { State = MarketStructureQualityState.DevelopingTrend, MoveMaturityAtr = 2.8m };
         Assert.True(Check("exploration-ema-pullback-continuation").Permitted);
     }
 

@@ -14,6 +14,38 @@ public sealed partial class UpstoxIndexStreamingTests
     private static readonly DateOnly Day = new(2026, 12, 18);
     private static readonly string[] Symbols = "icicibank hdfcbank sbin reliance axisbank tcs infy bhartiartl lt kotakbank".Split(' ');
 
+    private sealed class WatchClock : Clock
+    {
+        internal Action? OnPoll;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var action = OnPoll;
+            OnPoll = null;
+            if (action != null) action();
+            else Now = Now.AddSeconds(1);
+            return System.CreateTimer(callback, state, TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    [Theory]
+    [InlineData("Groww")]
+    [InlineData("Upstox")]
+    public void MissingCloseGetsBoundedEarlyRecoveryWithoutWaitingForQuoteHandoff(string source)
+    {
+        var gate = new MultiMarketPaperTradingService.CloseRecoveryGate();
+        var close = IndexEntrySession.Start(Day).AddMinutes(314);
+        var last = close.AddMinutes(-2);
+        Assert.False(gate.Due(close.AddSeconds(1.721), last, source));
+        Assert.False(gate.Due(close.AddSeconds(3.721), last.AddMinutes(1), source));
+        Assert.False(gate.Due(close.AddSeconds(3.721), last.AddMinutes(-1), source));
+        Assert.True(gate.Due(close.AddSeconds(3.721), last, source));
+        Assert.False(gate.Due(close.AddSeconds(5.721), last, source));
+        Assert.True(gate.Due(close.AddSeconds(9.721), last, source));
+        Assert.False(gate.Due(close.AddSeconds(11.721), last, source));
+        Assert.False(gate.Due(close.AddSeconds(21.716), last, source));
+        Assert.True(gate.Due(close.AddSeconds(63.721), last.AddMinutes(1), source));
+    }
+
     [Theory]
     [InlineData(1, "fill")]
     [InlineData(-1, "fill")]
@@ -32,11 +64,23 @@ public sealed partial class UpstoxIndexStreamingTests
     [InlineData(1, "offerMoved")]
     [InlineData(-1, "bookOnly")]
     [InlineData(-1, "otherStrike")]
+    [InlineData(1, "restart")]
+    [InlineData(-1, "restart")]
+    [InlineData(1, "oldLow")]
+    [InlineData(-1, "oldLow")]
+    [InlineData(1, "reconnectRestart")]
+    [InlineData(-1, "reconnectRestart")]
+    [InlineData(1, "badThenGood")]
+    [InlineData(-1, "badThenGood")]
+    [InlineData(1, "firstLate")]
+    [InlineData(-1, "firstLate")]
+    [InlineData(1, "expiredMinute")]
+    [InlineData(-1, "expiredMinute")]
     public async Task RecoveryUsesExactSideStrikeAndAnObservedRebound(int side, string scenario)
     {
         const int count = 30;
         var start = IndexEntrySession.Start(Day);
-        var clock = new FastClock { Now = start.AddMinutes(count) };
+        var clock = new WatchClock { Now = start.AddMinutes(count) };
         var feed = new SensexContinuationFeed(clock);
         var bars = Enumerable.Range(0, count).Select(i =>
         {
@@ -84,17 +128,41 @@ public sealed partial class UpstoxIndexStreamingTests
             UpstoxIndexStreamCodec.ObserveMinutes(RecoveryFrame(key, clock.Now, (double)price, (double)ask, live),
                 clock.Now, null, null, continuation: feed);
         }
-        SendPrint(100, 1650, 1650.05m, binding.Key);
-        SendPrint(700, scenario == "noDip" ? 1650 : 1644, 1644.05m, binding.Key, scenario != "snapshot");
+        var retry = scenario is "restart" or "reconnectRestart" or "badThenGood" or "firstLate" or "expiredMinute";
+        if (scenario != "firstLate")
+        {
+            SendPrint(100, 1650, 1650.05m, binding.Key);
+            SendPrint(700, scenario == "noDip" ? 1650 : 1644, 1644.05m, binding.Key, scenario != "snapshot");
+        }
         if (scenario == "reconnect") feed.Disconnect();
-        SendPrint(scenario == "gap" ? 3500 : 1200, 1647, scenario == "badAsk" ? 1690 : 1647.05m,
-            scenario == "otherStrike" ? bindings[0].Key : binding.Key);
+        if (scenario == "oldLow")
+            clock.OnPoll = () => SendPrint(21716, 1647, 1647.05m, binding.Key);
+        else if (!retry || scenario == "badThenGood")
+            SendPrint(scenario == "gap" ? 3500 : 1200, 1647, scenario is "badAsk" or "badThenGood" ? 1690 : 1647.05m,
+                scenario == "otherStrike" ? bindings[0].Key : binding.Key);
+        if (retry) clock.OnPoll = () =>
+        {
+            if (scenario == "reconnectRestart") feed.Disconnect();
+            SendPrint(21716, 1650, 1650.05m, binding.Key);
+            SendPrint(22216, 1644, 1644.05m, binding.Key);
+            SendPrint(scenario == "expiredMinute" ? 60000 : 22716, 1647, 1647.05m, binding.Key);
+        };
         if (scenario == "late") clock.Now = plan.Start.AddSeconds(5);
         if (scenario == "offerMoved") SendPrint(1300, 1648, 1648.05m, binding.Key);
         if (scenario == "bookOnly") SendPrint(1200, 1647, 1648.05m, binding.Key);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        Assert.Null(await feed.WatchAsync(panel, binding, engine, plan, deadline.Token));
-        if (scenario is not ("fill" or "occupied" or "missingClose" or "cancel" or "expired" or "noSecondDip" or "highOffer"))
+        var trace = new SensexContinuationFeed.WatchTrace();
+        Assert.Null(await feed.WatchAsync(panel, binding, engine, plan, deadline.Token, trace));
+        if (scenario == "reconnectRestart") Assert.Equal(1, trace.Reconnects);
+        if (scenario == "badThenGood") Assert.Equal(1, engine.RejectedOffers);
+        if (scenario == "firstLate") Assert.Equal(21716, trace.FirstMs);
+        if (scenario == "oldLow")
+        {
+            Assert.Equal(3, trace.Prints);
+            Assert.True(trace.Gaps > 0);
+            Assert.True(clock.Now >= plan.Start.AddMinutes(1));
+        }
+        if (scenario == "expiredMinute" || !retry && scenario is not ("fill" or "occupied" or "missingClose" or "cancel" or "expired" or "noSecondDip" or "highOffer"))
         {
             Assert.Null(engine.AwaitingStrike);
             return;
@@ -122,7 +190,14 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.Equal(80000 - 200 * side, plan.Strike);
         SendPrint(100, 1600, 1600.05m, binding.Key);
         SendPrint(700, scenario == "noSecondDip" ? 1600 : 1594, 1594.05m, binding.Key);
-        SendPrint(1200, 1597, scenario == "highOffer" ? 1604.05m : 1597.05m, binding.Key);
+        if (retry) clock.OnPoll = () =>
+        {
+            if (scenario == "reconnectRestart") feed.Disconnect();
+            SendPrint(57000, 1600, 1600.05m, binding.Key);
+            SendPrint(57800, 1594, 1594.05m, binding.Key);
+            SendPrint(58800, 1597, 1597.05m, binding.Key);
+        };
+        else SendPrint(1200, 1597, scenario == "highOffer" ? 1604.05m : 1597.05m, binding.Key);
         var fill = await feed.WatchAsync(panel, binding, engine, plan, deadline.Token);
         if (scenario is "noSecondDip" or "highOffer")
         {
@@ -130,6 +205,7 @@ public sealed partial class UpstoxIndexStreamingTests
             return;
         }
         Assert.NotNull(fill);
+        if (retry) Assert.Equal(plan.Start.AddMilliseconds(58800), fill.Tick.At);
         Assert.Equal(1597m, fill.Intent.Trigger);
         Assert.Equal(1597.05m, fill.Intent.Ask);
         Assert.False(engine.Watching);

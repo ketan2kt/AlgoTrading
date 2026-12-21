@@ -308,7 +308,8 @@ public sealed partial class FastPositionProtectionTests
         public Task AppendAsync(PaperBrokerJournalEntry entry, CancellationToken token) { Records.Add(entry); return Task.CompletedTask; }
     }
     private sealed class Audit : IAuditWriter { public Task WriteAsync(AuditEntry entry, CancellationToken token) => Task.CompletedTask; }
-    private sealed class NoNetwork(Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>>? fetch = null) : IGrowwReadOnlyGateway
+    private sealed class NoNetwork(Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>>? fetch = null,
+        Func<GrowwHistoricalCandleRequest, CancellationToken, Task<GrowwHistoricalCandles>>? history = null) : IGrowwReadOnlyGateway
     {
         public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token) =>
             fetch?.Invoke(request, token) ?? throw new InvalidOperationException("Protection must use warm observations, not wait for HTTP.");
@@ -317,7 +318,8 @@ public sealed partial class FastPositionProtectionTests
         public Task<IReadOnlyList<string>> GetHistoricalContractsAsync(string exchange, string symbol, DateOnly expiry, CancellationToken token) => throw new NotSupportedException();
         public Task<IReadOnlyList<GrowwInstrumentRecord>> GetInstrumentMasterAsync(CancellationToken token) => throw new NotSupportedException();
         public Task<IReadOnlyList<GrowwPosition>> GetPositionsAsync(string segment, CancellationToken token) => throw new NotSupportedException();
-        public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest request, CancellationToken token) => throw new InvalidOperationException("No network in this fixture.");
+        public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest request, CancellationToken token) =>
+            history?.Invoke(request, token) ?? throw new InvalidOperationException("No network in this fixture.");
         public Task<GrowwOptionChain> GetOptionChainAsync(GrowwOptionChainRequest request, CancellationToken token) => throw new NotSupportedException();
     }
     private sealed class Fixture : IAsyncDisposable
@@ -339,7 +341,8 @@ public sealed partial class FastPositionProtectionTests
             await broker.SubmitAsync(request,default);
             await broker.ProcessNextFillAsync(request.ClientReference,default);
         }
-        public static async Task<Fixture> CreateAsync(Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>>? fetch = null)
+        public static async Task<Fixture> CreateAsync(Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>>? fetch = null,
+            Func<GrowwHistoricalCandleRequest, CancellationToken, Task<GrowwHistoricalCandles>>? history = null)
         {
             var f = new Fixture();
             var local = Environment.GetEnvironmentVariable("PAPER_BACKUP_TEST_CONNECTION");
@@ -356,7 +359,7 @@ public sealed partial class FastPositionProtectionTests
             f.Evidence = new(scopes, f.Clock, NullLogger<TradingEngineEvidenceRecorder>.Instance, new AnalysisEvidenceSpool(f.root));
             f.wake = new();
             var options = Options.Create(new AutomatedPaperTradingOptions { Enabled = true });
-            f.Markets = new(scopes, new NoNetwork(), options, Options.Create(new MarketDataOptions()), f.Clock, f.wake, f.Evidence, NullLogger<MultiMarketPaperTradingService>.Instance, f.Quotes);
+            f.Markets = new(scopes, new NoNetwork(history: history), options, Options.Create(new MarketDataOptions()), f.Clock, f.wake, f.Evidence, NullLogger<MultiMarketPaperTradingService>.Instance, f.Quotes);
             f.broker = new(new(), f.Journal, f.Clock);
             f.Nifty = new(scopes, f.broker, f.broker, new(f.Clock), options, Options.Create(new MarketDataOptions()), f.Clock,
                 f.Evidence, NullLogger<AutomatedPaperTradingService>.Instance, protectionQuotes: f.Quotes);

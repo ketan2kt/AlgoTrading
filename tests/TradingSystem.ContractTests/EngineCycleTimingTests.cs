@@ -35,4 +35,20 @@ public sealed class EngineCycleTimingTests
         clock.Milliseconds += 5100;
         Assert.Equal((final, TimeSpan.FromMilliseconds(5100)), first.Slowest);
     }
+
+    [Fact]
+    public void WatchExcludesOnlyScheduledSleepAndKeepsOverrunAndLaterDatabaseTime()
+    {
+        var clock = new TimerClock();
+        var timing = new EngineCycleTiming(clock);
+        timing.Start("OptionDipSignal");
+        clock.Milliseconds = 40000;
+        timing.RecordScheduledWait(TimeSpan.FromSeconds(37));
+        Assert.Equal(("OptionDipSignal", TimeSpan.FromSeconds(3)), timing.Slowest);
+        timing.Enter("OptionDipAudit");
+        clock.Milliseconds += 6000;
+        Assert.Equal(("OptionDipAudit", TimeSpan.FromSeconds(6)), timing.Slowest);
+        timing.Start("NextMinute");
+        Assert.Equal(TimeSpan.Zero, timing.ScheduledWait);
+    }
 }

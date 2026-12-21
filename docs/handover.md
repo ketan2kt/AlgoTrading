@@ -1,4 +1,99 @@
-# Current handover — 19 December 2026
+# Current handover — 21 December 2026
+
+Release scope: Nifty EMA timing, Nifty protection synchronization and Sensex watcher/close recovery. Publish together to main; dispatch only the [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) package for the exact commit. [Azure workflow](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) verifies the release; dispatch does not establish production readiness.
+
+## Sensex watch continuity and delayed close
+
+- Full backend: 2,022 passed, 39 optional skips in the default run. Targeted PostgreSQL cases run separately below. Technical entry review and diff check passed.
+- Both CE and PE now watch for a fresh dip and rebound until the eligible minute ends. A gap over two seconds, stale data, reconnect or invalid crossing offer discards the old sequence. Never substitute a late price for a first-offer-only entry. Same subscription, strike, expiry, book, cap, freshness, occupancy and risk checks remain in force. No stop or exit changes. Audit details include start, first fresh trade, gaps, reconnects and rejected offers. Deliberate observation sleeps are excluded from slow-work timings.
+- At 14:29 the Groww cash observations had a 19.108 s gap (14:28:59.826–14:29:18.934 IST). Upstox spot observations continued but did not constitute a completed candle for that session. The entry lane now checks the selected provider for the exact missing closed minute starting at +3 s, with a 1.5 s read limit and at most one retry per provider before +12 s. Normal ingestion continues. No provider mixing, dashboard-derived OHLC or fabricated trades.
+- Focused checks: 88 contract and 4 PostgreSQL integration tests passed. Tested the missing close at +1.721 s, available on retry at +3.721 s, and one regular paper position per recovered CE/PE scenario; also a stalled read, wrong provider/minute, stale low, changed offer, disconnect, late +58.8 s rebound and minute expiry. Controlled timing only. Production latency and whether any of the eight historical watches would have filled remain unknown.
+
+## Nifty EMA timing and Sensex investigation
+
+- Nifty entry trial v2 requires positive displayed timing for exploratory and consensus EMA continuation, CE and PE. Uses one rounded timing factor in the quality gate and entry report. Paper, live source and historical signal selection share it. Other strategies, exits and risk settings unchanged. Entry-path review counts original strategy names, not survivors: all three 21 Dec EMA entries (09:57, 11:42, 13:57) fail this gate, including the +₹2.72 trade. No replacement or profit inference.
+- Tests: 37 focused passed. Backend 2,007 passed, 38 optional skips; technical strategy review and diff check passed. Includes gap vs changed ask vs uninterrupted rebound cases on the existing Sensex stream. No production or P&L verification.
+- Sensex, 21 Dec: all eight RecoveryNotFilled audits were signal watches, not orders. Matched December 24 contracts to Upstox one-minute candles using the minute AFTER the stored candle open. Ten preceding ranges reproduce all eight recorded ceilings to the paise. All dipped; five closed at/above the rebound trigger derived from each low. These are last-trade prices, not executable offers. One chain snapshot per minute, no persisted watch ticks or rejection subtype. A missed fresh print, expired book, late evaluation and an out-of-range ask cannot be distinguished retrospectively. Neither a system-wide disconnect nor eight failed rebounds is established.
+
+| Watch IST | Contract | Low | Trigger | Close | Recorded ask cap |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 09:40 | 83500PE | 551.25 | 555.35 | 577.75 | 571.51 |
+| 10:23 | 82900CE | 659.10 | 661.85 | 670.50 | 668.26 |
+| 10:41 | 83000CE | 654.20 | 657.65 | 667.20 | 670.34 |
+| 12:00 | 83500PE | 561.00 | 563.70 | 575.45 | 570.49 |
+| 12:01 | 83500PE | 561.75 | 564.35 | 564.35 | 578.91 |
+| 12:19 | 83500PE | 601.10 | 604.05 | 603.80 | 633.93 |
+| 12:41 | 83400PE | 532.45 | 534.85 | 533.50 | 541.04 |
+| 14:29 | 83400PE | 531.90 | 534.60 | 531.90 | 557.64 |
+
+- Before the local repair, 09:40 and 12:01 cycles ended at +7.302s and +7.288s. At 14:29 the prior candle was still being reported at +1.721s; the new candle was evaluated at +21.716s. The two-second clock is based on new option trades, not dashboard refreshes.
+
+## Nifty protection synchronization
+
+- Three first-position cycles spent 22.830, 4.406 and 11.130 seconds in the combined protection phase. The old missing-stop lookup could scan all Nifty audits. Bound normal, fast and live reads by the original signal time, retain recovery for missing legacy sources, and time normal reads and writes separately. No trading rules, risk settings or switches changed.
+- PostgreSQL 18.6 synthetic absent-stop lookup (300,000 audits): 126.712 ms / 2,804 buffers before, 0.585 ms / 4 after. Backend checks: 2,000 passed, 36 optional skips; separate PostgreSQL protection suite including the new boundary, recovery and concurrent-write cases: 7/7 passed. Technical path review passed. Production latency and any P&L impact are not established.
+- 21 Dec pre-release diagnostics: Nifty exploratory EMA 09:57 CE and 11:42 PE passed broader trial rules at 5.12 and 4.68 ATR; 13:57 PE was not exploratory. Advisory timing bottoms out at 3 ATR, not an entry veto. Sensex: 301/333 no signal, 5 opening and 19 chop rejections, 8 unconfirmed recovery watches, zero entries. RecoveryNotFilled does not distinguish absent price pattern from unsuitable or stale quotes. No annual P&L comparison: engineering and diagnostics only.
+
+## Nifty score0 — published and deployed after the 21 December session
+
+- On 7bb27c4. Nifty only; regular signal first, then lagged OI/tilt when high movement is forecast, otherwise a CE/PE payoff forecast. Additional entries require a flat Nifty book, a matched non-expiring-today pair, and normal admission checks. New positions use the existing premium stop and an exit by 15:15 IST or earlier configured cutoff on a fresh bid. Ordinary entries and exits keep their policies; new occupancy, spacing and daily counts can displace later opportunities.
+- AutomatedPaperTradingService.Forecast.cs reads completed options history pinned to the selected source. NiftyForecastPolicy uses the embedded 2026Q4 weights, not a Python service or date lookup. Rebuild offline with tools/NiftyForecast/export.py <local sarthico-review archive> <path to nifty-v1.json> and the research dependencies. This snapshot does not auto-retrain. Live switches, size settings and Sensex decisions unchanged; no orders placed as part of this release.
+- Published d3e937ecd48d880c3ba73162df2727f0f9cb70b3 to main. [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/50781868080) and [Azure deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/50782508020) succeeded. Workflow verified normal-mode worker stability, controlled-live configuration and deployed identity. The 21 December trading session predated this build; its outcomes cannot validate these new signals.
+- 21 December diagnostics: three Nifty paper fills, net −₹12,242.54. Both losses were exploratory EMA entries. All three scored 0/15 for timing at entry. Protection sync was the slowest stage on three first-minute cycles (22.830, 4.406, 11.130 seconds), not proven causal. Sensex 333 snapshots, 32 timing candidates and no fills. No strategy or infrastructure changes made in response to this daily review.
+- Passed scripts/tasks.ps1 check -Scope backend (SDK 10.0.405, local test-host access), git diff --check and technical entry-path review using the 17 December archived diagnostics for path retention only. Archived CE/PE scores, OI direction, missing-OI tilt, incomplete histories, spacing, limits, protective exits and cutoff covered. Docker unavailable for opt-in PostgreSQL tests. Integrated broker latency, eligibility and unseen financial results remain unverified.
+
+- Parent .local/sarthico-review/nifty-score-94c67573/Findings.md and Frozen.json. Prior offline checks: 147,263 quarterly scores reproduced using earlier-period fits, 614 previously reviewed days matched, 264 distinct fills independently priced. These are not performance results for the integrated engine.
+- Excluded dates: 42 with forecasts, 39 comparable without regular engine, only 1 strictly complete regular-book comparison (no forecast fill). Both full-engine paths UNVERIFIED pending genuinely new paired dates. Do not treat selection sample, component checks or two zero-volume sensitivity dates as independent full-engine proof.
+
+## Offline CE/PE opportunities — below target, not for release
+
+- Parent .local/sarthico-review/new-entries-b6772373/Findings.md (b6772373258f9d7e7a0ca7e4). Compared independent cross-index and option triggers against the prior OI portfolio with exits held fixed and against the archived regular engine. At 10 lots on 614 Nifty / 400 Sensex dates, the late additions kept all prior research winners even with one extra minute of delay. The whole portfolio still displaced regular winners. Neither index met ₹5,000/day across both paths. Limited coverage and no pristine holdout.
+- Verified 2,048 summary rows and checked changed positions, cutoff, opportunity size and costs. No application changes or deployment.
+
+## Offline conditional dip timing — rejected
+
+- See parent .local/sarthico-review/dip-switch-20261221/Results.md. At 10 study lots, three Nifty and four Sensex offers flagged; no missed OI-control winners with refreshed warnings but zero benefit under another minute of latency. Target not met; coverage and selection limits remain. Audited 1,152 comparison rows. No application edits or deployment.
+
+## Offline loss reduction — not for release
+
+- Follow-up: Execution-study.md in the same local evidence folder. Entry-limit and fallback tests matched 119,579 preexisting priced signals, 384 summary rows audited. Rejected: missed winners and annual shortfalls. No deployment.
+
+- 95f43741e46cabbe295c4a13 in parent .local/sarthico-review/loss-95f43741/Findings.md. Kept OI research exits fixed. 614/400 matched 10-lot Nifty/Sensex dates. Cross-index and premium warnings retained previous research winners but did not reduce losses above ₹15k. Nifty below target, Sensex fails 2024 on one path. Checked daily totals, drawdowns, winner timing, replacements and 2,592 summary rows. Missing dates and no untouched holdout. No production edits or deployment.
+
+## Offline open-interest exits — not for release
+
+- 8057cfb15a1b03b655d9add0 in parent .local/sarthico-review/oi-exits-8057cfb1/Findings.md. Matched prior OI book against alternate exits on OI offers only. Nifty cutoff positive across years but below target, Sensex 20-minute next open weak 2024. Risk and displaced winners material. Verified 1,472 rows, cross-checked selected fills. No strategy change or deployment.
+
+## Offline direction with stocks and open interest — rejected
+
+- 1e702535919fa4f8981ef998 in parent .local/sarthico-review/breadth-1e702535/Findings.md. Open interest improved conditional accuracy vs prior picker, stocks diluted it, no both-path target. 720 rows reconciled; old picker reproduced across 2,034 day-paths. CLI lacked active turn; used exported evaluator on evidence and verified daily arithmetic separately. No deployment or production code.
+
+## Offline forecast conversion audit — rejected
+
+- ef6fe618f909b6355f6e8b5f in parent .local/sarthico-review/attribution-ef6fe618/Findings.md. Reproduced both forecast samples and matched 481,797 original price paths. The 80% vs 25% figures measure different events. Direction near chance; exits affect booking. Both-path objective failed. 448 rows reconciled. Regular modeled schedules, incomplete coverage, no pristine holdout. No trading code or deployment changes.
+
+## Offline move-before-direction study — rejected
+
+- Study 5d4b2caf80aa37ff9ffed04e, parent .local/sarthico-review/magnitude-5d4b2caf/Findings.md. Estimated travel separated large from small moves, not profitable side selection. Regular modeled gate: Nifty negative and Sensex worse each year under both paths. 618/401 comparable dates out of 732 through Dec 18, no pristine holdout; suppressed host signals unavailable. All 480 rows checked against ledgers including fixed-distance and replacement tests. No production code or deployment changes.
+
+## Offline exhaustion vs continuation — rejected
+
+- Study ecaf9c19503c3fbe67b393c6 in parent .local/sarthico-review/exhaustion-ecaf9c19/Findings.md. 22 rules on synchronized pushes. Some direction separation for Sensex conditional on a real move, but ~60% of model flags were neither. No positive standalone aggregate and no net gain on the existing regular schedules on either path. 704 summary rows checked including eight unavailable exact-OI periods; an as-of OI test covered all three years. No production or deployment changes.
+
+## Offline big-move precursor test — rejected
+
+- Study 22c9438cad23ad8be9451c11, parent .local/sarthico-review/bigmoves-22c9438c/Findings.md. 5,105 Nifty / 5,194 Sensex non-overlapping legs; primary walk-forward flagged only 396 / 401 eligible unique starts, 233 / 254 strictly early. 12 selectors failed standalone; combined comparisons lost ground overall. 384 rows checked. Historical accepted schedules, no untouched holdout, known dates only. No production edits, no deployment.
+
+## Offline pattern selection — rejected
+
+- Follow-up: same-strike CE/PE first-move selection, not positive across sequences; Nifty only three standalone trades in 2026. Additional 32 rows reconciled. See RaceResults.md next to the initial report. No trading or deployment changes.
+
+- Study 624d059b02dd8e8d5192b775: 16 selection rules, 10 lots, both OHLC paths, 2024–2026 through 18 Dec. No standalone selector was positive overall; each reduced the modeled regular book overall. Net forecast trained using earlier quarters only (2024 Q1 calibration); not pristine holdout or host parity. Local details in parent .local/sarthico-review/selection-624d059b/Findings.md including exclusions. Checked all 512 annual/aggregate rows against the ledgers. No production edits or deployment.
+
+## Offline independent chart-pattern engine — held, not for release
+
+- tools/ChartPatternEngine: standalone .NET 10 detector and one-position selector, ten mirrored CE/PE families. Not linked into the production solution; no changes to trading, data services or deployment. Release build clean, 813 mirror/truncated matches and 7,974 path-level standalone ledger entries reconciled.
+- Local research 314a90156476a12d669b61fa, report in parent .local/sarthico-review/pattern-314a9015/Findings.md. FAILED: standalone 10 lots lost each year on both price paths; overlay reduced all 12 modeled annual outcomes. Through 18 Dec: 732 chart days, 700/629 priced standalone and 618/400 paired regular sessions for Nifty/Sensex. Not full host parity or untouched data. No dispatch.
 
 ## Sensex lower time premium + recovery timing — authorized release, 19 Dec 2026
 

@@ -36,6 +36,9 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
     public Setup? CurrentSignal=>pending;
     public const string Strategy = "Sensex option dip recovery";
     public bool Watching => watching is not null;
+    public int RejectedOffers { get; private set; }
+    public bool HasDip => watching is { } plan && first > 0 &&
+        low <= Math.Min(plan.ReferenceClose, first) - .10m * plan.Unit;
     public int? AwaitingStrike => confirmed?.Choice?.Strike;
     public int? AwaitingKey => AwaitingStrike * confirmed?.Setup.Side;
 
@@ -94,6 +97,7 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         confirmed=null;
         last=r;
         watching=null;
+        RejectedOffers=0;
         feed=null;
         first=0;
         observed=default;
@@ -157,26 +161,40 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         pending=null;watching=null;confirmed=null;
     }
 
+    // Keep the original contract, reference, ceiling and expiry. A later trade
+    // can start a new dip, never complete the move from a broken segment.
+    public void BreakContinuity()
+    {
+        if (watching?.Stage == RecoveryStage.OpeningOffer) watching = null;
+        first = low = prior = 0;
+        feed = null;
+        // Retain the observed watermark so a replayed trade cannot seed a reset.
+    }
+
+    public void EndWatch() => watching = null;
+
     // No fill inferred from a completed candle. Require the observed ask at the crossing.
-    public EntryIntent? Observe(OptionPrint q,DateTimeOffset now,TimeSpan maxAge,bool permitted)
+    public EntryIntent? Observe(OptionPrint q,DateTimeOffset now,TimeSpan maxAge,bool permitted,
+        decimal? currentPrice = null)
     {
         ArgumentNullException.ThrowIfNull(q);
         if(!permitted){Cancel();return null;}
         if(watching is not { } p || q.Side!=p.Setup.Side||q.Strike!=p.Strike||q.Expiry!=p.Expiry)return null;
         if(now>=p.Start.AddMinutes(1)){watching=null;return null;}
         if(q.At<p.Start||q.At>now||q.At<=observed||string.IsNullOrWhiteSpace(q.Source))return null;
-        if(q.Price<=0||maxAge<=TimeSpan.Zero||now-q.At>maxAge||
-           (feed!=null && (feed!=q.Source||q.At-observed>maxAge)))
-        {watching=null;return null;}
+        if(q.Price<=0||maxAge<=TimeSpan.Zero||now-q.At>maxAge)
+        {BreakContinuity();return null;}
+        if(feed!=null && (feed!=q.Source||q.At-observed>maxAge)) BreakContinuity();
         observed=q.At;
         if(first==0)
         {
-            if(q.At-p.Start>maxAge){watching=null;return null;}
             if (p.Stage == RecoveryStage.OpeningOffer)
             {
                 // Only the first actual trade and its book, never a later or inferred open.
+                if(q.At-p.Start>maxAge){watching=null;return null;}
                 Cancel();
-                return q.Ask > 0 && q.Ask % p.Tick == 0 ? new(p, q.At, q.Price, q.Ask) : null;
+                return q.Ask > 0 && q.Ask % p.Tick == 0 && (currentPrice ?? q.Price) >= q.Price
+                    ? new(p, q.At, q.Price, q.Ask) : null;
             }
             first=low=prior=q.Price;
             feed=q.Source;
@@ -185,8 +203,13 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         if(p.Crossed(first,low,prior,q.Price))
         {
             var trigger=p.Trigger(low);
+            if (q.Ask < trigger || q.Ask > p.Ceiling || q.Ask % p.Tick != 0 || currentPrice < trigger)
+            {
+                RejectedOffers++;
+                BreakContinuity();
+                return null;
+            }
             Cancel();
-            if (q.Ask < trigger || q.Ask > p.Ceiling || q.Ask % p.Tick != 0) return null;
             if (p.Stage == RecoveryStage.Signal) confirmed = p;
             return new(p,q.At,trigger,q.Ask);
         }

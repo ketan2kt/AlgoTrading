@@ -16,7 +16,19 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
     internal sealed record Panel(long Generation, DateOnly Expiry, Dictionary<int, Binding> Contracts,
         Dictionary<int, Premium[]> Prices);
     internal sealed record Tick(long Sequence, DateTimeOffset At, DateTimeOffset Received, GrowwQuote Quote);
-    internal sealed record Fill(EntryIntent Intent, Tick Tick);
+    internal sealed record Fill(EntryIntent Intent, Tick Tick, long Generation);
+    internal sealed class WatchTrace
+    {
+        internal int Prints, Gaps, Stale, Reconnects;
+        internal long Generation;
+        internal int? FirstMs;
+        internal int StartedMs;
+        internal TimeSpan ScheduledWait;
+        internal string Result = "ContractChanged";
+        internal string Describe(EntryPlan plan, SensexContinuationEngine engine) =>
+            $"{plan.Stage}: {Result}; start={StartedMs}ms, first={FirstMs?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"}ms, " +
+            $"fresh={Prints}, gaps={Gaps}, stale={Stale}, reconnects={Reconnects}, rejectedOffers={engine.RejectedOffers}.";
+    }
     private sealed class Series(Binding contract)
     {
         internal Binding Contract { get; } = contract;
@@ -43,7 +55,9 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
                     old.Contract.SignedStrike == binding.SignedStrike &&
                     old.Contract.Instrument.ExpiryDate == binding.Instrument.ExpiryDate)
                     next.Add(binding.Key, old);
-                else next.Add(binding.Key, new(binding));
+                // Re-adding the very same Binding object after a removal still
+                // creates a distinct subscription, unlike a transport reconnect.
+                else next.Add(binding.Key, new(binding with { }));
             }
             if (contracts.Count != 0 && !contracts.Values.Any(next.ContainsValue)) generation++;
             contracts = next;
@@ -129,8 +143,10 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
     {
         lock (sync)
         {
-            if (generation != panel.Generation || !contracts.TryGetValue(binding.Key, out var series) ||
-                series.Contract != binding || now < fill.Tick.Received || now - fill.Tick.At > Fresh ||
+            if (generation != fill.Generation || panel.Expiry != plan.Expiry ||
+                !panel.Contracts.TryGetValue(binding.SignedStrike, out var original) || !ReferenceEquals(original, binding) ||
+                !contracts.TryGetValue(binding.Key, out var series) ||
+                !ReferenceEquals(series.Contract, binding) || now < fill.Tick.Received || now - fill.Tick.At > Fresh ||
                 now >= plan.Start.AddMinutes(1) || series.CurrentBook is not { } latest) return false;
             return latest.OfferPrice == fill.Intent.Ask && Tradable(latest) &&
                 latest.LastPrice >= fill.Intent.Trigger;
@@ -141,47 +157,86 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
         q.OfferQuantity > 0 && q.BidQuantity > 0 && q.BidPrice > 0 && q.OfferPrice >= q.BidPrice;
 
     internal async Task<Fill?> WatchAsync(Panel panel, Binding binding, SensexContinuationEngine engine,
-        EntryPlan plan, CancellationToken token)
+        EntryPlan plan, CancellationToken token, WatchTrace? trace = null)
     {
+        trace ??= new();
+        trace.Generation = panel.Generation;
+        trace.StartedMs = (int)(clock.GetUtcNow() - plan.Start).TotalMilliseconds;
         if (plan.Setup.Side * plan.Strike != binding.SignedStrike || plan.Expiry != panel.Expiry ||
-            !panel.Contracts.TryGetValue(binding.SignedStrike, out var contract) || contract != binding)
+            !panel.Contracts.TryGetValue(binding.SignedStrike, out var contract) || !ReferenceEquals(contract, binding))
             return null;
+
+        var end = plan.Start.AddMinutes(1);
         long cursor = 0;
         var last = plan.Start;
-        while (engine.Watching && clock.GetUtcNow() < plan.Start.AddMinutes(1))
+        var received = plan.Start;
+        var interrupted = false;
+        void Gap()
+        {
+            if (interrupted) return;
+            interrupted = true;
+            trace.Gaps++;
+            engine.BreakContinuity();
+        }
+        while (engine.Watching && clock.GetUtcNow() < end)
         {
             token.ThrowIfCancellationRequested();
-            Tick[] batch;
             lock (sync)
             {
-                if (generation != panel.Generation || !contracts.TryGetValue(binding.Key, out var series) ||
-                    series.Contract != binding) return null;
-                batch = series.Prints.Where(t => t.Sequence > cursor && t.At >= plan.Start).ToArray();
-            }
-            foreach (var tick in batch)
-            {
-                cursor = tick.Sequence;
-                last = tick.At;
-                var q = tick.Quote;
-                var print = new OptionPrint(plan.Expiry, plan.Strike, plan.Setup.Side, q.Source,
-                    tick.At, q.LastPrice, Tradable(q) ? q.OfferPrice!.Value : 0);
-                if (engine.Observe(print, tick.Received, Fresh, true) is { } intent)
+                if (!contracts.TryGetValue(binding.Key, out var series) || !ReferenceEquals(series.Contract, binding))
+                    return null;
+                if (generation != trace.Generation)
                 {
-                    var fill = new Fill(intent, tick);
-                    if (!Current(panel, binding, plan, fill, clock.GetUtcNow()))
-                    {
-                        engine.Cancel();
-                        return null;
-                    }
-                    // A confirmed first watch only arms the next minute. It is
-                    // never a fill, even when the eventual strike is the same.
-                    return plan.Stage == RecoveryStage.Signal ? null : fill;
+                    trace.Generation = generation;
+                    trace.Reconnects++;
+                    Gap();
                 }
-                if (!engine.Watching) return null;
+                // The bounded queue contains only the last minute. Check the book
+                // under the same lock as the crossing, but never wait under it.
+                foreach (var tick in series.Prints)
+                {
+                    if (tick.Sequence <= cursor) continue;
+                    cursor = tick.Sequence;
+                    if (tick.At < plan.Start || tick.At >= end || !engine.Watching) continue;
+                    var now = clock.GetUtcNow();
+                    if (now >= end) break;
+                    if (tick.At - last > Fresh || tick.Received - received > Fresh) Gap();
+                    if (!engine.Watching) break;
+                    if (tick.Received > now || now - tick.At > Fresh)
+                    {
+                        trace.Stale++;
+                        Gap();
+                        continue;
+                    }
+                    interrupted = false;
+                    last = tick.At;
+                    received = tick.Received;
+                    trace.Prints++;
+                    trace.FirstMs ??= (int)(tick.At - plan.Start).TotalMilliseconds;
+                    var q = tick.Quote;
+                    var valid = Tradable(q) && series.CurrentBook is { } book && Tradable(book) &&
+                        book.OfferPrice == q.OfferPrice;
+                    var print = new OptionPrint(plan.Expiry, plan.Strike, plan.Setup.Side, q.Source,
+                        tick.At, q.LastPrice, valid ? q.OfferPrice!.Value : 0);
+                    if (engine.Observe(print, now, Fresh, true, series.CurrentBook?.LastPrice) is not { } intent) continue;
+                    trace.Result = "Confirmed";
+                    return plan.Stage == RecoveryStage.Signal ? null : new Fill(intent, tick, generation);
+                }
             }
-            if (clock.GetUtcNow() - last > Fresh) return null;
-            await Task.Delay(TimeSpan.FromMilliseconds(75), clock, token);
+            var at = clock.GetUtcNow();
+            if (at - last > Fresh) Gap();
+            if (!engine.Watching || at >= end) break;
+            var remaining = end - at;
+            var delay = remaining < Poll ? remaining : Poll;
+            await Task.Delay(delay, clock, token);
+            trace.ScheduledWait += delay;
         }
+        trace.Result = plan.Stage == RecoveryStage.OpeningOffer ? "NoValidOpeningOffer" :
+            trace.Prints == 0 ? "NoFreshTrades" : interrupted ? "TradeGapAtExpiry" :
+            engine.HasDip ? "NoReboundInFinalSegment" : "NoDipInFinalSegment";
+        engine.EndWatch();
         return null;
     }
+
+    private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(75);
 }

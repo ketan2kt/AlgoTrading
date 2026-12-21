@@ -120,12 +120,13 @@ internal sealed partial class MultiMarketPaperTradingService(
             finally
             {
                 var now = timeProvider.GetUtcNow();
-                if (timer.Elapsed >= TimeSpan.FromSeconds(5) &&
+                var work = timer.Elapsed - timing.ScheduledWait;
+                if (work >= TimeSpan.FromSeconds(5) &&
                     (lastSlowLog is null || now - lastSlowLog >= TimeSpan.FromSeconds(20)))
                 {
                     lastSlowLog = now;
                     var slowest = timing.Slowest;
-                    var elapsedMs = timer.ElapsedMilliseconds;
+                    var elapsedMs = (long)work.TotalMilliseconds;
                     LogSlowEntryCycle(logger, market.Code, slowest.Name, elapsedMs);
                     evidenceRecorder.RecordSlowCycle(market.Code, slowest.Name, elapsedMs, now,
                         (long)slowest.Elapsed.TotalMilliseconds);
@@ -254,6 +255,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         var candleSource = PaperDataSource.Of(gateway, market.Code);
         var candles = await db.Candles.AsNoTracking().Where(value => value.InstrumentId == underlying.Id &&
                 value.IntervalSeconds == interval && value.Source == candleSource &&
+                (market.Code != "sensex" || value.OpenTimeUtc <= now.AddSeconds(-interval)) &&
                 (market.InstrumentType != InstrumentType.Index || value.OpenTimeUtc >= sessionStartUtc))
             .OrderByDescending(value => value.OpenTimeUtc).Take(market.InstrumentType == InstrumentType.Index ? 600 : 90)
             .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
@@ -264,6 +266,16 @@ internal sealed partial class MultiMarketPaperTradingService(
                 new { count = candles.Count, minimum = market.InstrumentType == InstrumentType.Index ? 12 : 21,
                     interval }, cancellationToken);
             return;
+        }
+        if (market == TradingMarketCatalog.Sensex && interval == 60 &&
+            closeRecovery.Due(now, candles[^1].OpenTimeUtc, candleSource))
+        {
+            entryTimings[market.Code].Enter("SensexClosedMinuteRepair");
+            var recovered = await RecoverSensexCloseAsync(db, underlying, candleSource, now, cancellationToken);
+            now = timeProvider.GetUtcNow();
+            if (PaperDataSource.Of(gateway, market.Code) != candleSource ||
+                NiftyClosedMinuteRefresh.CloseAt(now) != candles[^1].OpenTimeUtc.AddMinutes(2)) return;
+            if (recovered is not null) candles.Add(recovered);
         }
         var latest = candles[^1];
         if (lastEvaluated.GetValueOrDefault(market.Code) == latest.OpenTimeUtc)
@@ -729,19 +741,27 @@ internal sealed partial class MultiMarketPaperTradingService(
         if (recovery is { Plan.Stage: RecoveryStage.Signal })
         {
             entryTimings[market.Code].Enter("OptionDipSignal");
+            var trace = new SensexContinuationFeed.WatchTrace();
             await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
-                recovery.Engine, recovery.Plan, cancellationToken);
+                recovery.Engine, recovery.Plan, cancellationToken, trace);
+            entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
+            entryTimings[market.Code].Enter("OptionDipAudit");
+            var detail = trace.Describe(recovery.Plan, recovery.Engine);
             if (recovery.Engine.AwaitingStrike is { } selected)
             {
+                // A fully fresh post-reconnect sequence belongs to the new generation.
+                // A later disconnect must still invalidate this confirmation.
+                if (recoverySession is { } confirmedSession)
+                    recoverySession = confirmedSession with { Generation = trace.Generation };
                 confirmedContract = recovery.Panel.Contracts[selected * recovery.Plan.Setup.Side];
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoverySignalObserved",
-                    decision.Confidence, [$"{execution.TradingSymbol}: rebound confirmed; evaluate strike {selected} next minute. No entry yet."],
+                    decision.Confidence, [$"{execution.TradingSymbol}: rebound confirmed; evaluate strike {selected} next minute. No entry yet.", detail],
                     cancellationToken);
             }
             else
             {
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
-                    decision.Confidence, [$"{execution.TradingSymbol}: no fresh qualifying signal rebound."], cancellationToken);
+                    decision.Confidence, [$"{execution.TradingSymbol}: {detail}"], cancellationToken);
             }
             return;
         }
@@ -755,12 +775,15 @@ internal sealed partial class MultiMarketPaperTradingService(
         {
             entryTimings[market.Code].Enter("OptionDipRecovery");
             await premiumTask;
+            var trace = new SensexContinuationFeed.WatchTrace();
             recoveryFill = await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
-                recovery.Engine, recovery.Plan, cancellationToken);
+                recovery.Engine, recovery.Plan, cancellationToken, trace);
+            entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
+            entryTimings[market.Code].Enter("OptionRecoveryValidation");
             if (recoveryFill == null)
             {
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
-                    decision.Confidence, [$"{execution.TradingSymbol}: no valid fresh {recovery.Plan.Stage} offer."],
+                    decision.Confidence, [$"{execution.TradingSymbol}: {trace.Describe(recovery.Plan, recovery.Engine)}"],
                     cancellationToken);
                 return;
             }

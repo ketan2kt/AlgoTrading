@@ -500,11 +500,8 @@ internal sealed partial class AutomaticLiveExecutionService(
             await MirrorFinalExitAsync(db, intent, exit.Price, cancellationToken);
             return;
         }
-        var stopJson = await db.MarketStrategyAudits.AsNoTracking().Where(value =>
-                value.Market == TradingMarketCatalog.Nifty.Code &&
-                value.Outcome == "LiveProtectionDesired:" + prefix)
-            .OrderByDescending(value => value.CandleTimeUtc)
-            .Select(value => value.ReasonsJson).FirstOrDefaultAsync(cancellationToken);
+        var stopJson = await NiftyProtectionHistory.Latest(db, intent.SourceId)
+            .FirstOrDefaultAsync(cancellationToken);
         if (TryReadDesiredStop(stopJson, out var paperStop))
             await MirrorStopUpdateAsync(db, intent, paperStop, cancellationToken);
     }

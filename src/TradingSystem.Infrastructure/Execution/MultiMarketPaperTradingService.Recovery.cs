@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using TradingSystem.Application.Broker;
 using TradingSystem.Application.Execution;
 using TradingSystem.Application.Execution.SensexContinuation;
 using TradingSystem.Application.MarketData;
@@ -16,6 +17,70 @@ internal sealed partial class MultiMarketPaperTradingService
     private (DateOnly Day, DateOnly Expiry, string Source, string Peer, long Generation)? recoverySession;
     private SensexContinuationEngine? recoveryEngine;
     private SensexContinuationFeed.Binding? confirmedContract;
+    private readonly CloseRecoveryGate closeRecovery = new();
+
+    // Only after the normal first import, and only for one missing completed
+    // minute. The shared gate bounds retries even if the preferred route flips.
+    internal sealed class CloseRecoveryGate
+    {
+        private readonly NiftyClosedMinuteRefresh gate = new(retrySeconds: 6);
+        internal bool Due(DateTimeOffset now, DateTimeOffset latest, string source)
+        {
+            var close = NiftyClosedMinuteRefresh.CloseAt(now);
+            return source is ("Groww" or "Upstox") && latest == close.AddMinutes(-2) &&
+                now >= close.AddSeconds(3) && now < close.AddSeconds(12) && gate.Begin(now, source);
+        }
+    }
+
+    // Use the same native importer as the normal minute worker. Never combine
+    // an Upstox minute with a Groww session, or build OHLC from sampled prices.
+    internal async Task<Candle?> RecoverSensexCloseAsync(TradingDbContext db, Instrument underlying,
+        string source, DateTimeOffset now, CancellationToken token)
+    {
+        const string market = "sensex";
+        var end = NiftyClosedMinuteRefresh.CloseAt(now);
+        var expected = end.AddMinutes(-1);
+        var symbol = underlying.GrowwSymbol;
+        bool StillCurrent() => PaperDataSource.Of(gateway, market) == source &&
+            NiftyClosedMinuteRefresh.CloseAt(timeProvider.GetUtcNow()) == end;
+        if (underlying.Exchange != "BSE" || underlying.Type != InstrumentType.Index ||
+            underlying.TradingSymbol != "SENSEX" || string.IsNullOrWhiteSpace(symbol) || !StillCurrent()) return null;
+
+        var row = db.Candles.AsNoTracking().Where(c => c.InstrumentId == underlying.Id &&
+            c.Source == source && c.IntervalSeconds == 60 && c.OpenTimeUtc == expected);
+        if (await row.SingleOrDefaultAsync(token) is { } ready) return ready;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(1500));
+        var request = new GrowwHistoricalCandleRequest("BSE", "CASH", symbol, expected, end, "1minute");
+        try
+        {
+            var read = gateway is PaperMarketDataGateway paper
+                ? paper.ReadMissingSensexCloseAsync(source, request, deadline.Token)
+                : gateway.GetHistoricalCandlesAsync(request, deadline.Token);
+            var history = await read.WaitAsync(deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            if (history.Source == source && history.IntervalInMinutes == 1 && StillCurrent())
+            {
+                // A timed-out insert must not leave a tracked candle behind for
+                // an unrelated later SaveChanges in the entry transaction.
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var writer = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+                await new GrowwHistoricalCandleImporter(writer).ImportAsync(
+                    underlying, history, now, deadline.Token, expected, end);
+            }
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is OperationCanceledException or
+            TimeoutException or HttpRequestException or GrowwApiException or InvalidDataException or
+            System.Text.Json.JsonException or FormatException)
+        {
+            // The normal importer can still have won the race. Do not reset
+            // the decision cursor, change the provider, or consume a later bar.
+            await evidenceRecorder.RecordAsync(market, "regular", "SensexClosedMinuteRepair",
+                "CloseRepairUnavailable", "Closed Sensex minute unavailable on the selected feed.",
+                timeProvider.GetUtcNow(), new { source, expected, failure = ex.GetType().Name }, token);
+        }
+        return StillCurrent() ? await row.SingleOrDefaultAsync(token) : null;
+    }
 
     internal sealed record RecoveryWatch(SensexContinuationFeed Feed, SensexContinuationFeed.Panel Panel,
         SensexContinuationFeed.Binding Binding, SensexContinuationEngine Engine, EntryPlan Plan)

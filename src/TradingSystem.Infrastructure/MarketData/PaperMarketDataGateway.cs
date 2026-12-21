@@ -22,6 +22,13 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
         GrowwHistoricalCandleRequest request, CancellationToken token) =>
         source == "Upstox" ? backup.GetHistoryAsync(request, token) : primary.GetHistoricalCandlesAsync(request, token);
 
+    // The normal history cache can still contain the preceding minute. Only
+    // the bounded missing-close repair may explicitly bypass that cached miss.
+    internal Task<GrowwHistoricalCandles> ReadMissingSensexCloseAsync(string source,
+        GrowwHistoricalCandleRequest request, CancellationToken token) =>
+        source == "Upstox" ? backup.GetHistoryAsync(request, token, refreshClose: true)
+            : primary.GetHistoricalCandlesAsync(request, token);
+
     internal static IGrowwReadOnlyGateway Resolve(IServiceProvider services) =>
         (IGrowwReadOnlyGateway?)services.GetService<PaperMarketDataGateway>() ?? services.GetRequiredService<IGrowwReadOnlyGateway>();
     private async Task<T> ReadAsync<T>(string? market, Func<CancellationToken, Task<T>> groww, Func<Task<T>> upstox, CancellationToken token)

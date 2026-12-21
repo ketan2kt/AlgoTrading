@@ -1,0 +1,14 @@
+{
+  "kind": "strategy",
+  "affected": ["nifty", "sensex"],
+  "reason": "Reject zero timing for Nifty CE and PE EMA entries before standard or relaxed approval. All three recorded 21 December EMA entries would fail this check. The Nifty protection lookup retains legacy recovery and separate phase timings. Sensex CE and PE can observe a new dip and rebound after a gap within the same minute, with bounded retrieval of a late closed index candle. First-offer-only entries remain strict. No path removed. No changes to stops, exits, sizing, routing or arming. Replacement trades and P&L are unknown.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs",
+    "tests/TradingSystem.ContractTests/EngineCycleTimingTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.UnitTests/PaperEntryQualityPolicyTests.cs",
+    "tests/TradingSystem.UnitTests/RemainingDecemberEntryTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyHistory.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.cs"
+  ]
+}

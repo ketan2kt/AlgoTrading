@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using TradingSystem.Application.Broker;
 using TradingSystem.Application.Execution;
 using TradingSystem.Application.Execution.SensexContinuation;
 using TradingSystem.Domain.Trading;
@@ -12,20 +13,76 @@ namespace TradingSystem.IntegrationTests;
 public sealed partial class FastPositionProtectionTests
 {
     [DockerFact]
+    public async Task SensexCloseRejectsWrongSourceOrMinuteAndRecoversAfterAStalledRead()
+    {
+        var now = IndexEntrySession.Start(new DateOnly(2026, 12, 18)).AddMinutes(30).AddSeconds(4);
+        var blocked = new TaskCompletionSource<GrowwHistoricalCandles>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = 0;
+        var history = new GrowwHistoricalCandles([
+            new("2026-12-18T09:44:00", 80000, 80020, 79980, 80005, 0, null)], 80005, 1);
+        Task<GrowwHistoricalCandles> Read(GrowwHistoricalCandleRequest request, CancellationToken token) =>
+            (++requests) switch
+            {
+                1 => Task.FromResult(history with { Source = "Upstox" }),
+                2 => Task.FromResult(new GrowwHistoricalCandles([
+                    new("2026-12-18T09:45:00", 81000, 81020, 80980, 81005, 0, null)], 81005, 1)),
+                3 => blocked.Task, // Deliberately ignore the gateway cancellation token.
+                _ => Task.FromResult(history)
+            };
+        await using var f = await Fixture.CreateAsync(history: Read);
+        await using var scope = f.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var cash = new Instrument(Guid.NewGuid(), "BSE", "SENSEX", InstrumentSegment.Cash, InstrumentType.Index, now);
+        cash.UpdateBrokerMetadata("1", "BSE-SENSEX", null, null, 1, 5);
+        db.Instruments.Add(cash);
+        await db.SaveChangesAsync();
+        f.Clock.Now = now;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        Task<Candle?> Repair() => f.Markets.RecoverSensexCloseAsync(db, cash, "Groww", f.Clock.Now, deadline.Token);
+        Assert.Null(await Repair());
+        Assert.Null(await Repair());
+        Assert.Null(await Repair());
+        blocked.SetResult(history);
+        Assert.False(await db.Candles.AnyAsync());
+        f.Clock.Now = now.AddSeconds(6);
+        var current = Assert.IsType<Candle>(await Repair());
+        Assert.Equal(80005, current.Close);
+        Assert.Equal(current.Id, (await Repair())?.Id);
+        Assert.Equal(4, requests);
+        Assert.Equal(1, await db.Candles.CountAsync());
+    }
+
+    [DockerFact]
     public async Task SensexRecoveryCreatesOnlyTheReboundedContractInTheRegularLedger()
     {
-        foreach (var (side, includePrevious, replace) in new[]
-            { (1, true, false), (-1, true, false), (1, false, false), (-1, true, true) })
+        foreach (var (side, includePrevious, replace, delayed) in new[]
+            { (1, true, false, false), (-1, true, false, false), (1, false, false, false),
+              (-1, true, true, false), (1, true, false, true), (-1, true, false, true) })
         {
-            await using var f = await Fixture.CreateAsync();
+            var day = new DateOnly(2026,12,18);
+            var open = IndexEntrySession.Start(day);
+            var now = open.AddMinutes(30);
+            var reads = 0;
+            Task<GrowwHistoricalCandles> Repair(GrowwHistoricalCandleRequest request, CancellationToken token)
+            {
+                if (request.Segment == "FNO") return Task.FromResult(new GrowwHistoricalCandles([], 0, 1));
+                Assert.Equal("BSE-SENSEX", request.GrowwSymbol);
+                Assert.True(delayed);
+                Assert.Equal(now.AddMinutes(-1), request.StartUtc);
+                Assert.Equal(now, request.EndUtc);
+                reads++;
+                decimal idx = 80000 + side * 25;
+                return Task.FromResult(new GrowwHistoricalCandles([
+                    new("2026-12-18T09:44:00", idx-5*side, idx+17, idx-17, idx, 0, null),
+                    new("2026-12-18T09:45:00", 90000, 90001, 89999, 90000, 0, null)], idx, 1));
+            }
+            await using var f = await Fixture.CreateAsync(history: Repair);
             await using var scope = f.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
             var feed = scope.ServiceProvider.GetRequiredService<SensexContinuationFeed>();
             var leaders = scope.ServiceProvider.GetRequiredService<PeerTurnVolumeCache>();
-            var day = new DateOnly(2026,12,18);
-            var open = IndexEntrySession.Start(day);
-            var now = open.AddMinutes(30);
             var cash = new Instrument(Guid.NewGuid(), "BSE", "SENSEX", InstrumentSegment.Cash, InstrumentType.Index, open);
+            if (delayed) cash.UpdateBrokerMetadata("1", "BSE-SENSEX", null, null, 1, 5);
             var peer = new Instrument(Guid.NewGuid(), "NSE", "NIFTY", InstrumentSegment.Cash, InstrumentType.Index, open);
             db.Instruments.AddRange(cash, peer);
             if (includePrevious)
@@ -45,7 +102,8 @@ public sealed partial class FastPositionProtectionTests
             {
                 var stamp = open.AddMinutes(i);
                 decimal index = 80000 + side * (25 + (i-29)*5);
-                db.Candles.Add(new(Guid.NewGuid(), cash.Id, stamp, 60, index-5*side, index+17, index-17, index, 0, "Groww"));
+                if (!delayed || i != 29)
+                    db.Candles.Add(new(Guid.NewGuid(), cash.Id, stamp, 60, index-5*side, index+17, index-17, index, 0, "Groww"));
                 db.Candles.Add(new(Guid.NewGuid(), peer.Id, stamp, 60, index/3, index/3+1, index/3-1, index/3, 0, "Groww"));
                 f.Clock.Now = stamp.AddMinutes(1);
                 foreach (var key in PeerTurnVolumeCache.Keys)
@@ -59,15 +117,23 @@ public sealed partial class FastPositionProtectionTests
                 }
             }
             await db.SaveChangesAsync();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if (delayed)
+            {
+                f.Clock.Now = now.AddMilliseconds(1721);
+                await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                Assert.Equal(0, reads);
+            }
             var target = bindings.Single(b => b.SignedStrike == side*80000-300);
             foreach (var (ms, price) in new[] { (100,1650m), (700,1644m), (1200,1647m) })
             {
-                var at = f.Clock.Now = now.AddMilliseconds(ms);
+                var at = f.Clock.Now = now.AddMilliseconds(ms + (delayed ? 2521 : 0));
                 feed.Print(target.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
                     price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
             }
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+            Assert.Equal(delayed ? 1 : 0, reads);
+            Assert.False(await db.Candles.AnyAsync(c => c.InstrumentId == cash.Id && c.OpenTimeUtc >= now));
             Assert.False(await db.MarketPaperPositions.AnyAsync());
             if (includePrevious)
             {
@@ -87,7 +153,7 @@ public sealed partial class FastPositionProtectionTests
                 feed.Bar(target.Key, now, now.AddSeconds(59), new(1600,1610,1590,1600,1400,12000));
                 foreach (var (ms, price) in new[] { (100,1600m), (700,1594m), (1200,1597m) })
                 {
-                    var at = f.Clock.Now = now.AddMinutes(1).AddMilliseconds(ms);
+                    var at = f.Clock.Now = now.AddMinutes(1).AddMilliseconds(ms + (delayed ? 21000 : 0));
                     feed.Print(target.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
                         price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
                 }

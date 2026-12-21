@@ -37,9 +37,8 @@ internal sealed partial class AutomatedPaperTradingService
             var contract = new GrowwQuoteRequest(option.Exchange, "FNO", option.TradingSymbol);
             protectionQuotes.WatchHeld("nifty", contract, timeProvider.GetUtcNow());
             if (!protectionQuotes.TryGet(contract, timeProvider.GetUtcNow(), out var quote, open.Entry.UpdatedAtUtc)) continue;
-            var outcome = $"LiveProtectionDesired:{open.Signal.SignalId:N}";
-            var receipt = await db.MarketStrategyAudits.AsNoTracking().Where(x => x.Market == "nifty" && x.Outcome == outcome)
-                .OrderByDescending(x => x.CandleTimeUtc).Select(x => x.ReasonsJson).FirstOrDefaultAsync(token);
+            var receipt = await NiftyProtectionHistory.Latest(db, open.Signal.SignalId,
+                open.Signal.MarketDataTimestampUtc).FirstOrDefaultAsync(token);
             var stop = AutomaticLiveExecutionService.TryReadDesiredStop(receipt, out var saved)
                 ? open.Entry.Direction == Direction.Buy ? Math.Max(open.StopLoss, saved) : Math.Min(open.StopLoss, saved)
                 : open.StopLoss;
