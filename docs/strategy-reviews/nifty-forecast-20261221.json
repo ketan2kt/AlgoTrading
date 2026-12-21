@@ -1,0 +1,13 @@
+{
+  "kind": "strategy",
+  "reason": "Add Nifty CE and PE opportunities only when flat and no regular signal is selected. Use the frozen travel gate and lagged open interest or tilt, otherwise one payoff forecast per day. Keep original sizing and admission checks; new positions use a premium stop and time exit instead of the regular target and trail. An additional position can displace or delay later regular signals.",
+  "affected": ["nifty"],
+  "tests": [
+    "tests/TradingSystem.UnitTests/NiftyForecastTests.cs",
+    "tests/TradingSystem.IntegrationTests/NiftyForecastHistoryTests.cs"
+  ],
+  "baseline": "7bb27c41051e83faa2e13f2f81de89299dc08f7a",
+  "financialStatus": "UNVERIFIED",
+  "evidence": "Frozen model export against research 94c6757397c5ff9838564907; October 2026 archived inputs for CE, PE, OI and tilt. Additional entries are capped at three with one forecast; no automatic retraining.",
+  "limitations": "The 614 reviewed sessions are not a holdout. Parametric fills are not broker observations. Existing admission policies, actual book occupancy, the paired histories available and order timing affect production decisions. No independent multi-year proof for the integrated engine."
+}

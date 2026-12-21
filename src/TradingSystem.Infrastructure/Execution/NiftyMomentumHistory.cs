@@ -17,11 +17,12 @@ internal sealed partial class NiftyMomentumHistory(IServiceScopeFactory scopes, 
     IHostApplicationLifetime lifetime, ILogger<NiftyMomentumHistory> logger)
 {
     private readonly object sync = new();
-    private Task<NiftyMomentumPolicy.Reference[]?>? pending;
+    internal sealed record Snapshot(NiftyMomentumPolicy.Reference[] Blocks, NiftyForecastDay[] PriorDays);
+    private Task<Snapshot?>? pending;
     private DateTimeOffset session, attempted;
     private Guid instrument;
 
-    internal NiftyMomentumPolicy.Reference[]? Get(DateTimeOffset open, Guid id)
+    internal Snapshot? Get(DateTimeOffset open, Guid id)
     {
         lock (sync)
         {
@@ -37,7 +38,7 @@ internal sealed partial class NiftyMomentumHistory(IServiceScopeFactory scopes, 
         }
     }
 
-    private async Task<NiftyMomentumPolicy.Reference[]?> LoadAsync(DateTimeOffset open, Guid id)
+    private async Task<Snapshot?> LoadAsync(DateTimeOffset open, Guid id)
     {
         try
         {
@@ -79,7 +80,9 @@ internal sealed partial class NiftyMomentumHistory(IServiceScopeFactory scopes, 
                 }
             }
             if (days.Count < 40 || IndexEntrySession.Start(days.Keys.Last()) < open.AddDays(-7)) return null;
-            return Build(days.Values.TakeLast(40).ToArray());
+            return new(Build(days.Values.TakeLast(40).ToArray()), days.Values.TakeLast(12)
+                .Select(b => new NiftyForecastDay(b[0].Open, b.Max(x => x.High),
+                    b.Min(x => x.Low), b[^1].Close)).ToArray());
         }
         catch (Exception e)
         {

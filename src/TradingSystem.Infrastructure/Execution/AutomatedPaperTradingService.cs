@@ -319,7 +319,8 @@ internal sealed partial class AutomatedPaperTradingService(
         UpdateReadiness(instrument.Id, sessionStart, sessionEnd, now, indiaNow, killSwitchActive, fresh);
         RecordPortfolioRisk(state, tradeState, options.Value.MaximumDailyLoss, true);
         cycleTiming.Enter("EntryPrerequisites");
-        if (tradeState.OpenPositions.Any(p => NiftyMomentumPolicy.Owns(p.Signal.StrategyId)))
+        if (tradeState.OpenPositions.Any(p => NiftyMomentumPolicy.Owns(p.Signal.StrategyId) ||
+                NiftyForecastPolicy.Owns(p.Signal.StrategyId)))
             return; // No overlapping entries (including hedges) while managing these trades.
 
         if (killSwitchActive)
@@ -542,7 +543,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 peerRanges.Open != sessionStart)
                 cycleInputs["niftyMomentum"] = "Waiting for synchronized reference sessions";
             else if (await ReadMomentumAsync(db, PaperMarketDataGateway.Resolve(scope.ServiceProvider),
-                strategyContext, sessionBars, peerRanges, momentumHistory[sessionBars.Length / 5 - 1],
+                strategyContext, sessionBars, peerRanges, momentumHistory.Blocks[sessionBars.Length / 5 - 1],
                 source, tradeState, cancellationToken) is { } candidate)
             {
                 var offer = NiftyEntryOpportunityPolicy.OfferMomentum(strategyContext, candidate.Signal,
@@ -580,6 +581,22 @@ internal sealed partial class AutomatedPaperTradingService(
             if (activity is { Rejected: true } rejected)
                 strategyEvaluation = new(null, [rejected.Reason]);
         }
+        if (strategyEvaluation.Signal is null && tradeState.OpenPositions.Count == 0 &&
+            strategyContext is { CandleIntervalSeconds: 60, DataTradingPermitted: true, RegimeTradingPermitted: true } &&
+            NiftyForecastPolicy.CanEnter(tradeState.TradesToday, tradeState.Additions, tradeState.Forecasts,
+                false, tradeState.LatestExit, candleDecisionTime) &&
+            peerRanges is not null && peerRanges.Nifty == instrument.Id && peerRanges.Open == sessionStart &&
+            momentumHistory is not null &&
+            await ReadForecastAsync(db, PaperMarketDataGateway.Resolve(scope.ServiceProvider),
+                strategyContext, sessionBars, alignedConfirmation, peerRanges, momentumHistory.PriorDays,
+                source, tradeState.Forecasts, cancellationToken) is { } extra)
+        {
+            strategyEvaluation = new(extra.Signal, []);
+            momentumContract = extra.Contract;
+        }
+        if (tradeState.Additions > 0 && (tradeState.TradesToday >= 9 ||
+            NiftyForecastPolicy.CoolingDown(tradeState.LastAdditionalExit, candleDecisionTime)))
+            strategyEvaluation = new(null, ["Nifty forecast spacing or total session limit."]);
         var signal = strategyEvaluation.Signal;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);
@@ -836,7 +853,8 @@ internal sealed partial class AutomatedPaperTradingService(
             })
             .ToListAsync(cancellationToken);
         // Never switch away from the ATM pair that justified this specific signal.
-        var selectedOption = momentumContract is { } pinned && NiftyMomentumPolicy.Owns(signal.StrategyId)
+        var selectedOption = momentumContract is { } pinned &&
+            (NiftyMomentumPolicy.Owns(signal.StrategyId) || NiftyForecastPolicy.Owns(signal.StrategyId))
             ? candidates.SingleOrDefault(c => c.Contract.InstrumentId == pinned)?.Contract
             : NiftyOptionContractSelector.Select(
             candidates.Select(c => c.Contract).ToArray(), signal.Direction, currentPrice, DateOnly.FromDateTime(indiaNow.Date),
@@ -1097,6 +1115,12 @@ internal sealed partial class AutomatedPaperTradingService(
         var receiptExpired = receipt.ReceivedAtUtc > submitAt || submitAt - receipt.ReceivedAtUtc > quoteAgeLimit;
         var opportunityHeld=signal.Opportunity is not {} intent || EntryOpportunityPolicy.AllowsExecution(intent,
             submitAt,finalBars.LastOrDefault()?.Close??latestCandle.Close,finalBars);
+        if (NiftyForecastPolicy.Owns(signal.StrategyId) && submitAt >= signal.ExpiresAtUtc)
+        {
+            state.Record("EntryCutoff", false, "Nifty forecast fill window expired.", tradeState.TradesToday,
+                tradeState.RealisedPnl);
+            return;
+        }
         if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld || receiptExpired)
         {
             if (finalSourceChanged) lastEvaluatedCandleUtc = null;
@@ -1178,7 +1202,9 @@ internal sealed partial class AutomatedPaperTradingService(
             }), signal.SignalId.ToString("N"), timeProvider.GetUtcNow()), cancellationToken);
 
         state.Record("PositionOpen", false,
-            $"Paper position opened in {selectedOption.TradingSymbol}; monitoring option premium SL and target.",
+            NiftyForecastPolicy.Owns(signal.StrategyId)
+                ? $"Paper position opened in {selectedOption.TradingSymbol}; monitoring premium SL and time exit."
+                : $"Paper position opened in {selectedOption.TradingSymbol}; monitoring option premium SL and target.",
             tradeState.TradesToday + 1, tradeState.RealisedPnl, signalId: signal.SignalId,
             direction: Direction.Buy.ToString(), quantity: entry.FilledQuantity,
             entry: entry.AverageFillPrice, stop: decision.FinalStopLoss, target: decision.FinalTarget,
@@ -1217,6 +1243,26 @@ internal sealed partial class AutomatedPaperTradingService(
 
         var multiplier = open.Entry.Direction == Direction.Buy ? 1m : -1m;
         var entryPrice = open.AverageEntryPrice;
+        if (NiftyForecastPolicy.Owns(open.Signal.StrategyId))
+        {
+            // The admission target is a planning value only. Never loosen committed protection.
+            var stop = await PersistLiveProtectionDesiredAsync(researchDb, open.Signal.SignalId,
+                underlyingInstrumentId, open.Entry.Direction, open.StopLoss, optionInstrument.TickSize,
+                open.StopLoss, open.RemainingQuantity, cancellationToken);
+            var reason = NiftyForecastPolicy.Exit(price, stop, open.Target, TimeOnly.FromTimeSpan(indiaTime),
+                ParseTime(options.Value.ForcedExit), fresh, manualExitRequested, killSwitchActive);
+            if (reason != PaperExitReason.None)
+                return await CompleteCloseAsync(services, tradeState, open, optionInstrument, price, reason,
+                    underlyingFresh, false, new(false, 0m, []), cancellationToken);
+            state.Record("PositionOpen", false, "Nifty forecast: premium stop or intraday cutoff.",
+                tradeState.TradesToday, tradeState.RealisedPnl, (price-entryPrice)*open.RemainingQuantity,
+                open.Signal.SignalId, open.Entry.Direction.ToString(), open.RemainingQuantity, entryPrice,
+                stop, open.Target, optionSymbol: optionInstrument.TradingSymbol,
+                optionType: optionInstrument.Type.ToString(), optionExpiry: optionInstrument.ExpiryDate,
+                optionStrike: optionInstrument.StrikePrice, optionLotSize: optionInstrument.LotSize,
+                currentOptionPrice: price);
+            return false;
+        }
         var exitPlan = ProfessionalExitPolicy.For(ProfessionalExitPolicy.From(open.Signal.Regime));
         cycleTiming.Enter("PositionExtremes");
         var persistedPrices = researchDb.PaperTradePriceSamples.AsNoTracking()
@@ -1789,6 +1835,8 @@ internal sealed partial class AutomatedPaperTradingService(
         var count = 0;
         var onsets = 0;
         var pullbacks = 0;
+        int additions = 0, forecasts = 0;
+        DateTimeOffset? lastAdditionalExit = null;
         var realised = 0m;
         var closedToday = new List<(DateTimeOffset ExitAtUtc, decimal NetPnl)>();
         foreach (var row in signals.OrderBy(value => value.MarketDataTimestampUtc))
@@ -1801,6 +1849,8 @@ internal sealed partial class AutomatedPaperTradingService(
                 count++;
                 if (signal.StrategyId == NiftyMomentumPolicy.Primary) onsets++;
                 if (signal.StrategyId == NiftyMomentumPolicy.Pullback) pullbacks++;
+                if (NiftyForecastPolicy.Owns(signal.StrategyId)) additions++;
+                if (signal.StrategyId == NiftyForecastPolicy.Forecast) forecasts++;
             }
             var addOn = await broker.GetOrderAsync($"{row.Id:N}-ADDON", cancellationToken);
             if (addOn?.State != OrderState.Filled) addOn = null;
@@ -1840,6 +1890,9 @@ internal sealed partial class AutomatedPaperTradingService(
                     var netPnl = grossPnl - PaperTradingCostModel.CalculateOptionCharges(transactions).Total;
                     realised += netPnl;
                     closedToday.Add((exit.UpdatedAtUtc, netPnl));
+                    if (NiftyForecastPolicy.Owns(signal.StrategyId) &&
+                        (lastAdditionalExit is null || exit.UpdatedAtUtc > lastAdditionalExit))
+                        lastAdditionalExit = exit.UpdatedAtUtc;
                 }
             }
             else
@@ -1861,7 +1914,8 @@ internal sealed partial class AutomatedPaperTradingService(
         var lastLossAtUtc = orderedClosed.Where(value => value.NetPnl < 0)
             .Select(value => (DateTimeOffset?)value.ExitAtUtc).LastOrDefault();
         return new(count, realised, consecutiveLosses, lastLossAtUtc, open,
-            onsets, pullbacks, orderedClosed.Length == 0 ? null : orderedClosed[^1].ExitAtUtc);
+            onsets, pullbacks, orderedClosed.Length == 0 ? null : orderedClosed[^1].ExitAtUtc,
+            additions, forecasts, lastAdditionalExit);
     }
 
     private static async Task<IReadOnlyList<Signal>> LoadSessionSignalsAsync(TradingDbContext db,
@@ -2099,7 +2153,8 @@ internal sealed partial class AutomatedPaperTradingService(
     }
     private sealed record RebuiltTradeState(int TradesToday, decimal RealisedPnl,
         int ConsecutiveLosses, DateTimeOffset? LastLossAtUtc, IReadOnlyList<OpenTrade> OpenPositions,
-        int Onsets, int Pullbacks, DateTimeOffset? LatestExit);
+        int Onsets, int Pullbacks, DateTimeOffset? LatestExit, int Additions, int Forecasts,
+        DateTimeOffset? LastAdditionalExit);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Automated paper-trading cycle failed.")]
     private static partial void LogCycleFailed(ILogger logger, Exception exception);
