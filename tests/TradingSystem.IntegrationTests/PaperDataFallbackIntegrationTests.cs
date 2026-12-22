@@ -228,16 +228,22 @@ public sealed class PaperDataFallbackIntegrationTests
         Assert.Equal(readsBefore, primary.HistoryCalls);
         using var continuity = new PaperDataContinuityService(client, primary, restarted, scopes,
             new GrowwQuoteNormalizer(), clock, NullLogger<PaperDataContinuityService>.Instance);
-        await continuity.WarmAsync("SENSEX", false, CancellationToken.None);
+        var stages = new List<string>();
+        await continuity.WarmAsync("SENSEX", false, CancellationToken.None, stages.Add);
+        Assert.DoesNotContain("FNOHistory", stages);
+        Assert.DoesNotContain("FNOQuote", stages);
+        Assert.Contains("OptionBooks", stages);
         await using (var scope = provider.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-            Assert.Equal(2, await db.MarketObservations.CountAsync(x => x.Source == "Groww"));
-            Assert.Equal(2, await db.Candles.CountAsync(x => x.Source == "Groww"));
+            Assert.Equal(1, await db.MarketObservations.CountAsync(x => x.Source == "Groww"));
+            Assert.Equal(1, await db.Candles.CountAsync(x => x.Source == "Groww"));
             Assert.Equal(8, await db.Candles.CountAsync(x => x.Source == "Upstox"));
         }
         await restarted.UsePrimaryAsync("SENSEX", CancellationToken.None);
-        await continuity.WarmAsync("NIFTY", false, CancellationToken.None);
+        await continuity.WarmAsync("NIFTY", false, CancellationToken.None, stages.Add);
+        Assert.Contains("FNOHistory", stages);
+        Assert.Contains("FNOQuote", stages);
         Assert.Contains(niftyCall.TradingSymbol, primary.QuotedSymbols);
         Assert.Equal("Groww", restarted.GetSource("sensex"));
         Assert.Equal("Upstox", restarted.GetSource("nifty"));

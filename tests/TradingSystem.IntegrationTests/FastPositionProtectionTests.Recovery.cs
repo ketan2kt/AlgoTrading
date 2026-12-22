@@ -60,7 +60,10 @@ public sealed partial class FastPositionProtectionTests
               (1, "late"), (-1, "late"), (-1, "between"), (1, "between"),
               (1, "quote"), (-1, "quote"), (1, "final"), (-1, "final"), (1, "peer"),
               (-1, "disconnect"), (1, "expired"), (-1, "missingContext"),
-              (1, "firstSelected"), (1, "firstSame") })
+              (1, "firstSelected"), (1, "firstSame"), (1, "firstSwitch"), (1, "firstExpired"),
+              (-1, "firstSwitch"), (-1, "firstExpired"), (-1, "firstSame"),
+              (1, "waitStrike"), (-1, "waitStrike"), (1, "waitPeer"), (-1, "waitPeer"),
+              (1, "waitCash"), (-1, "waitCash"), (1, "waitLeaders"), (-1, "waitLeaders") })
         {
             var includePrevious = scenario != "noPrior";
             var replace = scenario == "replace";
@@ -112,7 +115,8 @@ public sealed partial class FastPositionProtectionTests
                 var stamp = open.AddMinutes(i);
                 decimal index = 80000 + side * (25 + (i-29)*5);
                 if (!delayed || i != 29)
-                    db.Candles.Add(new(Guid.NewGuid(), cash.Id, stamp, 60, index-5*side, index+17, index-17, index, 0, "Groww"));
+                    if (i != 15 || scenario != "waitCash")
+                        db.Candles.Add(new(Guid.NewGuid(), cash.Id, stamp, 60, index-5*side, index+17, index-17, index, 0, "Groww"));
                 db.Candles.Add(new(Guid.NewGuid(), peer.Id, stamp, 60, index/3, index/3+1, index/3-1, index/3, 0, "Groww"));
                 f.Clock.Now = stamp.AddMinutes(1);
                 foreach (var key in PeerTurnVolumeCache.Keys)
@@ -122,12 +126,21 @@ public sealed partial class FastPositionProtectionTests
                     var c = 1500 + (i-29)*6 + (80000-Math.Abs(b.SignedStrike))*side/2;
                     if (b.SignedStrike == side * 80000 - 400) c -= 10;
                     var volume = b.SignedStrike > side * 80000 ? 150 : 1400;
-                    if (scenario == "firstSame" && b.SignedStrike != 79700) volume = 150;
+                    if ((scenario == "firstSame" || side < 0 && scenario is ("firstSwitch" or "firstExpired"))
+                        && b.SignedStrike != side*80000-300) volume = 150;
                     feed.Bar(b.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, volume, 12000));
                 }
             }
             await db.SaveChangesAsync();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if (scenario == "waitCash")
+            {
+                await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                decimal missing = 80000 - side * 45;
+                db.Candles.Add(new(Guid.NewGuid(), cash.Id, open.AddMinutes(15), 60,
+                    missing-5*side, missing+17, missing-17, missing, 0, "Groww"));
+                await db.SaveChangesAsync();
+            }
             if (delayed)
             {
                 f.Clock.Now = now.AddMilliseconds(1721);
@@ -136,11 +149,13 @@ public sealed partial class FastPositionProtectionTests
             }
             var target = bindings.Single(b => b.SignedStrike == side*80000-300);
             var selected = bindings.Single(b => b.SignedStrike == side*80000-200);
+            var earlySwitch = scenario is "firstSwitch" or "firstExpired";
+            var newStrike = scenario == "firstSelected" || earlySwitch && side == 1;
             if (side == 1 && scenario != "firstSame")
             {
                 // In the fallback cases this contract has already rebounded before
                 // the signal. Its old offer must never fill the initial opportunity.
-                foreach (var (ms, price) in new[] { (110,1600m), (620,1594m), (scenario == "firstSelected" ? 1300 : 950,1597m) })
+                foreach (var (ms, price) in new[] { (110,1600m), (620,1594m), (newStrike ? 1300 : 950,1597m) })
                 {
                     var at = now.AddMilliseconds(ms + (delayed ? 2521 : 0));
                     feed.Print(selected.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
@@ -153,14 +168,34 @@ public sealed partial class FastPositionProtectionTests
                 feed.Print(target.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
                     price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
             }
-            if (scenario == "firstSelected") f.Clock.Now = now.AddMilliseconds(1300);
+            if (newStrike) f.Clock.Now = now.AddMilliseconds(1300);
+            if (earlySwitch)
+            {
+                foreach (var row in await db.Candles.AsNoTracking().ToListAsync())
+                    db.Candles.Add(new(Guid.NewGuid(), row.InstrumentId, row.OpenTimeUtc, 60,
+                        row.Open, row.High, row.Low, row.Close, row.Volume, "Upstox"));
+                await db.SaveChangesAsync();
+                f.Lots.BlockedCall = 2;
+                var running = f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                await f.Lots.Started.Task.WaitAsync(deadline.Token);
+                await route.UseBackupAsync("sensex", deadline.Token);
+                if (scenario == "firstExpired") f.Clock.Now = now.AddSeconds(5);
+                f.Lots.Release.SetResult();
+                await running;
+                Assert.Equal(1, await db.MarketStrategyAudits.CountAsync(a => a.Outcome == "RecoveryFeedRecheck"));
+                if (scenario == "firstExpired")
+                {
+                    Assert.False(await db.MarketPaperPositions.AnyAsync());
+                    continue;
+                }
+            }
             await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
-            if (scenario is "firstSelected" or "firstSame")
+            if (newStrike || earlySwitch || scenario == "firstSame")
             {
                 await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
                 var opened = await db.MarketPaperPositions.SingleAsync();
-                Assert.Equal((scenario == "firstSame" ? target : selected).Instrument.Id, opened.ExecutionInstrumentId);
-                Assert.Equal(scenario == "firstSame" ? 1647.05m : 1597.05m, opened.EntryPrice);
+                Assert.Equal((newStrike ? selected : target).Instrument.Id, opened.ExecutionInstrumentId);
+                Assert.Equal(newStrike ? 1597.05m : 1647.05m, opened.EntryPrice);
                 Assert.Equal(SensexContinuationEngine.Strategy, opened.Strategy);
                 Assert.True(opened.OpenedAtUtc < now.AddMinutes(1));
                 continue;
@@ -173,7 +208,8 @@ public sealed partial class FastPositionProtectionTests
                 Assert.True(await db.MarketStrategyAudits.AnyAsync(a => a.Outcome == "RecoverySignalObserved"));
                 decimal index = 80000 + side * 30;
                 db.Candles.Add(new(Guid.NewGuid(), cash.Id, now, 60, index-5*side, index+17, index-17, index, 0, "Groww"));
-                db.Candles.Add(new(Guid.NewGuid(), peer.Id, now, 60, index/3, index/3+1, index/3-1, index/3, 0, "Groww"));
+                if (scenario != "waitPeer")
+                    db.Candles.Add(new(Guid.NewGuid(), peer.Id, now, 60, index/3, index/3+1, index/3-1, index/3, 0, "Groww"));
                 await db.SaveChangesAsync();
                 if (switchFeeds)
                 {
@@ -190,6 +226,24 @@ public sealed partial class FastPositionProtectionTests
                     if (scenario == "disconnect") feed.Disconnect();
                 }
                 f.Clock.Now = now.AddMinutes(1);
+                if (scenario is "waitStrike" or "waitPeer" or "waitLeaders")
+                {
+                    f.Clock.Now = now.AddMinutes(1).AddSeconds(5);
+                    if (scenario != "waitLeaders")
+                        foreach (var key in PeerTurnVolumeCache.Keys)
+                            Assert.True(leaders.Observe(key, now, 1000, f.Clock.Now, index/3));
+                    var closeKey = scenario == "waitStrike" ? target.Key : selected.Key;
+                    feed.Bar(closeKey, now, now.AddSeconds(59), new(1600,1610,1590,1600,1400,12000));
+                    await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                    Assert.False(await db.MarketPaperPositions.AnyAsync());
+                    if (scenario == "waitPeer")
+                    {
+                        db.Candles.Add(new(Guid.NewGuid(), peer.Id, now, 60, index/3, index/3+1, index/3-1, index/3, 0, "Groww"));
+                        await db.SaveChangesAsync();
+                    }
+                    delayed = true;
+                }
+                if (scenario is not ("waitStrike" or "waitPeer"))
                 foreach (var key in PeerTurnVolumeCache.Keys)
                     Assert.True(leaders.Observe(key, now, 1000, f.Clock.Now, index/3));
                 target = bindings.Single(b => b.SignedStrike == side * 80000 - 200);

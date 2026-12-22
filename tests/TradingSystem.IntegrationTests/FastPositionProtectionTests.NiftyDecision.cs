@@ -25,7 +25,6 @@ public sealed partial class FastPositionProtectionTests
         db.Instruments.AddRange(index, future);
         void Add(Instrument asset, DateTimeOffset at) => db.Candles.Add(new(Guid.NewGuid(), asset.Id, at,
             60, 25000, 25005, 24995, 25000, asset == future ? 500 : 0, "Upstox"));
-        Add(index, end.AddDays(-1));
         for (var at = end.AddMinutes(-48); at < open; at = at.AddMinutes(1))
         {
             Add(index, at);
@@ -56,6 +55,10 @@ public sealed partial class FastPositionProtectionTests
         Assert.Equal("Upstox", source.Source);
         Assert.Equal("Groww", source.GetSource("SENSEX"));
         var decisions = db.MarketStrategyAudits.Where(x => x.Outcome == "DecisionSnapshot:v2");
+        Assert.False(await decisions.AnyAsync());
+        Add(index, end.AddDays(-1));
+        await db.SaveChangesAsync();
+        await Cycle();
         Assert.Equal(end, (await decisions.SingleAsync()).CandleTimeUtc);
         Assert.False(await db.Candles.AnyAsync(x => x.OpenTimeUtc == open));
         Add(index, open);

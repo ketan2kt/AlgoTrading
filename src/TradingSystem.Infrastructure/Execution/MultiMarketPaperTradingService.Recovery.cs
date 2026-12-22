@@ -28,6 +28,7 @@ internal sealed partial class MultiMarketPaperTradingService
         public int SnapshotMs { get; set; }
         public int Waits { get; set; }
         public bool RouteChanged { get; set; }
+        public bool WaitingForInputs { get; set; }
     }
     private InputTiming? inputTiming;
 
@@ -98,6 +99,9 @@ internal sealed partial class MultiMarketPaperTradingService
         SensexContinuationFeed.Binding Binding, SensexContinuationEngine Engine, EntryPlan Plan)
     {
         internal SensexContinuationEngine? Confirmation { get; init; }
+        internal SensexContinuationEngine? BeforeSignal { get; init; }
+        internal SensexContinuationFeed.Binding? OriginalBinding { get; init; }
+        internal EntryPlan? OriginalPlan { get; init; }
         internal RecoveryWatch? Early { get; init; }
         internal long? IndexVersion { get; init; }
         internal long? PeerVersion { get; init; }
@@ -141,7 +145,8 @@ internal sealed partial class MultiMarketPaperTradingService
 
     private async Task<(SensexEntrySelection Selection, RecoveryWatch? Watch)> SelectRecoveryAsync(
         TradingDbContext db, IServiceProvider services, StrategyPriceBar[] bars, DateOnly day, string source,
-        decimal confidence, bool occupied, CancellationToken token, long? streamGeneration = null)
+        decimal confidence, bool occupied, CancellationToken token, long? streamGeneration = null,
+        SensexContinuationEngine? beforeSignal = null)
     {
         streamReference = null;
         inputTiming = null;
@@ -160,12 +165,12 @@ internal sealed partial class MultiMarketPaperTradingService
         var end = bars[^1].OpenTimeUtc.AddMinutes(1);
         var r = (int)(end - open).TotalMinutes;
         if (r is < 16 or >= 345) return Skip("Waiting for the regular 16-minute context or outside entry hours.");
+        int Offset() => (int)(timeProvider.GetUtcNow() - end).TotalMilliseconds;
+        inputTiming = new() { EnterMs = Offset(), WaitingForInputs = true };
         var cash = bars.Where(b => b.OpenTimeUtc >= open).ToArray();
         if (cash.Length != r || cash.Where((b, j) => b.OpenTimeUtc != open.AddMinutes(j)).Any())
             return Skip("Sensex session has missing or misaligned cash candles.");
         var feed = services.GetRequiredService<SensexContinuationFeed>();
-        int Offset() => (int)(timeProvider.GetUtcNow() - end).TotalMilliseconds;
-        inputTiming = new() { EnterMs = Offset() };
         var leaders = services.GetRequiredService<PeerTurnVolumeCache>();
         var peer = PaperDataSource.Of(gateway, "nifty");
         var nifty = await FindUnderlyingAsync(db, TradingMarketCatalog.Nifty, day, token);
@@ -200,7 +205,7 @@ internal sealed partial class MultiMarketPaperTradingService
                 closes[^1] = (double)reference.Close;
                 streamReference = reference.Generation;
             }
-            var waitingFor = recoveryEngine?.AwaitingKey;
+            var waitingFor = recoveryEngine?.AwaitingKeyFor(r);
             var optionsWait = feed.MissingOptions(lastOpen, waitingFor);
             var stockWait = leaders.MissingCloses(lastOpen);
             if (closes[^1] > 0) inputTiming.ReferenceMs ??= Offset();
@@ -232,10 +237,10 @@ internal sealed partial class MultiMarketPaperTradingService
             else await Task.Delay(delay, timeProvider, token);
         } while (true);
         inputTiming.RouteChanged = PaperDataSource.Of(gateway, "sensex") != source ||
-            PaperDataSource.Of(gateway, "nifty") != peer;
-        if (inputTiming.RouteChanged ||
+            PaperDataSource.Of(gateway, "nifty") != peer ||
             streamGeneration is { } generation && decisionFeed?.For(source).CurrentSensex(generation) != true ||
-            streamReference is { } version && decisionFeed?.For(peer).CurrentReference(version) != true)
+            streamReference is { } version && decisionFeed?.For(peer).CurrentReference(version) != true;
+        if (inputTiming.RouteChanged)
             return Skip("Index feed changed while collecting the closing minute.");
         if (closes[^1] <= 0)
             return Skip("The matching closed Nifty reference candle is unavailable.");
@@ -256,9 +261,19 @@ internal sealed partial class MultiMarketPaperTradingService
             if (recoveryEngine == null) confirmedContract = null;
         }
         recoveryEngine ??= new(model, day);
+        if (recoveryEngine.AwaitingKeyFor(r) is { } required &&
+            (!panel.Prices.TryGetValue(required, out var barsForStrike) || barsForStrike.Length < r ||
+             !barsForStrike[r-1].Valid || barsForStrike[r-1].Volume <= 0 ||
+             !panel.Contracts.ContainsKey(required)))
+            return Skip("Waiting for the confirmed option's closing minute.");
+        inputTiming.WaitingForInputs = false;
         var data = new SessionData(day, panel.Expiry.DayNumber - day.DayNumber, cash, closes, stocks, panel.Prices);
-        var confirmation = recoveryEngine.CopyConfirmation();
-        var plan = recoveryEngine.BeginMinute(data, r, false, .05m);
+        // Re-score an interrupted first rebound in isolation. The primary engine
+        // retains its confirmed next-minute fallback until a position is opened.
+        var evaluator = beforeSignal ?? recoveryEngine;
+        var confirmation = evaluator.CopyConfirmation();
+        var snapshot = evaluator.CopyBeforeSignal();
+        var plan = evaluator.BeginMinute(data, r, false, .05m);
         if (plan is null) return Skip("No qualifying CE or PE option recovery setup on the closed data.");
         if (!panel.Contracts.TryGetValue(plan.Strike * plan.Setup.Side, out var binding) ||
             binding.Instrument.TickSize <= 0 ||
@@ -271,23 +286,26 @@ internal sealed partial class MultiMarketPaperTradingService
             recoveryEngine.Cancel();
             return Skip("Selected Sensex contract changed between signal and entry.");
         }
-        confirmedContract = null;
-        var watch = new RecoveryWatch(feed, panel, binding, recoveryEngine, plan)
+        if (beforeSignal == null) confirmedContract = null;
+        var watch = new RecoveryWatch(feed, panel, binding, evaluator, plan)
             { IndexVersion = streamGeneration, PeerVersion = streamReference, Confirmation = confirmation };
-        if (recoveryEngine.FirstOpportunity(data) is { } first &&
+        if (evaluator.FirstOpportunity(data) is { } first &&
             panel.Contracts.TryGetValue(first.Plan.Strike * plan.Setup.Side, out var earlyBinding) &&
             earlyBinding.Instrument.TickSize > 0 &&
             InstrumentPriceIncrement.FromGrowwInstrumentMaster(earlyBinding.Instrument.TickSize) == plan.Tick)
         {
-            var early = watch with { Binding = earlyBinding, Engine = first.Engine, Plan = first.Plan };
+            var early = watch with { Binding = earlyBinding, Engine = first.Engine, Plan = first.Plan,
+                OriginalBinding = binding, OriginalPlan = plan, BeforeSignal = snapshot };
             watch = watch with { Early = early };
         }
         return (watch.Select(confidence), watch);
     }
 
-    private bool RecoveryRouteChanged() => recoverySession is not { } session ||
+    private bool RecoveryRouteChanged(RecoveryWatch? watch = null) => recoverySession is not { } session ||
         session.Source != PaperDataSource.Of(gateway, "sensex") ||
-        session.Peer != PaperDataSource.Of(gateway, "nifty");
+        session.Peer != PaperDataSource.Of(gateway, "nifty") ||
+        watch?.IndexVersion is { } iv && decisionFeed?.For(session.Source).CurrentSensex(iv) != true ||
+        watch?.PeerVersion is { } pv && decisionFeed?.For(session.Peer).CurrentReference(pv) != true;
 
     private async Task<bool> CanCommitRecoveryAsync(TradingDbContext db, RecoveryWatch watch,
         SensexContinuationFeed.Fill fill, int configuredLots, IServiceProvider services, CancellationToken token)

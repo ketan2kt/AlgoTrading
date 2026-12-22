@@ -31,7 +31,8 @@ public sealed class ContinuationForecast
             throw new InvalidDataException("Wrong model or feature order.");
         foreach (var b in spec.Blocks)
         {
-            if (b.Head is < 0 or > 2 || b.Start >= b.End || b.Trees.Length == 0 ||
+            if (b.Head is < 0 or > 2 || b.Start >= b.End || b.Trees.Length == 0 || !double.IsFinite(b.Bias) ||
+                b.Start % 100 is < 1 or > 12 || b.End % 100 is < 1 or > 12 ||
                 spec.Blocks.Any(x => x != b && x.Head == b.Head && x.Start < b.End && b.Start < x.End))
                 throw new InvalidDataException("Invalid forecast period.");
             foreach (var tree in b.Trees)
@@ -48,6 +49,15 @@ public sealed class ContinuationForecast
                 }
             }
         }
+        // A partial update must not look valid at startup then silently disable
+        // the watcher in a future month. Earlier heads use different split dates.
+        foreach (var start in spec.Blocks.Select(b => b.Start).Distinct())
+            if (spec.Blocks.Count(b => b.Start <= start && start < b.End) != 3)
+                throw new InvalidDataException("Forecast is missing a head.");
+        if (spec.Blocks.GroupBy(b => b.Head).Select(g => g.Max(b => b.End)).Distinct().Count() != 1 ||
+            spec.Blocks.Any(b => b.End < spec.Blocks.Max(x => x.End) &&
+                !spec.Blocks.Any(x => x.Head == b.Head && x.Start == b.End)))
+            throw new InvalidDataException("Forecast has a gap.");
         return new(spec.Blocks);
     }
 

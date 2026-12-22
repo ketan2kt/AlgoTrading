@@ -1,0 +1,14 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Wait for missing close inputs before consuming the minute, retry interrupted pre-submit validation once without extending any price or time limit, preserve exact strike and signal identity, and keep Nifty futures mandatory while decoupling Sensex standby from optional futures. Allow an already-eligible first rebound in the last open minute, never an entry at cutoff. Extend the dated Sensex forecast with the existing trainer for January–June 2027; earlier forecasts unchanged. No paths removed, no stop, exit, risk or order changes, no profitability claim.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.IntegrationTests/PaperDataFallbackIntegrationTests.cs"
+  ]
+}

@@ -158,6 +158,13 @@ internal sealed partial class AutomatedPaperTradingService(
 
     internal sealed record NiftyRecheck(StrategySignal? Signal = null, Guid? Contract = null)
     {
+        internal static bool Changed(bool routeChanged, NiftyDecisionFeed? feed, long? candles, long? spot) =>
+            routeChanged || candles.HasValue && feed?.Current(candles.Value) != true ||
+            spot.HasValue && feed?.Current(spot.Value) != true;
+
+        internal static bool CanRetry(bool changed, bool timingPermitted, bool opportunityHeld, bool receiptExpired) =>
+            changed && timingPermitted && opportunityHeld && !receiptExpired;
+
         internal static bool AlreadyDecided(IReadOnlyList<Signal> saved, DateTimeOffset close,
             NiftyRecheck? interrupted) => saved.Any(value => value.MarketDataTimestampUtc == close &&
                 value.Id != interrupted?.Signal?.SignalId);
@@ -517,13 +524,13 @@ internal sealed partial class AutomatedPaperTradingService(
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
-        lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
         var candleDecisionTime = latestCandle.OpenTimeUtc.AddSeconds(latestCandle.IntervalSeconds);
         cycleInputs["closeToEvaluationMs"] = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
         // Only the interrupted attempt in this serial call is known to have
         // stopped before SubmitAsync. Never exempt a durable signal on restart.
         if (NiftyRecheck.AlreadyDecided(recoverySignals, candleDecisionTime, handoff.Retry))
         {
+            lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
             state.Record("Scanning", true,
                 "This completed candle already has a durable signal decision; duplicate evaluation was suppressed.",
                 tradeState.TradesToday, tradeState.RealisedPnl);
@@ -577,6 +584,9 @@ internal sealed partial class AutomatedPaperTradingService(
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
+        // Incomplete inputs are not decisions. Let the next serial wake retry
+        // this close; durable signals above still suppress duplicates.
+        lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
         var relativeVolume = features.RelativeFuturesVolume;
         cycleTiming.Enter("StrategyEvaluation");
         cycleInputs["relativeFuturesVolume"] = relativeVolume;
@@ -1221,9 +1231,7 @@ internal sealed partial class AutomatedPaperTradingService(
         var finalCheckedAt = timeProvider.GetUtcNow();
         var finalTiming = NiftyFinalEntryTimingPolicy.Evaluate(candleDecisionTime,
             finalCheckedAt, latestCandle.IntervalSeconds, finalBars, signal.Direction);
-        bool InputsChanged() => RouteChanged() ||
-            streamVersion.HasValue && entryFeed?.Current(streamVersion.Value) != true ||
-            latest?.Version is { } quoteVersion && entryFeed?.Current(quoteVersion) != true;
+        bool InputsChanged() => NiftyRecheck.Changed(RouteChanged(), entryFeed, streamVersion, latest?.Version);
         var finalSourceChanged = InputsChanged();
         cycleInputs["finalEntryTiming"] = new
         {
@@ -1256,8 +1264,8 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld || receiptExpired)
         {
-            if (finalSourceChanged && RouteChanged() && finalTiming.Permitted &&
-                opportunityHeld && !receiptExpired && handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId)))
+            if (NiftyRecheck.CanRetry(finalSourceChanged, finalTiming.Permitted, opportunityHeld, receiptExpired) &&
+                handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId)))
                 lastEvaluatedCandleUtc = null;
             var reasons = finalSourceChanged
                 ? new[] { "Paper provider or stream changed before submission; refresh the entry inputs." }

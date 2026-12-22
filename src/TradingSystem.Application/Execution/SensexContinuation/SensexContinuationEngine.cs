@@ -42,6 +42,11 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         low <= Math.Min(plan.ReferenceClose, first) - .10m * plan.Unit;
     public int? AwaitingStrike => confirmed?.Choice?.Strike;
     public int? AwaitingKey => AwaitingStrike * confirmed?.Setup.Side;
+    public int? AwaitingKeyFor(int minute) => confirmed?.Minute + 1 == minute ? AwaitingKey : null;
+
+    // Snapshot only closed-candle state, never a partial dip, price or tick.
+    public SensexContinuationEngine CopyBeforeSignal() =>
+        new(forecast, session) { last = last, pending = pending };
 
     // A completed option rebound is independent of the cash route. Preserve only
     // the immutable confirmation, never the partially observed dip or its quotes.
@@ -179,11 +184,17 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         }
         if(count<9||total<=count)return null;
         var selected = RecoveryStrike.Select(d, r, w, strike);
-        if (selected is null || r + 1 >= 345) return null;
+        if (selected is null) return null;
         watching=new(open.AddMinutes(r),session.AddDays(d.DaysToExpiry),r,s,strike,path[r-1].Close,total/count,tick)
         {
             Choice = selected
         };
+        // 14:59 can still use the first rebound, never a deferred 15:00 entry.
+        if (r + 1 >= 345)
+        {
+            var signalPlan = watching;
+            watching = FirstOpportunity(d) == null ? null : signalPlan;
+        }
         return watching;
     }
 

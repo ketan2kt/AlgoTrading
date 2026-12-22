@@ -433,27 +433,40 @@ internal sealed partial class MultiMarketPaperTradingService(
             if (interval == 60)
             {
                 (selection, recovery) = await SelectRecoveryAsync(db, scope.ServiceProvider, priceBars, today,
-                    latest.Source, marketStateV2!.Confidence, hasActivePosition, cancellationToken, streamGeneration);
+                    latest.Source, marketStateV2!.Confidence, hasActivePosition, cancellationToken, streamGeneration,
+                    handoff.Retry?.Watch?.BeforeSignal);
                 if (inputTiming?.RouteChanged == true && handoff.Request(close, new(null, null)))
                 {
                     lastEvaluated.TryRemove(market.Code, out _);
                     return;
                 }
+                var waitingForInputs = inputTiming?.WaitingForInputs == true && handoff.Retry?.Watch == null &&
+                    timeProvider.GetUtcNow() < close.AddMinutes(1);
+                if (waitingForInputs)
+                    lastEvaluated.TryRemove(market.Code, out _);
+                if (handoff.Retry?.Watch?.BeforeSignal != null)
+                    recovery = recovery?.Early;
                 if (handoff.Retry?.Watch is { } previous && (recovery == null ||
+                    !ReferenceEquals(previous.OriginalBinding, recovery.OriginalBinding) ||
+                    previous.OriginalPlan != recovery.OriginalPlan ||
                     !ReferenceEquals(previous.Binding, recovery.Binding) ||
                     previous.Panel.Generation != recovery.Panel.Generation || previous.Plan != recovery.Plan))
                 {
-                    recoveryEngine?.Cancel();
+                    if (previous.BeforeSignal == null) recoveryEngine?.Cancel();
                     await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryExpired",
                         decision.Confidence, ["The new feed did not validate the same contract and entry plan."], cancellationToken);
                     return;
                 }
                 var selectedAt = timeProvider.GetUtcNow();
-                await evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection", "SelectionCompleted",
+                await evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection",
+                    waitingForInputs ? "AwaitingInputs" : "SelectionCompleted",
                     $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}", selectedAt,
                     new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
                         streamMinute = streamGeneration.HasValue, source = candleSource, streamReference, inputTiming,
                         feedRecheck = handoff.Retry != null }, cancellationToken);
+                // An unavailable input is not a no-trade decision. Avoid duplicate
+                // decision snapshots if more than one serial tick needs to wait.
+                if (waitingForInputs) return;
                 // Only a selected direction needs the pre-quote gate's prior sessions.
                 if (!hasActivePosition && selection.Candidate.Direction != null)
                     opportunityPrevious = await PreviousSessionsAsync();
@@ -796,7 +809,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             interval, latest.OpenTimeUtc.AddSeconds(interval));
         var premiumTask = EntryPremiumResponse.ReadAsync(window, execution.GrowwSymbol, latest.Source,
             gateway, timeProvider, recovery?.Plan.Start.AddMinutes(1) ?? entryOpportunity?.ExpiresAtUtc, cancellationToken);
-        if (recovery is { Plan.Stage: RecoveryStage.Signal })
+        if (recovery is { Plan.Stage: RecoveryStage.Signal } && handoff.Retry?.Fill == null)
         {
             entryTimings[market.Code].Enter("OptionDipSignal");
             var trace = new SensexContinuationFeed.WatchTrace();
@@ -819,7 +832,9 @@ internal sealed partial class MultiMarketPaperTradingService(
                 !early.Feed.Current(early.Panel, early.Binding, early.Plan, first, timeProvider.GetUtcNow()))
             {
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoverySignalObserved",
-                    decision.Confidence, [$"{recovery.Contract.TradingSymbol}: rebound confirmed; evaluate strike {selected} next minute. No entry yet.", detail],
+                    decision.Confidence, [recovery.Plan.Minute >= 344
+                        ? "No current first rebound; no deferred entry at cutoff."
+                        : $"{recovery.Contract.TradingSymbol}: rebound confirmed; evaluate strike {selected} next minute. No entry yet.", detail],
                     cancellationToken);
                 return;
             }
@@ -839,7 +854,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 recovery.Engine.Cancel();
                 recoveryFill = offer;
             }
-            else if (recoveryFill == null)
+            else if (recoveryFill == null && handoff.Retry?.Watch?.BeforeSignal == null)
             {
                 recoveryFill = await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
                     recovery.Engine, recovery.Plan, cancellationToken, trace);
@@ -866,12 +881,15 @@ internal sealed partial class MultiMarketPaperTradingService(
         var quoteReceivedAt = entryQuote.ReceivedAtUtc;
         async Task RecheckRouteAsync(RecoveryWatch watch, SensexContinuationFeed.Fill fill)
         {
-            var retry = watch.Confirmation != null && watch.Panel.Generation == fill.Generation &&
+            var retry = (watch.Confirmation != null || watch.BeforeSignal != null) && watch.Panel.Generation == fill.Generation &&
                 handoff.Request(watch.Plan.Start, new(watch, fill));
             if (retry)
             {
-                recoveryEngine = watch.Confirmation;
-                confirmedContract = watch.Binding;
+                if (watch.Confirmation != null)
+                {
+                    recoveryEngine = watch.Confirmation;
+                    confirmedContract = watch.Binding;
+                }
                 lastEvaluated.TryRemove(market.Code, out _);
             }
             await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
@@ -1032,7 +1050,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             !await CanCommitRecoveryAsync(db, recovery, recoveryFill, lotConfiguration.SensexLots,
                 scope.ServiceProvider, cancellationToken)))
         {
-            if (recoveryFill != null && RecoveryRouteChanged())
+            if (recoveryFill != null && RecoveryRouteChanged(recovery))
             {
                 await RecheckRouteAsync(recovery, recoveryFill);
                 return;

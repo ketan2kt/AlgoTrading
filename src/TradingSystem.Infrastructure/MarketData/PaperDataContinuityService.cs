@@ -115,16 +115,16 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var index = await db.Instruments.AsNoTracking().SingleOrDefaultAsync(x => x.Exchange == exchange &&
             x.Type == InstrumentType.Index && x.TradingSymbol == market && x.IsActive, token);
-        var future = await db.Instruments.AsNoTracking().Where(x => x.Exchange == exchange &&
+        var future = market == "SENSEX" ? null : await db.Instruments.AsNoTracking().Where(x => x.Exchange == exchange &&
             x.Type == InstrumentType.Future && x.TradingSymbol.StartsWith(market) && x.ExpiryDate >= day && x.IsActive)
             .OrderBy(x => x.ExpiryDate).FirstOrDefaultAsync(token);
-        if (index?.GrowwSymbol is null || future?.GrowwSymbol is null)
+        if (index?.GrowwSymbol is null || market != "SENSEX" && future?.GrowwSymbol is null)
             throw new InvalidDataException("Paper index/futures identity is unavailable.");
         var session = new DateTimeOffset(local.Date.AddHours(9).AddMinutes(15), local.Offset).ToUniversalTime();
         var provider = useBackup ? "Upstox" : "Groww";
         var close = NiftyClosedMinuteRefresh.CloseAt(now);
         var currentPair = market == "NIFTY" && nifty != null;
-        foreach (var instrument in new[] { index, future })
+        foreach (var instrument in future is null ? new[] { index } : new[] { index, future })
         {
             var segment = instrument.Type == InstrumentType.Index ? "CASH" : "FNO";
             stage?.Invoke(segment + "History");

@@ -13,6 +13,30 @@ public sealed partial class UpstoxIndexStreamingTests
 {
     private static readonly DateOnly Day = new(2026, 12, 18);
 
+    [Fact]
+    public void ForecastCoversRolloverAndRejectsPartialOrOverlappingWindows()
+    {
+        var model = ContinuationForecast.Packaged;
+        Assert.True(model.Supports(new(2026, 12, 31)));
+        Assert.True(model.Supports(new(2027, 1, 1)));
+        Assert.True(model.Supports(new(2027, 6, 30)));
+        using var resource = typeof(ContinuationForecast).Assembly.GetManifestResourceStream("SensexContinuation.Model")!;
+        using var json = System.Text.Json.JsonDocument.Parse(resource);
+        var columns = json.RootElement.GetProperty("columns");
+        foreach (var heads in new[] { new[] { 0, 1 }, new[] { 0, 1, 1, 2 }, new[] { 0, 1, 2 } })
+        {
+            using var invalid = new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = 1, columns, blocks = heads.Select(head => new
+                {
+                    head, start = 202701, end = heads.Length == 3 && head == 2 ? 202705 : 202707,
+                    bias = 1, trees = new[] { new[] { new int[6] } }
+                })
+            }));
+            Assert.Throws<InvalidDataException>(() => ContinuationForecast.Load(invalid));
+        }
+    }
+
     [Theory]
     [InlineData(-1, 2, 0, false, true)]
     [InlineData(-1, 0, 10, true, false)]
@@ -35,7 +59,8 @@ public sealed partial class UpstoxIndexStreamingTests
                 trees = new[] { new[] { new int[6] } }
             })
         }));
-        var engine = new SensexContinuationEngine(ContinuationForecast.Load(source), Day);
+        var forecast = ContinuationForecast.Load(source);
+        var engine = new SensexContinuationEngine(forecast, Day);
         var start = IndexEntrySession.Start(Day);
         var minutes = Enumerable.Range(0, 31).ToArray();
         var bars = minutes.Select(i =>
@@ -53,6 +78,23 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.Equal(kind, plan.Setup.Kind);
         var first = engine.FirstOpportunity(data);
         Assert.Equal(expected, first.HasValue);
+        foreach (var r in new[] { 343, 344, 345 })
+        {
+            var boundary = new SensexContinuationEngine(forecast, Day);
+            var count = Enumerable.Range(0, r).ToArray();
+            var spot = count.Select(i =>
+            {
+                decimal c = 80000 + side * (i + 1 - r) * 10;
+                return new StrategyPriceBar(start.AddMinutes(i), c - side * 10, c + 12, c - 12, c);
+            }).ToArray();
+            double[] Slope(bool up) => count.Select(i => 1000d + (up ? i : -i)).ToArray();
+            var leaders = Symbols.ToDictionary(s => s, s => Slope(Array.IndexOf(Symbols, s) < rising));
+            var market = new SessionData(Day, 2, spot, Slope(peerUp), leaders,
+                new Dictionary<int,Premium[]> { [side * 80000 - 100] = count.Select(i => path[Math.Max(0,i+30-r)]).ToArray() });
+            var watch = boundary.BeginMinute(market, r, false, .05m);
+            Assert.Equal(r == 343 || r == 344 && expected, watch != null);
+            Assert.Equal(r < 345 && expected, boundary.FirstOpportunity(market).HasValue);
+        }
         if (!expected) return;
         Assert.True(first!.Value.Plan.FirstRebound);
         Assert.Same(engine, first.Value.Engine);
@@ -66,6 +108,18 @@ public sealed partial class UpstoxIndexStreamingTests
     {
         var end = IndexEntrySession.Start(Day).AddMinutes(255);
         var clock = new Clock { Now = end.AddMilliseconds(900) };
+        var feed = new NiftyDecisionFeed(clock);
+        feed.ObserveSpot(clock.Now, clock.Now, 25100);
+        long stamp = feed.ReadSpot(clock.Now)!.Version!.Value;
+        Assert.False(AutomatedPaperTradingService.NiftyRecheck.Changed(false, feed, stamp, stamp));
+        feed.ResetCash();
+        var changed = AutomatedPaperTradingService.NiftyRecheck.Changed(false, feed, stamp, null);
+        Assert.True(changed);
+        Assert.True(AutomatedPaperTradingService.NiftyRecheck.Changed(false, feed, null, stamp));
+        Assert.True(AutomatedPaperTradingService.NiftyRecheck.CanRetry(changed, true, true, false));
+        Assert.False(AutomatedPaperTradingService.NiftyRecheck.CanRetry(changed, false, true, false));
+        Assert.False(AutomatedPaperTradingService.NiftyRecheck.CanRetry(changed, true, false, false));
+        Assert.False(AutomatedPaperTradingService.NiftyRecheck.CanRetry(changed, true, true, true));
         var contract = Guid.NewGuid();
         var signal = new StrategySignal(Guid.NewGuid(), "example", "1", Guid.NewGuid(), side,
             SignalEntryType.Market, 200, 180, 220, 1, .8m, default, [], [], end, end.AddSeconds(10));

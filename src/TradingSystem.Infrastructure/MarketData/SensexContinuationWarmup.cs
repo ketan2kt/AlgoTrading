@@ -19,9 +19,13 @@ internal sealed partial class SensexContinuationWarmup(IServiceScopeFactory scop
     [LoggerMessage(Level = LogLevel.Warning, Message = "Sensex option strip refresh unavailable: {Failure}")]
     private static partial void RefreshFailed(ILogger logger, string failure);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Sensex forecast needs refresh: session {Session} covered={Covered}, less than 21 days of coverage left.")]
+    private static partial void CoverageWarning(ILogger logger, DateOnly session, bool covered);
+
     protected override async Task ExecuteAsync(CancellationToken token)
     {
         if (!options.Value.Enabled || !catalog.Enabled) return;
+        DateOnly? checkedDate = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30), clock);
         do
         {
@@ -30,6 +34,13 @@ internal sealed partial class SensexContinuationWarmup(IServiceScopeFactory scop
                 var now = clock.GetUtcNow();
                 var india = now.ToOffset(TimeSpan.FromMinutes(330));
                 var date = DateOnly.FromDateTime(india.Date);
+                if (checkedDate != date)
+                {
+                    checkedDate = date;
+                    var forecast = ContinuationForecast.Packaged;
+                    if (!forecast.Supports(date) || !forecast.Supports(date.AddDays(21)))
+                        CoverageWarning(logger, date, forecast.Supports(date));
+                }
                 if (india.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
                     india.TimeOfDay < new TimeSpan(9,15,0) || india.TimeOfDay >= new TimeSpan(15,0,0) ||
                     !ContinuationForecast.Packaged.Supports(date))

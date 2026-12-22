@@ -1,9 +1,17 @@
 # Current handover — 22 December 2026
 
+## 22 December — seven entry continuity corrections
+
+- Nifty consumes a candle after inputs are ready or a durable decision exists, and a same-source stream reset can trigger the existing single pre-submit recheck. Sensex retries late cash/peer/leader/option inputs in the same minute, waits for the confirmed strike, no longer gates standby on optional futures, rechecks first rebounds across cash handoffs, and allows an eligible first rebound at 14:59 but never a 15:00 entry. No changes to thresholds, stops, exits, sizing, broker settings or risk limits.
+- Study 32: appended January–June 2027 only, using 330,272 labeled samples from 687 sessions through 14 Dec 2026. Local automation "Refresh Sensex entry forecast" checks before each expiry. See tools/SensexForecast/README.md. Requires local PC, fresh verified inputs and a checked release. No relabeling expired weights. Coverage warning in Sensex warmup at 21 days.
+- Loopback PostgreSQL checks: Nifty delayed close and futures recovery, 31 Sensex ledger scenarios, standby and failback. Contract checks cover cutoff, malformed forecast, rollover and stale/duplicate protection. Live behavior and profitability not inferred from tests.
+
 ## 22 December — Sensex first-rebound timing
 
+- Release bc232ce: [CI 51064218018](https://github.com/ketan2kt/AlgoTrading/actions/runs/51064218018) passed; verified main package dispatched once in [deployment 51065250758](https://github.com/ketan2kt/AlgoTrading/actions/runs/51065250758). Completion not verified.
+
 - Selected for release on top of 0a7d2ac. Same-strike PE can enter on the first rebound for setup 2; same-strike CE needs five-minute gains in both indices and at least six of ten constituents. A different selected CE needs its own rebound no earlier than the original. Keep the next-minute path if no early entry completes. No Nifty, position sizing, risk, stop, exit or live-setting changes.
-- Local: 62 recovery contract checks, 27 targeted unit checks and the PostgreSQL ledger test (18 scenarios) passed. Entry and technical reviews passed. Combined modeled result BELOW TARGET; historical candles are not verified fills. Deployment requires the exact main CI artifact. Verify actual first-rebound vs fallback timing in session; no operational confirmation yet.
+- Local: 62 recovery contract checks, 27 targeted unit checks and the PostgreSQL ledger test (18 scenarios) passed. Entry and technical reviews passed. Combined modeled result BELOW TARGET; historical candles are not verified fills. Verify actual first-rebound vs fallback timing in session; no operational confirmation yet.
 
 ## 22 December — entry continuity across provider changes
 
