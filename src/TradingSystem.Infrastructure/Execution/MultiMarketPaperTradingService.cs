@@ -428,7 +428,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 await evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection", "SelectionCompleted",
                     $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}", selectedAt,
                     new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
-                        streamMinute = streamGeneration.HasValue, source = candleSource, streamReference }, cancellationToken);
+                        streamMinute = streamGeneration.HasValue, source = candleSource, streamReference, inputTiming }, cancellationToken);
                 // Only a selected direction needs the pre-quote gate's prior sessions.
                 if (!hasActivePosition && selection.Candidate.Direction != null)
                     opportunityPrevious = await PreviousSessionsAsync();

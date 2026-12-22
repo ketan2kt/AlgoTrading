@@ -87,6 +87,16 @@ internal sealed partial class NiftyDecisionFeed
     }
 
 
+    internal bool GrowwFuture(string key, DateTimeOffset at, DateTimeOffset received, decimal? price, long? total)
+    {
+        lock (sync)
+        {
+            if (provider != "Groww" || futureKey != key || futureId == Guid.Empty) return false;
+            futureWindow.AddGroww(at, received, price, total);
+            return price > 0 && total > 0;
+        }
+    }
+
     internal void SensexStored(string source, DateTimeOffset end)
     {
         lock (sync)
@@ -186,6 +196,8 @@ internal sealed partial class NiftyDecisionFeed
                 primary = routing?.Source, secondary = routing?.GetSource("SENSEX"),
                 readyNifty = routing?.IsReady("NIFTY", provider),
                 readySensex = routing?.IsReady("SENSEX", provider),
+                niftyProbe = routing?.LastProbe("NIFTY", provider),
+                sensexProbe = routing?.LastProbe("SENSEX", provider),
                 wires = Receipts.Take(), groww = primary?.DeliverySnapshot(end),
                 niftyHistory = timings?.Read("nifty", routing?.Source ?? "Groww", end),
                 sensexHistory = timings?.Read("sensex", routing?.GetSource("SENSEX") ?? "Groww", end)

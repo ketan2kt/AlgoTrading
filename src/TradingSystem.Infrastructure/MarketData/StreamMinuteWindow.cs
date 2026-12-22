@@ -22,11 +22,24 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
     }
 
     private Bucket? active, previous;
+    private GrowwFutureParts? parts;
 
-    internal void Reset() => active = previous = null;
+    internal void Reset()
+    {
+        active = previous = null;
+        parts = null;
+    }
+
+    internal void AddGroww(DateTimeOffset at, DateTimeOffset received, decimal? price, long? total)
+    {
+        if (!needsVolume || at > received || received - at > TimeSpan.FromSeconds(2) ||
+            !IndexEntrySession.Regular(at)) return;
+        (parts ??= new()).Add(at, received, price, total);
+    }
 
     internal string Summary(DateTimeOffset end)
     {
+        if (parts != null) return parts.Summary(end);
         var b = active?.Start == end.AddMinutes(-1) ? active : previous;
         if (b == null || b.Start != end.AddMinutes(-1)) return "missing";
         return FormattableString.Invariant(
@@ -110,6 +123,7 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
     {
         if (now < end || now - end >= TimeSpan.FromMinutes(1) ||
             end != NiftyClosedMinuteRefresh.CloseAt(end)) return null;
+        if (parts != null) return parts.Read(end, now);
         var start = end.AddMinutes(-1);
         var b = active?.Start == start ? active : previous;
         if (b == null || b.Start != start || b.Broken || b.CoverageGap || b.Open <= 0 || b.Samples < 16 ||

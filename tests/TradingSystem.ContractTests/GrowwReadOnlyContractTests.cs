@@ -10,6 +10,52 @@ namespace TradingSystem.ContractTests;
 
 public sealed class GrowwReadOnlyContractTests
 {
+    private sealed class SlowHistory : HttpMessageHandler
+    {
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly List<long> Starts = [];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Starts.Add(Environment.TickCount64);
+            if (request.RequestUri!.AbsolutePath.Contains("historical", StringComparison.Ordinal))
+            {
+                await Release.Task.WaitAsync(token);
+                return Json(HttpStatusCode.OK, """
+                    {"status":"SUCCESS","payload":{"candles":[],"closing_price":null,"interval_in_minutes":1}}
+                    """);
+            }
+            return Json(HttpStatusCode.OK, """
+                {"status":"SUCCESS","payload":{"last_price":122.5,"last_trade_time":1764215100}}
+                """);
+        }
+    }
+
+    [Fact]
+    public async Task DelayedNiftyHistoryDoesNotBlockSensexOrBypassSharedSpacing()
+    {
+        using var handler = new SlowHistory();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://api.groww.in/") };
+        using var gateway = new GrowwReadOnlyGateway(new StubHttpClientFactory(client),
+            new StubTokenProvider(), Options.Create(new GrowwOptions()));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var at = new DateTimeOffset(2026, 12, 7, 6, 0, 0, TimeSpan.Zero);
+        var history = gateway.GetHistoricalCandlesAsync(
+            new("NSE", "FNO", "NSE-NIFTY26DECFUT", at.AddMinutes(-1), at, "1minute"), timeout.Token);
+        try
+        {
+            var quote = await gateway.GetQuoteAsync(new("BSE", "CASH", "SENSEX"), timeout.Token);
+            Assert.Equal(122.5m, quote.LastPrice);
+            Assert.False(history.IsCompleted);
+            Assert.Equal(2, handler.Starts.Count);
+            Assert.True(handler.Starts[1] - handler.Starts[0] >= 190);
+        }
+        finally
+        {
+            handler.Release.TrySetResult();
+            await history;
+        }
+    }
+
     [Theory]
     [InlineData("NSE", "NIFTY")]
     [InlineData("NSE", "BANKNIFTY")]

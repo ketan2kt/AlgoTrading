@@ -30,6 +30,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
         var recovery = new PaperProviderRecovery();
         while (!stoppingToken.IsCancellationRequested)
         {
+            var began = clock.GetUtcNow();
             try
             {
                 using var prepare = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -64,30 +65,48 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
             catch (Exception error) { PreparationFailed(logger, market, error.GetType().Name); }
-            await Task.Delay(TimeSpan.FromSeconds(15), clock, stoppingToken);
+            await Task.Delay(NextProbe(market, began, clock.GetUtcNow()), clock, stoppingToken);
         }
+    }
+
+    // Run four bounded checks per minute, not a 15s sleep *after* each
+    // several-second request chain. Stagger the two markets and start the
+    // last check 12-13s before close, within the existing 15s readiness TTL.
+    internal static TimeSpan NextProbe(string market, DateTimeOffset began, DateTimeOffset now)
+    {
+        var next = NiftyClosedMinuteRefresh.CloseAt(now).AddSeconds(market == "NIFTY" ? 2 : 3);
+        var earliest = began.AddSeconds(12);
+        if (earliest > now.AddSeconds(15)) earliest = now.AddSeconds(15);
+        while (next < earliest || next < now.AddMilliseconds(100)) next = next.AddSeconds(15);
+        return next - now;
     }
 
     private async Task<bool> TryWarmAsync(string market, bool useBackup, CancellationToken stoppingToken)
     {
+        var provider = useBackup ? "Upstox" : "Groww";
+        var began = clock.GetTimestamp();
+        var stage = "Prepare";
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
             if (useBackup) await backup.PrepareAsync(timeout.Token);
-            await WarmAsync(market, useBackup, timeout.Token);
+            await WarmAsync(market, useBackup, timeout.Token, name => stage = name);
+            source.RecordProbe(market, provider, "Ready", null, began);
             return true;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
         catch (Exception error)
         {
-            PreparationFailed(logger, market + (useBackup ? "/Upstox" : "/Groww"), error.GetType().Name);
+            source.RecordProbe(market, provider, stage, error.GetType().Name, began);
+            PreparationFailed(logger, market + "/" + provider + "/" + stage, error.GetType().Name);
             return false;
         }
     }
 
-    internal async Task WarmAsync(string market, bool useBackup, CancellationToken token)
+    internal async Task WarmAsync(string market, bool useBackup, CancellationToken token, Action<string>? stage = null)
     {
+        stage?.Invoke("Instruments");
         var now = clock.GetUtcNow();
         var local = now.ToOffset(TimeSpan.FromHours(5.5));
         var day = DateOnly.FromDateTime(local.DateTime);
@@ -108,6 +127,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
         foreach (var instrument in new[] { index, future })
         {
             var segment = instrument.Type == InstrumentType.Index ? "CASH" : "FNO";
+            stage?.Invoke(segment + "History");
             var start = historyWindow.Start(market, provider, segment, instrument.Id, session, now);
             var request = new GrowwHistoricalCandleRequest(exchange, segment,
                 instrument.GrowwSymbol!, start, now, "1minute");
@@ -127,6 +147,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
                 GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) is var at &&
                 at.AddMinutes(1) <= now && now - at.AddMinutes(1) <= TimeSpan.FromSeconds(90)))
                 throw new InvalidDataException("Paper recovery is awaiting current native candles.");
+            stage?.Invoke(segment + "Quote");
             var quoteRequest = new GrowwQuoteRequest(exchange, instrument.Type == InstrumentType.Index ? "CASH" : "FNO", instrument.TradingSymbol);
             var quote = useBackup ? await backup.GetQuoteAsync(quoteRequest, token) : await primary.GetQuoteAsync(quoteRequest, token);
             var received = clock.GetUtcNow();
@@ -139,6 +160,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
         }
         if (!useBackup)
         {
+            stage?.Invoke("OpenContracts");
             var code = market.ToLowerInvariant();
             var contracts = await db.MarketPaperPositions.AsNoTracking().Where(x => x.Market == code && x.Status == "Active")
                 .Select(x => x.ExecutionInstrumentId).Distinct().ToArrayAsync(token);
@@ -151,6 +173,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
                 x.Exchange == exchange && x.TradingSymbol.StartsWith(market)).ToListAsync(token);
             if (active.Count == 0)
             {
+                stage?.Invoke("OptionChain");
                 var expiry = await db.Instruments.AsNoTracking().Where(x => x.Exchange == exchange && x.IsActive &&
                     x.TradingSymbol.StartsWith(market) && x.Type == InstrumentType.CallOption && x.ExpiryDate > day)
                     .OrderBy(x => x.ExpiryDate).Select(x => x.ExpiryDate).FirstOrDefaultAsync(token);
@@ -163,6 +186,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
                 active = await db.Instruments.AsNoTracking().Where(x => x.Exchange == exchange && symbols.Contains(x.TradingSymbol)).ToListAsync(token);
                 if (active.Count != 2) throw new InvalidDataException("Recovery contract identities unavailable.");
             }
+            stage?.Invoke("OptionBooks");
             foreach (var contract in active)
             {
                 var quote = await primary.GetQuoteAsync(new(exchange, "FNO", contract.TradingSymbol), token);

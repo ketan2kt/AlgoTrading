@@ -1,0 +1,11 @@
+{
+  "kind": "strategy",
+  "affected": ["nifty", "sensex"],
+  "reason": "Shorten exclusive price-stream handoff and transient reconnects, independently validate split Groww Nifty futures price and cumulative volume or recover the exact native minute, stagger readiness probes, bound concurrent read-only requests and wake Sensex on verified inputs. Preserve freshness and full confirmation checks. Different availability and arrival times can change observed decisions. No strategy paths removed; no change to thresholds, stops, protection, order routing, sizing, or trading switches.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Restart.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Delivery.cs",
+    "tests/TradingSystem.ContractTests/GrowwReadOnlyContractTests.cs",
+    "tests/TradingSystem.IntegrationTests/PaperDataFallbackIntegrationTests.cs"
+  ]
+}

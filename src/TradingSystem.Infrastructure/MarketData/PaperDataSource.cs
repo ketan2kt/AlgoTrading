@@ -20,6 +20,12 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
     private Dictionary<string, string> sources = new(StringComparer.Ordinal);
     private Dictionary<Guid, string> instrumentMarkets = [];
     private readonly ConcurrentDictionary<(string, string), DateTimeOffset> ready = new();
+    internal sealed record Probe(string Stage, string? Failure, DateTimeOffset At, long ElapsedMs);
+    private readonly ConcurrentDictionary<(string, string), Probe> probes = new();
+    internal void RecordProbe(string market, string provider, string stage, string? failure, long started) =>
+        probes[(Canonical(market), provider)] = new(stage, failure, clock.GetUtcNow(),
+            (long)clock.GetElapsedTime(started).TotalMilliseconds);
+    internal Probe? LastProbe(string market, string provider) => probes.GetValueOrDefault((Canonical(market), provider));
     internal void RecordReady(string market, string provider) => ready[(Canonical(market), provider)] = clock.GetUtcNow();
     internal bool IsReady(string market, string provider) => ready.TryGetValue((Canonical(market), provider), out var at) &&
         at <= clock.GetUtcNow() && clock.GetUtcNow() - at <= TimeSpan.FromSeconds(15);

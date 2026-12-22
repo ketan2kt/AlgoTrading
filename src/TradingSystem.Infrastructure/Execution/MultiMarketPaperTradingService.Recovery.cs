@@ -19,6 +19,16 @@ internal sealed partial class MultiMarketPaperTradingService
     private SensexContinuationFeed.Binding? confirmedContract;
     private readonly CloseRecoveryGate closeRecovery = new();
     private long? streamReference;
+    private sealed class InputTiming
+    {
+        public int EnterMs { get; init; }
+        public int? ReferenceMs { get; set; }
+        public int? OptionsMs { get; set; }
+        public int? LeadersMs { get; set; }
+        public int SnapshotMs { get; set; }
+        public int Waits { get; set; }
+    }
+    private InputTiming? inputTiming;
 
     // Only after the normal first import, and only for one missing completed
     // minute. The shared gate bounds retries even if the preferred route flips.
@@ -109,6 +119,7 @@ internal sealed partial class MultiMarketPaperTradingService
         decimal confidence, bool occupied, CancellationToken token, long? streamGeneration = null)
     {
         streamReference = null;
+        inputTiming = null;
         const string id = SensexContinuationEngine.Strategy;
         static (SensexEntrySelection, RecoveryWatch?) Skip(string reason) =>
             (new(new(null, 0, id, [reason]), false, false, null, null), null);
@@ -128,6 +139,8 @@ internal sealed partial class MultiMarketPaperTradingService
         if (cash.Length != r || cash.Where((b, j) => b.OpenTimeUtc != open.AddMinutes(j)).Any())
             return Skip("Sensex session has missing or misaligned cash candles.");
         var feed = services.GetRequiredService<SensexContinuationFeed>();
+        int Offset() => (int)(timeProvider.GetUtcNow() - end).TotalMilliseconds;
+        inputTiming = new() { EnterMs = Offset() };
         var leaders = services.GetRequiredService<PeerTurnVolumeCache>();
         var peer = PaperDataSource.Of(gateway, "nifty");
         var nifty = await FindUnderlyingAsync(db, TradingMarketCatalog.Nifty, day, token);
@@ -138,7 +151,7 @@ internal sealed partial class MultiMarketPaperTradingService
         // Allow a short hand-off, while preserving the true opening prints in the feed.
         SensexContinuationFeed.Panel? panel;
         Dictionary<string, double[]> stocks;
-        var attempts = 0;
+        var lastOpen = end.AddMinutes(-1);
         DateTimeOffset nextQuery = default;
         var commit = decisionFeed?.PeerCommit(peer, end);
         do
@@ -162,18 +175,33 @@ internal sealed partial class MultiMarketPaperTradingService
                 closes[^1] = (double)reference.Close;
                 streamReference = reference.Generation;
             }
-            panel = feed.Snapshot(open, r);
-            stocks = leaders.Closes(open, r);
             var waitingFor = recoveryEngine?.AwaitingKey;
-            if (panel != null && panel.Prices.Values.Any(a => a[^1].Liquid) && closes[^1] > 0 &&
-                (waitingFor == null || (panel.Prices.TryGetValue(waitingFor.Value, out var selected) && selected[^1].Volume > 0)) &&
-                stocks.Values.All(a => a[^1] > 0)) break;
+            var optionsWait = feed.MissingOptions(lastOpen, waitingFor);
+            var stockWait = leaders.MissingCloses(lastOpen);
+            if (closes[^1] > 0) inputTiming.ReferenceMs ??= Offset();
+            if (optionsWait == null) inputTiming.OptionsMs ??= Offset();
+            if (stockWait == null) inputTiming.LeadersMs ??= Offset();
             var elapsed = timeProvider.GetUtcNow() - end;
-            if (elapsed.TotalSeconds >= 4 || ++attempts >= 26) break;
-            var delay = TimeSpan.FromMilliseconds(elapsed.TotalMilliseconds < 1000 ? 50 : 300);
-            if (closes[^1] <= 0 && commit != null)
+            var expired = elapsed.TotalSeconds >= 4 || inputTiming.Waits >= 25;
+            // Notifications are hints, never inputs. Recheck the actual snapshots
+            // for subscription changes, invalidations and conflicting final bars.
+            if (expired || optionsWait == null && stockWait == null && closes[^1] > 0)
             {
-                try { await commit.WaitAsync(delay, timeProvider, token); }
+                panel = feed.Snapshot(open, r);
+                stocks = leaders.Closes(open, r);
+                inputTiming.SnapshotMs = Offset();
+                if (expired || panel != null && panel.Prices.Values.Any(a => a[^1].Liquid) &&
+                    (waitingFor == null || (panel.Prices.TryGetValue(waitingFor.Value, out var selected) && selected[^1].Volume > 0)) &&
+                    stocks.Values.All(a => a[^1] > 0)) break;
+            }
+            inputTiming.Waits++;
+            var delay = TimeSpan.FromMilliseconds(elapsed.TotalMilliseconds < 1000 ? 50 : 300);
+            Task? signal = closes[^1] <= 0 ? commit : null;
+            if (stockWait != null) signal = signal == null ? stockWait : Task.WhenAny(signal, stockWait);
+            if (optionsWait != null) signal = signal == null ? optionsWait : Task.WhenAny(signal, optionsWait);
+            if (signal != null)
+            {
+                try { await signal.WaitAsync(delay, timeProvider, token); }
                 catch (TimeoutException) { /* Normal poll fallback; no additional SQL calls. */ }
             }
             else await Task.Delay(delay, timeProvider, token);

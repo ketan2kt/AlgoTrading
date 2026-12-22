@@ -21,11 +21,13 @@ public sealed class GrowwReadOnlyGateway(
     internal const string InstrumentClientName = "GrowwInstrumentMaster";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     // Groww's Live Data tier is capped at 300 requests/minute across quote/LTP/OHLC.
-    // Leave headroom for timing jitter while four index workspaces are active.
+    // Space starts across all callers. A stalled HTTP response must not hold
+    // the dispatch lock and starve the other market's closed-minute request.
     private static readonly TimeSpan MinimumApiRequestSpacing = TimeSpan.FromMilliseconds(210);
     private static readonly TimeSpan QuoteCacheLifetime = TimeSpan.FromMilliseconds(750);
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly SemaphoreSlim apiRequestGate = new(1, 1);
+    private readonly SemaphoreSlim pendingReads = new(3, 3);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> quoteGates = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CachedQuote> quoteCache = new(StringComparer.Ordinal);
     private DateTimeOffset nextApiRequestAtUtc = DateTimeOffset.MinValue;
@@ -346,22 +348,26 @@ public sealed class GrowwReadOnlyGateway(
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        await apiRequestGate.WaitAsync(cancellationToken);
+        await pendingReads.WaitAsync(cancellationToken);
         try
         {
-            var now = clock.GetUtcNow();
-            var delay = nextApiRequestAtUtc - now;
-            if (delay > TimeSpan.Zero)
-                await Task.Delay(delay, clock, cancellationToken);
-
-            var response = await httpClientFactory.CreateClient(ApiClientName)
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            nextApiRequestAtUtc = clock.GetUtcNow() + MinimumApiRequestSpacing;
-            return response;
+            Task<HttpResponseMessage> pending;
+            await apiRequestGate.WaitAsync(cancellationToken);
+            try
+            {
+                var delay = nextApiRequestAtUtc - clock.GetUtcNow();
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, clock, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                pending = httpClientFactory.CreateClient(ApiClientName)
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                nextApiRequestAtUtc = clock.GetUtcNow() + MinimumApiRequestSpacing;
+            }
+            finally { apiRequestGate.Release(); }
+            return await pending;
         }
         finally
         {
-            apiRequestGate.Release();
+            pendingReads.Release();
         }
     }
 
@@ -471,6 +477,7 @@ public sealed class GrowwReadOnlyGateway(
     public void Dispose()
     {
         apiRequestGate.Dispose();
+        pendingReads.Dispose();
         foreach (var gate in quoteGates.Values) gate.Dispose();
         GC.SuppressFinalize(this);
     }

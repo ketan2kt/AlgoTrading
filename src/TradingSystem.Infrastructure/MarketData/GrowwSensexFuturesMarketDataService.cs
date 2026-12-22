@@ -34,9 +34,39 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         if (!options.Value.Enabled) return;
         await Task.WhenAll(RunQuotesAsync(stoppingToken),
             RunCloseClockAsync(stoppingToken),
+            RunStandbyFutureAsync(stoppingToken),
             RunMinutesAsync(TradingMarketCatalog.Nifty, stoppingToken),
             RunMinutesAsync(TradingMarketCatalog.Sensex, stoppingToken));
     }
+
+    // The 15-second route warmer is too late for a sub-second handoff.
+    // One scoped read only on a missing pair, outside the timer and selected provider.
+    private async Task RunStandbyFutureAsync(CancellationToken token)
+    {
+        if (nifty == null || gateway is not PaperMarketDataGateway paper) return;
+        while (!token.IsCancellationRequested)
+        {
+            var now = timeProvider.GetUtcNow();
+            var end = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(1);
+            await Task.Delay(end.AddMilliseconds(125) - now, timeProvider, token);
+            if (nifty.StandbyFutureRequest(end) is not { } request) continue;
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromMilliseconds(750));
+                var history = await paper.ReadNativeHistoryAsync("Groww",
+                    new("NSE", "FNO", request.Symbol, end.AddMinutes(-1), end, "1minute"), timeout.Token);
+                if (!timeout.IsCancellationRequested && timeProvider.GetUtcNow() < end.AddSeconds(1) &&
+                    nifty.For("Groww").SupplyFuture(request, history))
+                    nifty.WakeStandby(end);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception error) { StandbyFailed(logger, error.GetType().Name); }
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Groww standby future unavailable ({FailureType}).")]
+    private static partial void StandbyFailed(ILogger logger, string failureType);
 
     private async Task RunQuotesAsync(CancellationToken stoppingToken)
     {
@@ -126,7 +156,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             if (!MinuteDue(market, india, out var closingBar)) continue;
             var start = new DateTimeOffset(india.Date + market.SessionStart.ToTimeSpan(), india.Offset).ToUniversalTime();
             var provider = PaperDataSource.Of(gateway, market.Code);
-            var first = fast && provider == "Upstox" &&
+            var first = fast && (provider == "Upstox" || provider == "Groww" && market == TradingMarketCatalog.Nifty) &&
                 NiftyClosedMinuteRefresh.EarlyRepair(NiftyClosedMinuteRefresh.CloseAt(now), now)
                 ? timings.Read(market.Code, provider, NiftyClosedMinuteRefresh.CloseAt(now))?.First : null;
             var missing = first is { Failure: null, ProviderMismatch: false } &&
@@ -270,6 +300,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             if (present) nifty?.CashCommitted(provider, expected.AddMinutes(1));
             return present;
         }
+        var missingFuture = provider == "Groww" ? nifty?.For("Groww").MissingFuture(expected.AddMinutes(1)) : null;
         var futures = Fetch("FNO", future.GrowwSymbol);
         // Publish the peer reference as soon as the cash insert commits.
         // Only HTTP overlaps: no simultaneous operations on the same DbContext.
@@ -281,7 +312,11 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         await importer.ImportAsync(future, history, now, token);
         var active = Current(history);
         if (active && provider == "Groww" && market == TradingMarketCatalog.Nifty)
+        {
+            if (missingFuture != null && missingFuture.Id == future.Id && missingFuture.Symbol == future.GrowwSymbol)
+                nifty?.For("Groww").SupplyFuture(missingFuture, history);
             nifty?.GrowwClosed(false, expected.AddMinutes(1));
+        }
         if (spot != null || !active)
             timings.Record(market.Code, provider, now, spot: false, saved: true, current: active);
         if (spot != null) return active && await spot;

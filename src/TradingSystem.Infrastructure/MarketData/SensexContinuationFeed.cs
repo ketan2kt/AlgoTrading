@@ -12,6 +12,9 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
     private Dictionary<string, Series> contracts = [];
     private long generation;
     private long sequence;
+    private TaskCompletionSource? pendingPanel;
+    private DateTimeOffset pendingOpen;
+    private int? pendingStrike;
     internal sealed record Binding(string Key, Instrument Instrument, int SignedStrike);
     internal sealed record Panel(long Generation, DateOnly Expiry, Dictionary<int, Binding> Contracts,
         Dictionary<int, Premium[]> Prices);
@@ -92,6 +95,40 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
                 series.Interest.GetValueOrDefault(start, series.Bars.GetValueOrDefault(start).Oi);
             series.Bars[start] = bar with { Oi = oi };
             if (series.Bars.Count > 20) series.Bars.Remove(series.Bars.Keys.Min());
+            if (pendingPanel != null && pendingOpen == start && Ready(start, pendingStrike))
+            {
+                pendingPanel.TrySetResult();
+                pendingPanel = null;
+            }
+        }
+    }
+
+    private bool Ready(DateTimeOffset start, int? strike)
+    {
+        bool liquid = false, requested = strike == null;
+        foreach (var series in contracts.Values)
+        {
+            if (!series.Bars.TryGetValue(start, out var value)) continue;
+            liquid |= value.Liquid;
+            requested |= strike == series.Contract.SignedStrike && value.Volume > 0;
+            if (liquid && requested) return true;
+        }
+        return false;
+    }
+
+    internal Task? MissingOptions(DateTimeOffset start, int? strike)
+    {
+        lock (sync)
+        {
+            if (Ready(start, strike)) return null;
+            if (pendingOpen != start || pendingStrike != strike)
+            {
+                pendingPanel?.TrySetResult();
+                pendingPanel = null;
+                pendingOpen = start;
+                pendingStrike = strike;
+            }
+            return (pendingPanel ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         }
     }
 

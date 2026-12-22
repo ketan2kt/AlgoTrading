@@ -19,8 +19,11 @@ internal sealed partial class GrowwDecisionStream(IServiceScopeFactory scopes, I
     internal async Task RunAsync(CancellationToken token)
     {
         var feed = root.For("Groww");
+        var failures = 0;
         while (!token.IsCancellationRequested)
         {
+            var started = clock.GetTimestamp();
+            var delay = TimeSpan.FromSeconds(1);
             try
             {
                 var day = DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromMinutes(330)).Date);
@@ -51,9 +54,14 @@ internal sealed partial class GrowwDecisionStream(IServiceScopeFactory scopes, I
                 }, watchdog.Token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-            catch (Exception error) { Unavailable(logger, error.GetType().Name); }
+            catch (Exception error)
+            {
+                if (clock.GetElapsedTime(started) >= TimeSpan.FromMinutes(1)) failures = 0;
+                delay = RetryDelay(error, ++failures);
+                Unavailable(logger, error.GetType().Name, delay.TotalSeconds);
+            }
             finally { Reset(feed); }
-            await Task.Delay(TimeSpan.FromSeconds(30), clock, token);
+            await Task.Delay(delay, clock, token);
         }
     }
 
@@ -101,8 +109,8 @@ internal sealed partial class GrowwDecisionStream(IServiceScopeFactory scopes, I
         feed.Receipts.Arrived(topic.Type == InstrumentType.Future ? "future" :
             topic.Market == "SENSEX" ? NiftyDecisionFeed.SensexKey : NiftyDecisionFeed.CashKey,
             received.ToUnixTimeMilliseconds() - stamp.ToUnixTimeMilliseconds());
-        if (point.Last is not > 0 || stamp > received || received - stamp > TimeSpan.FromSeconds(2)) return false;
-        if (kind == "index" && topic.Type == InstrumentType.Index)
+        if (stamp > received || received - stamp > TimeSpan.FromSeconds(2)) return false;
+        if (kind == "index" && topic.Type == InstrumentType.Index && point.Last is > 0)
         {
             var key = topic.Market == "SENSEX" ? NiftyDecisionFeed.SensexKey : NiftyDecisionFeed.CashKey;
             feed.Print(key, stamp, received, point.Last.Value, null);
@@ -110,11 +118,17 @@ internal sealed partial class GrowwDecisionStream(IServiceScopeFactory scopes, I
             return true;
         }
         if (kind != "price" || topic.Type != InstrumentType.Future || topic.Market != "NIFTY" ||
-            point.Volume is not > 0 or > long.MaxValue || decimal.Truncate(point.Volume.Value) != point.Volume) return false;
-        feed.Print("NSE_FO|" + topic.ExchangeToken, stamp, received, point.Last.Value, (long)point.Volume.Value);
-        return true;
+            topic.Exchange != "NSE" || topic.Segment != "FNO") return false;
+        long? total = point.Volume is > 0 and <= long.MaxValue && decimal.Truncate(point.Volume.Value) == point.Volume
+            ? (long)point.Volume.Value : null;
+        return feed.GrowwFuture("NSE_FO|" + topic.ExchangeToken, stamp, received, point.Last, total);
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Groww decision prices unavailable ({FailureType}); independent retry in 30s.")]
-    private static partial void Unavailable(ILogger logger, string failureType);
+    internal static TimeSpan RetryDelay(Exception error, int failures) =>
+        error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests or
+            System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized } or UnauthorizedAccessException
+            ? TimeSpan.FromSeconds(30) : UpstoxIndexStreamingService.RetryDelay(failures);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Groww decision prices unavailable ({FailureType}); independent retry in {DelaySeconds}s.")]
+    private static partial void Unavailable(ILogger logger, string failureType, double delaySeconds);
 }

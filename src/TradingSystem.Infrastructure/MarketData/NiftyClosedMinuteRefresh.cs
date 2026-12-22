@@ -1,7 +1,7 @@
 namespace TradingSystem.Infrastructure.MarketData;
 
 // One initial attempt and one normal retry per minute/provider. The live
-// reader may request a single early repair for an unpublished Upstox bar.
+// reader may request a single early repair for an unpublished native bar.
 internal sealed class NiftyClosedMinuteRefresh(int retrySeconds = 15, int firstAttemptMs = 1000)
 {
     private DateTimeOffset minute;
@@ -35,7 +35,7 @@ internal sealed class NiftyClosedMinuteRefresh(int retrySeconds = 15, int firstA
             providers.Clear();
         }
         if (!providers.TryGetValue(provider, out current)) providers[provider] = current = new();
-        if (repairMissing && provider == "Upstox" && !current.Done && current.Count == 1 &&
+        if (repairMissing && provider is ("Upstox" or "Groww") && !current.Done && current.Count == 1 &&
             !current.Early && EarlyRepair(current.First, now))
         {
             current.Early = true;

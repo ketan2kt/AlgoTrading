@@ -46,6 +46,8 @@ public static class DependencyInjection
             .AddOptions<DatabaseInitializationOptions>()
             .Bind(configuration.GetSection(DatabaseInitializationOptions.SectionName));
         services.AddHostedService<DatabaseInitializationService>();
+        // Start acquiring the read-only socket lease as soon as the DB is ready.
+        services.AddHostedService<UpstoxIndexStreamingService>();
         services
             .AddIdentity<ApplicationUser, IdentityRole<Guid>>(options =>
             {
@@ -219,7 +221,6 @@ public static class DependencyInjection
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(static _ => true);
         services.AddSingleton<GrowwDecisionStream>();
-        services.AddHostedService<UpstoxIndexStreamingService>();
         services.AddHostedService<WorkspaceValuationWorker>();
         services.AddSingleton<PositionLifecycleGate>();
         services.AddSingleton<UpstoxPaperDataClient>();

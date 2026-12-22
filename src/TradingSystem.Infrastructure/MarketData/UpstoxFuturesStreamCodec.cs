@@ -12,9 +12,16 @@ internal static partial class UpstoxIndexStreamCodec
         var stamp = Number(frame.Span, 3);
         var lead = stamp - arrival.ToUnixTimeMilliseconds();
         if (lead is <= 0 or > 100) return arrival;
-        var remaining = stamp - clock.GetUtcNow().ToUnixTimeMilliseconds();
-        if (remaining is > 0 and <= 100)
+        // Timers can wake just before the wall clock rolls into the requested
+        // millisecond. Retry only the remainder within the same 100ms budget.
+        var began = clock.GetTimestamp();
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var remaining = stamp - clock.GetUtcNow().ToUnixTimeMilliseconds();
+            var budget = 100L - (long)clock.GetElapsedTime(began).TotalMilliseconds;
+            if (remaining <= 0 || remaining > budget) break;
             await Task.Delay(TimeSpan.FromMilliseconds(remaining), clock, token);
+        }
         token.ThrowIfCancellationRequested();
         return clock.GetUtcNow(); // ObserveMinutes still rejects any remaining clock lead.
     }

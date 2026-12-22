@@ -19,37 +19,57 @@ internal sealed class WorkspaceIndexStreamOwner(LivePriceStreamLease storage) : 
 internal sealed partial class UpstoxIndexStreamingService(IUpstoxIndexStreamTransport transport,
     IWorkspaceIndexStreamOwner owner, IConfiguration configuration, IOptions<LiveNiftyOptions> options,
     WorkspaceIndexQuoteCache quotes, TimeProvider clock, ILogger<UpstoxIndexStreamingService> logger,
-    GrowwDecisionStream? primary = null) : BackgroundService
+    GrowwDecisionStream? primary = null, IHostApplicationLifetime? lifetime = null) : BackgroundService
 {
-    internal static bool Enabled(IConfiguration configuration, LiveNiftyOptions options) => options.Enabled &&
-        !ReplayRecorderHosting.IsRecorder(configuration) && configuration["ReplayBackup:Host"] == "Website" &&
+    internal static bool WebsiteEnabled(IConfiguration configuration, LiveNiftyOptions options) => options.Enabled &&
+        !ReplayRecorderHosting.IsRecorder(configuration) && configuration["ReplayBackup:Host"] == "Website";
+    internal static bool Enabled(IConfiguration configuration, LiveNiftyOptions options) =>
+        WebsiteEnabled(configuration, options) &&
         !string.IsNullOrWhiteSpace(configuration["ReplayBackup:UpstoxAnalyticsToken"]);
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteAsync(CancellationToken serviceToken)
     {
-        if (!Enabled(configuration, options.Value)) return;
+        if (!WebsiteEnabled(configuration, options.Value) || primary == null && !Enabled(configuration, options.Value)) return;
+        // Do not wait for every other hosted worker to drain before releasing the lease.
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(serviceToken, lifetime?.ApplicationStopping ?? default);
+        var stoppingToken = shutdown.Token;
+        var failures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
             var local = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5));
+            var delay = TimeSpan.FromSeconds(30);
             if (local.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
                 local.TimeOfDay >= new TimeSpan(9, 15, 0) && local.TimeOfDay < new TimeSpan(15, 30, 0))
             {
-                var remaining = new DateTimeOffset(local.Date.AddHours(15.5), local.Offset) - clock.GetUtcNow();
+                var remaining = new TimeSpan(15, 30, 0) - local.TimeOfDay;
                 using var end = new CancellationTokenSource(remaining, clock);
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, end.Token);
                 try
                 {
                     await owner.RunAsync(RunStreamsAsync, session.Token);
+                    failures = 0;
+                    delay = TimeSpan.FromSeconds(1);
                 }
                 catch (OperationCanceledException) when (session.IsCancellationRequested) { }
-                catch (Exception error) { Failed(logger, error.GetType().Name, 30); }
+                catch (Exception error)
+                {
+                    delay = error is Azure.RequestFailedException { Status: 401 or 403 or 429 }
+                        ? TimeSpan.FromSeconds(30) : RetryDelay(++failures);
+                    Failed(logger, error.GetType().Name, delay.TotalSeconds);
+                }
             }
-            await Task.Delay(TimeSpan.FromSeconds(30), clock, stoppingToken);
+            else if (local.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
+                local.TimeOfDay < new TimeSpan(9, 15, 0) && local.TimeOfDay > new TimeSpan(9, 14, 30))
+                delay = new TimeSpan(9, 15, 0) - local.TimeOfDay;
+            if (stoppingToken.IsCancellationRequested) return;
+            try { await Task.Delay(delay, clock, stoppingToken); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
         }
     }
     // Both feeds share the website ownership lease, not a socket or retry loop.
     private Task RunStreamsAsync(CancellationToken token) =>
-        primary == null ? RunOwnedAsync(token) : Task.WhenAll(RunOwnedAsync(token), primary.RunAsync(token));
+        Task.WhenAll(Enabled(configuration, options.Value) ? RunOwnedAsync(token) : Task.CompletedTask,
+            primary?.RunAsync(token) ?? Task.CompletedTask);
 
     internal async Task RunOwnedAsync(CancellationToken token)
     {

@@ -67,15 +67,24 @@ internal sealed partial class TradingEngineEvidenceRecorder(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Daily analysis latency queue full; slow cycle remains in server logs only.")]
     private static partial void LogLatencyQueueFull(ILogger logger);
 
+    internal static bool InRecordingWindow(DateTimeOffset atUtc, string engine, string phase, string status)
+    {
+        if (status is "Disabled" or "Faulted") return true;
+        var local = atUtc.ToOffset(TimeSpan.FromHours(5.5));
+        // The final delivery measurement is deliberately sampled one second
+        // after the close. This exception affects only that diagnostic event.
+        var last = engine == "latency" && phase == "IndexDelivery" && status == "MinuteBoundary"
+            ? new TimeOnly(15, 30, 5) : new TimeOnly(15, 30);
+        var time = TimeOnly.FromDateTime(local.DateTime);
+        return local.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
+            time >= new TimeOnly(9, 0) && time <= last;
+    }
+
     public async Task RecordAsync(string market, string engine, string phase,
         string status, string reason, DateTimeOffset atUtc, object evidence,
         CancellationToken token)
     {
-        var local = atUtc.ToOffset(TimeSpan.FromHours(5.5));
-        if (status is not ("Disabled" or "Faulted") &&
-            (local.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
-             TimeOnly.FromDateTime(local.DateTime) < new TimeOnly(9, 0) ||
-             TimeOnly.FromDateTime(local.DateTime) > new TimeOnly(15, 30))) return;
+        if (!InRecordingWindow(atUtc, engine, phase, status)) return;
         var key = market + ":" + engine;
         var signature = phase + ":" + status + ":" + reason;
         await using var lane = await EnterCaptureLaneAsync(market, engine, token);

@@ -10,6 +10,9 @@ namespace TradingSystem.Infrastructure.MarketData;
 // Keep its identity during rolling updates; this service never reads or publishes quote archives.
 internal sealed class LivePriceStreamLease(IConfiguration configuration, TimeProvider clock)
 {
+    internal static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan RenewEvery = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SafetyDeadline = Lifetime - TimeSpan.FromSeconds(6);
     internal static Uri ValidateContainerUri(string value)
     {
         var uri = new Uri(value, UriKind.Absolute);
@@ -24,17 +27,31 @@ internal sealed class LivePriceStreamLease(IConfiguration configuration, TimePro
     {
         var address = configuration["LivePrices:LeaseContainerUri"] ?? configuration["ReplayStorage:ContainerUri"];
         if (string.IsNullOrWhiteSpace(address)) throw new InvalidOperationException("Live price lease storage is not configured.");
-        var container = new BlobContainerClient(ValidateContainerUri(address), new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned));
+        var settings = new BlobClientOptions();
+        settings.Retry.MaxRetries = 0; // Back off in our bounded ownership loop, not inside the SDK.
+        settings.Retry.NetworkTimeout = TimeSpan.FromSeconds(5);
+        var container = new BlobContainerClient(ValidateContainerUri(address),
+            new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned), settings);
         var blob = container.GetBlobClient("upstox-index-display-owner.json");
-        try { await blob.UploadAsync(BinaryData.FromString("{}"), overwrite: false, token); }
-        catch (RequestFailedException error) when (error.Status is 409 or 412) { }
         var lease = blob.GetBlobLeaseClient();
-        if (!await AcquireDuringHandoffAsync(
-            async ct => { await lease.AcquireAsync(TimeSpan.FromSeconds(60), cancellationToken: ct); },
-            clock, token)) return;
+        long requested = 0;
+        async Task Acquire(CancellationToken ct)
+        {
+            requested = clock.GetTimestamp();
+            try { await lease.AcquireAsync(Lifetime, cancellationToken: ct); }
+            catch (RequestFailedException error) when (error.Status == 404 && error.ErrorCode == "BlobNotFound")
+            {
+                try { await blob.UploadAsync(BinaryData.FromString("{}"), overwrite: false, ct); }
+                catch (RequestFailedException conflict) when (conflict.Status is 409 or 412) { }
+                requested = clock.GetTimestamp();
+                await lease.AcquireAsync(Lifetime, cancellationToken: ct);
+            }
+        }
+        if (!await AcquireDuringHandoffAsync(Acquire, clock, token)) return;
         await RunWhileOwnedAsync(display,
             async renewalToken => { await lease.RenewAsync(cancellationToken: renewalToken); },
-            async releaseToken => { await lease.ReleaseAsync(cancellationToken: releaseToken); }, clock, token);
+            async releaseToken => { await lease.ReleaseAsync(cancellationToken: releaseToken); }, clock, token,
+            requestedAt: requested);
     }
 
     // During a rolling restart the outgoing owner may still be shutting down.
@@ -58,13 +75,16 @@ internal sealed class LivePriceStreamLease(IConfiguration configuration, TimePro
 
     internal static async Task RunWhileOwnedAsync(Func<CancellationToken, Task> capture,
         Func<CancellationToken, Task> renew, Func<CancellationToken, Task> release, TimeProvider clock, CancellationToken token,
-        Action<string, Exception?, TimeSpan>? report = null)
+        Action<string, Exception?, TimeSpan>? report = null, long? requestedAt = null)
     {
         using var owner = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var confirmedAt = clock.GetUtcNow();
+        // Use the request start, not the acknowledgement: a delayed response is
+        // not a fresh lease. Wall-clock corrections must not extend ownership.
+        var confirmedAt = requestedAt ?? clock.GetTimestamp();
+        TimeSpan Age() => clock.GetElapsedTime(confirmedAt);
         // Start the lease clock before any synchronous capture preparation.
         var renewal = RenewAsync();
-        var work = CaptureAsync();
+        var work = Age() < SafetyDeadline && !owner.IsCancellationRequested ? CaptureAsync() : Task.CompletedTask;
         try
         {
             var completed = await Task.WhenAny(work, renewal);
@@ -72,7 +92,7 @@ internal sealed class LivePriceStreamLease(IConfiguration configuration, TimePro
         }
         finally
         {
-            report?.Invoke("stopping", null, clock.GetUtcNow() - confirmedAt);
+            report?.Invoke("stopping", null, Age());
             await owner.CancelAsync();
             try
             {
@@ -91,35 +111,33 @@ internal sealed class LivePriceStreamLease(IConfiguration configuration, TimePro
 
         async Task RenewAsync()
         {
-            var delay = TimeSpan.FromSeconds(15);
+            var delay = RenewEvery - Age();
             while (!owner.IsCancellationRequested)
             {
-                await Task.Delay(delay, clock, owner.Token);
-                var elapsed = clock.GetUtcNow() - confirmedAt;
-                var remaining = TimeSpan.FromSeconds(45) - elapsed;
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, clock, owner.Token);
+                var remaining = SafetyDeadline - Age();
                 if (remaining <= TimeSpan.Zero)
                     throw new TimeoutException("Backup lease safety deadline exceeded.");
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
-                var budget = remaining < TimeSpan.FromSeconds(5) ? remaining : TimeSpan.FromSeconds(5);
+                var budget = remaining < TimeSpan.FromSeconds(3) ? remaining : TimeSpan.FromSeconds(3);
+                var requested = clock.GetTimestamp();
                 try
                 {
                     await renew(deadline.Token).WaitAsync(budget, clock, owner.Token);
-                    confirmedAt = clock.GetUtcNow();
-                    if (delay != TimeSpan.FromSeconds(15)) report?.Invoke("recovered", null, TimeSpan.Zero);
-                    delay = TimeSpan.FromSeconds(15);
+                    if (Age() >= SafetyDeadline) throw new TimeoutException("Delayed lease renewal.");
+                    confirmedAt = requested;
+                    delay = RenewEvery - Age();
                 }
                 catch (Exception error) when (!owner.IsCancellationRequested && IsTransientLeaseFailure(error))
                 {
-                    elapsed = clock.GetUtcNow() - confirmedAt;
+                    var elapsed = Age();
                     report?.Invoke("renewal-retry", error, elapsed);
-                    // Retry only while the previously acknowledged 60s lease is
-                    // still ours. Stop 15s early; never continue on actual loss.
-                    if (elapsed >= TimeSpan.FromSeconds(43)) throw;
-                    delay = TimeSpan.FromSeconds(2);
+                    if (elapsed >= SafetyDeadline - TimeSpan.FromSeconds(1)) throw;
+                    delay = TimeSpan.FromSeconds(1);
                 }
                 catch (Exception error) when (!owner.IsCancellationRequested)
                 {
-                    report?.Invoke("renewal-lost", error, clock.GetUtcNow() - confirmedAt);
+                    report?.Invoke("renewal-lost", error, Age());
                     throw;
                 }
                 finally { await deadline.CancelAsync(); }
