@@ -132,7 +132,14 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
         {
             subscriptionsStop.Cancel();
             try { await subscriptions; } catch (OperationCanceledException) when (subscriptionsStop.IsCancellationRequested) { }
-            finally { minutes?.Reset(); continuation?.Disconnect(); nifty?.Bind(null); }
+            finally
+            {
+                minutes?.Reset();
+                continuation?.Disconnect();
+                nifty?.Bind(null);
+                nifty?.ResetSensex();
+                leaders?.ResetPrints();
+            }
         }
     }
 
@@ -240,6 +247,7 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 {
                     var keys = group.ToArray();
                     if (group.Key == "full") nifty?.Bind(niftyFuture);
+                    if (group.Contains(NiftyDecisionFeed.SensexKey)) nifty?.ResetSensex();
                     await Send("unsub", keys, group.Key);
                     await Send("sub", keys, group.Key);
                 }

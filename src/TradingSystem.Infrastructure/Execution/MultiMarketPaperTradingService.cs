@@ -26,7 +26,8 @@ internal sealed partial class MultiMarketPaperTradingService(
     TimeProvider timeProvider,
     LiveExecutionWakeSignal liveWakeSignal,
     TradingEngineEvidenceRecorder evidenceRecorder,
-    ILogger<MultiMarketPaperTradingService> logger, ProtectionQuoteCache? protectionQuotes = null) : BackgroundService
+    ILogger<MultiMarketPaperTradingService> logger, ProtectionQuoteCache? protectionQuotes = null,
+    NiftyDecisionFeed? decisionFeed = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private readonly ConcurrentDictionary<string, DateTimeOffset> lastEvaluated = new(StringComparer.OrdinalIgnoreCase);
@@ -132,7 +133,8 @@ internal sealed partial class MultiMarketPaperTradingService(
                         (long)slowest.Elapsed.TotalMilliseconds);
                 }
             }
-        }, stoppingToken);
+        }, stoppingToken, market == TradingMarketCatalog.Sensex && decisionFeed != null
+            ? decisionFeed.WaitSensexAsync : null);
     }
 
     // Position protection must not wait for candle research or entry decisions to finish.
@@ -259,6 +261,8 @@ internal sealed partial class MultiMarketPaperTradingService(
                 (market.InstrumentType != InstrumentType.Index || value.OpenTimeUtc >= sessionStartUtc))
             .OrderByDescending(value => value.OpenTimeUtc).Take(market.InstrumentType == InstrumentType.Index ? 600 : 90)
             .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
+        var streamGeneration = market == TradingMarketCatalog.Sensex && interval == 60 && candleSource == "Upstox"
+            ? decisionFeed?.CompleteSensex(underlying.Id, candles, NiftyClosedMinuteRefresh.CloseAt(now)) : null;
         if (candles.Count < (market.InstrumentType == InstrumentType.Index ? 12 : 21))
         {
             await evidenceRecorder.RecordAsync(market.Code, "regular", "CompletedCandles", "WarmingUp",
@@ -316,9 +320,12 @@ internal sealed partial class MultiMarketPaperTradingService(
             }
         }
         entryTimings[market.Code].Enter("EvidencePersistence");
+        var evaluation = timeProvider.GetUtcNow();
         await evidenceRecorder.RecordAsync(market.Code, "regular", "CompletedCandles", "Evaluating",
-            "Evaluating a new completed candle.", now,
+            $"Evaluating completed candle {latest.OpenTimeUtc:O}.", evaluation,
             new { latest.OpenTimeUtc, latest.Close, interval, count = candles.Count,
+                closeToEvaluationMs = (long)(evaluation - latest.OpenTimeUtc.AddSeconds(interval)).TotalMilliseconds,
+                streamMinute = streamGeneration.HasValue, source = candleSource,
                 lots = lotConfiguration.ForMarket(market.Code) }, cancellationToken);
         lastEvaluated[market.Code] = latest.OpenTimeUtc;
         entryTimings[market.Code].Enter("StrategyAndConfirmation");
@@ -406,7 +413,12 @@ internal sealed partial class MultiMarketPaperTradingService(
             if (interval == 60)
             {
                 (selection, recovery) = await SelectRecoveryAsync(db, scope.ServiceProvider, priceBars, today,
-                    latest.Source, marketStateV2!.Confidence, hasActivePosition, cancellationToken);
+                    latest.Source, marketStateV2!.Confidence, hasActivePosition, cancellationToken, streamGeneration);
+                var selectedAt = timeProvider.GetUtcNow();
+                await evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection", "SelectionCompleted",
+                    $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}", selectedAt,
+                    new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
+                        streamMinute = streamGeneration.HasValue, source = candleSource, streamReference }, cancellationToken);
             }
             else
             {

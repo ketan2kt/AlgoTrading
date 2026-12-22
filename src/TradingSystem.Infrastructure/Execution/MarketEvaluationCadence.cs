@@ -11,13 +11,28 @@ internal static class MarketEvaluationCadence
            now >= at.AddSeconds(intervalSeconds) && now < at.AddSeconds(2d * intervalSeconds);
 
     internal static async Task RunAsync(TimeProvider clock, TimeSpan interval,
-        Func<CancellationToken, Task> cycle, CancellationToken token)
+        Func<CancellationToken, Task> cycle, CancellationToken token,
+        Func<CancellationToken, ValueTask<bool>>? wake = null)
     {
         using var timer = new PeriodicTimer(interval, clock);
+        Task<bool>? tick = null, signal = null;
         while (!token.IsCancellationRequested)
         {
             await cycle(token);
-            if (!await timer.WaitForNextTickAsync(token)) return;
+            tick ??= timer.WaitForNextTickAsync(token).AsTask();
+            if (wake != null)
+            {
+                signal ??= wake(token).AsTask();
+                await Task.WhenAny(tick, signal);
+                if (signal.IsCompleted)
+                {
+                    if (!await signal) return;
+                    signal = null;
+                }
+                if (!tick.IsCompleted) continue;
+            }
+            if (!await tick) return;
+            tick = null;
         }
     }
 }

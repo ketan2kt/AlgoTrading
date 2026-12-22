@@ -18,6 +18,7 @@ internal sealed partial class MultiMarketPaperTradingService
     private SensexContinuationEngine? recoveryEngine;
     private SensexContinuationFeed.Binding? confirmedContract;
     private readonly CloseRecoveryGate closeRecovery = new();
+    private long? streamReference;
 
     // Only after the normal first import, and only for one missing completed
     // minute. The shared gate bounds retries even if the preferred route flips.
@@ -85,6 +86,8 @@ internal sealed partial class MultiMarketPaperTradingService
     internal sealed record RecoveryWatch(SensexContinuationFeed Feed, SensexContinuationFeed.Panel Panel,
         SensexContinuationFeed.Binding Binding, SensexContinuationEngine Engine, EntryPlan Plan)
     {
+        internal long? IndexVersion { get; init; }
+        internal long? PeerVersion { get; init; }
         internal Instrument Contract => Binding.Instrument;
         internal SensexEntrySelection Select(decimal confidence)
         {
@@ -103,8 +106,9 @@ internal sealed partial class MultiMarketPaperTradingService
 
     private async Task<(SensexEntrySelection Selection, RecoveryWatch? Watch)> SelectRecoveryAsync(
         TradingDbContext db, IServiceProvider services, StrategyPriceBar[] bars, DateOnly day, string source,
-        decimal confidence, bool occupied, CancellationToken token)
+        decimal confidence, bool occupied, CancellationToken token, long? streamGeneration = null)
     {
+        streamReference = null;
         const string id = SensexContinuationEngine.Strategy;
         static (SensexEntrySelection, RecoveryWatch?) Skip(string reason) =>
             (new(new(null, 0, id, [reason]), false, false, null, null), null);
@@ -135,14 +139,22 @@ internal sealed partial class MultiMarketPaperTradingService
         SensexContinuationFeed.Panel? panel;
         Dictionary<string, double[]> stocks;
         var attempts = 0;
+        DateTimeOffset nextQuery = default;
         do
         {
-            if (closes[^1] <= 0)
+            if (closes[^1] <= 0 && timeProvider.GetUtcNow() >= nextQuery)
             {
                 var rows = await db.Candles.AsNoTracking().Where(c => c.InstrumentId == nifty.Id &&
                     c.IntervalSeconds == 60 && c.Source == peer && c.OpenTimeUtc >= earliest && c.OpenTimeUtc < end)
                     .Select(c => new { c.OpenTimeUtc, c.Close }).ToArrayAsync(token);
                 foreach (var row in rows) closes[(int)(row.OpenTimeUtc - open).TotalMinutes] = (double)row.Close;
+                nextQuery = timeProvider.GetUtcNow().AddMilliseconds(300);
+            }
+            if (peer == "Upstox" && closes[^1] <= 0 && closes[^2] > 0 &&
+                decisionFeed?.Reference(end) is { } reference)
+            {
+                closes[^1] = (double)reference.Close;
+                streamReference = reference.Generation;
             }
             panel = feed.Snapshot(open, r);
             stocks = leaders.Closes(open, r);
@@ -150,9 +162,14 @@ internal sealed partial class MultiMarketPaperTradingService
             if (panel != null && panel.Prices.Values.Any(a => a[^1].Liquid) && closes[^1] > 0 &&
                 (waitingFor == null || (panel.Prices.TryGetValue(waitingFor.Value, out var selected) && selected[^1].Volume > 0)) &&
                 stocks.Values.All(a => a[^1] > 0)) break;
-            if (++attempts >= 6 || timeProvider.GetUtcNow() >= end.AddSeconds(4)) break;
-            await Task.Delay(TimeSpan.FromMilliseconds(300), timeProvider, token);
+            var elapsed = timeProvider.GetUtcNow() - end;
+            if (elapsed.TotalSeconds >= 4 || ++attempts >= 18) break;
+            await Task.Delay(TimeSpan.FromMilliseconds(elapsed.TotalMilliseconds < 600 ? 50 : 300), timeProvider, token);
         } while (true);
+        if (streamGeneration is { } generation && decisionFeed?.CurrentSensex(generation) != true ||
+            streamReference is { } version && decisionFeed?.Current(version) != true ||
+            PaperDataSource.Of(gateway, "sensex") != source)
+            return Skip("Index feed changed while collecting the closing minute.");
         if (closes[^1] <= 0 || PaperDataSource.Of(gateway, "nifty") != peer)
             return Skip("The matching closed Nifty reference candle is unavailable.");
         if (stocks.Values.All(a => a[^1] <= 0)) return Skip("No closed constituent prices for this minute.");
@@ -181,7 +198,8 @@ internal sealed partial class MultiMarketPaperTradingService
             return Skip("Selected Sensex contract changed between signal and entry.");
         }
         confirmedContract = null;
-        var watch = new RecoveryWatch(feed, panel, binding, recoveryEngine, plan);
+        var watch = new RecoveryWatch(feed, panel, binding, recoveryEngine, plan)
+            { IndexVersion = streamGeneration, PeerVersion = streamReference };
         return (watch.Select(confidence), watch);
     }
 
@@ -193,6 +211,8 @@ internal sealed partial class MultiMarketPaperTradingService
             (p.Status == "Active" || p.OpenedAtUtc >= watch.Plan.Start || p.ClosedAtUtc >= watch.Plan.Start), token);
         var now = timeProvider.GetUtcNow();
         return !latest && lots.SensexLots == configuredLots && !degradedManagement.ContainsKey("sensex") &&
+            (watch.IndexVersion is not { } iv || decisionFeed?.CurrentSensex(iv) == true) &&
+            (watch.PeerVersion is not { } pv || decisionFeed?.Current(pv) == true) &&
             recoverySession is { } session && session.Source == PaperDataSource.Of(gateway, "sensex") &&
             session.Peer == PaperDataSource.Of(gateway, "nifty") &&
             IndexEntryWindowPolicy.AllowsEntry(TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, IndiaTimeZone).DateTime),

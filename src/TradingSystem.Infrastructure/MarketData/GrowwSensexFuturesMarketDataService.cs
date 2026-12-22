@@ -7,6 +7,7 @@ using TradingSystem.Application.Broker;
 using TradingSystem.Application.MarketData;
 using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure.Broker.Groww;
+using TradingSystem.Infrastructure.Diagnostics;
 using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.MarketData;
@@ -23,7 +24,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     IOptions<LiveNiftyOptions> options,
     TimeProvider timeProvider,
     ILogger<GrowwSensexFuturesMarketDataService> logger, NativeMinuteTimings timings,
-    SensexMinuteCache? minutes = null, NiftyDecisionFeed? nifty = null) : BackgroundService
+    SensexMinuteCache? minutes = null, NiftyDecisionFeed? nifty = null,
+    TradingEngineEvidenceRecorder? recorder = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
@@ -31,6 +33,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     {
         if (!options.Value.Enabled) return;
         await Task.WhenAll(RunQuotesAsync(stoppingToken),
+            RunCloseClockAsync(stoppingToken),
             RunMinutesAsync(TradingMarketCatalog.Nifty, stoppingToken),
             RunMinutesAsync(TradingMarketCatalog.Sensex, stoppingToken));
     }
@@ -78,11 +81,32 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             .ProcessAsync(observation, cancellationToken, aggregateCandles: false);
     }
 
+    // No network, DB query or busy wait on the boundary. Snapshot independently
+    // from both history loops, even if a provider is still serving the last request.
+    private async Task RunCloseClockAsync(CancellationToken token)
+    {
+        if (nifty == null) return;
+        while (!token.IsCancellationRequested)
+        {
+            var now = timeProvider.GetUtcNow();
+            var close = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(1);
+            await Task.Delay(close.AddMilliseconds(50) - now, timeProvider, token);
+            if (!MinuteDue(TradingMarketCatalog.Sensex, TimeZoneInfo.ConvertTime(close, IndiaTimeZone), out _)) continue;
+            nifty.Pulse();
+            var until = close.AddSeconds(1) - timeProvider.GetUtcNow();
+            if (until > TimeSpan.Zero) await Task.Delay(until, timeProvider, token);
+            if (recorder != null)
+                await recorder.RecordAsync("nifty", "latency", "IndexDelivery", "MinuteBoundary",
+                    $"Nifty and Sensex inputs at {close:O}.", timeProvider.GetUtcNow(),
+                    nifty.DeliverySnapshot(close), token);
+        }
+    }
+
     // Neither a slow quote request nor another index should consume the 12s decision window.
     // The timer only checks the in-memory gate; no per-second database or broker polling.
     private async Task RunMinutesAsync(TradingMarketDefinition market, CancellationToken token)
     {
-        var fast = market == TradingMarketCatalog.Nifty && nifty != null;
+        var fast = nifty != null;
         var gate = new NiftyClosedMinuteRefresh(retrySeconds: 4, firstAttemptMs: fast ? 50 : 1000);
         var bootstrapped = new Dictionary<string, DateOnly>(StringComparer.Ordinal);
         // The shorter tick inspects the in-memory gate only. Keep the existing
@@ -132,7 +156,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                     && PaperDataSource.Of(gateway, market.Code) == provider)
                 {
                     gate.Confirm();
-                    if (fast) nifty!.Stored(provider, NiftyClosedMinuteRefresh.CloseAt(now));
+                    if (market == TradingMarketCatalog.Nifty) nifty?.Stored(provider, NiftyClosedMinuteRefresh.CloseAt(now));
                     if (bootstrap) bootstrapped[provider] = day;
                 }
             }
@@ -208,6 +232,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 complete = Current(cash);
                 timings.Record(market.Code, provider, now, spot: true, saved: true, current: complete);
             }
+            if (complete) nifty?.SensexStored(provider, expected.AddMinutes(1));
             if (future?.GrowwSymbol is null)
             {
                 timings.Failed(market.Code, provider, now, "MissingFuturesInstrument");

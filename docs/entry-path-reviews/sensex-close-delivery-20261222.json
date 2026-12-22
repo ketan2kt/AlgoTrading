@@ -1,0 +1,50 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-19T20:06:44.5358336+00:00",
+  "market": "sensex",
+  "from": "2026-12-16",
+  "to": "2026-12-18",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 17,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 17,
+  "sessions": [
+    {
+      "Date": "2026-12-16",
+      "RegularEntries": 9
+    },
+    {
+      "Date": "2026-12-17",
+      "RegularEntries": 5
+    },
+    {
+      "Date": "2026-12-18",
+      "RegularEntries": 3
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 12,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex controlled early pullback",
+      "count": 3,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex directional pullback participation",
+      "count": 1,
+      "removed": false
+    },
+    {
+      "strategy": "Sensex persistent directional thesis",
+      "count": 1,
+      "removed": false
+    }
+  ],
+  "limitation": "Reuse of sensex-recovery-timing-20261219 route inventory. No strategies removed by this release. Earlier receipt and differences between exchange history and stream-built minutes may change entry decisions. The inventory is not evidence of individual signals, fills, or profitability."
+}

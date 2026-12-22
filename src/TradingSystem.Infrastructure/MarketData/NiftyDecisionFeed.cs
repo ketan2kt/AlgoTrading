@@ -4,9 +4,8 @@ using TradingSystem.Domain.Trading;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-// One consumer, the existing serial Nifty lane. Only completed native minutes
-// can supply OHLC. A price event alone cannot create or revise a candle.
-internal sealed class NiftyDecisionFeed(TimeProvider clock, PaperDataSource? routing = null)
+// One consumer per entry lane. A lone price never constitutes a candle.
+internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSource? routing = null)
 {
     internal static readonly string CashKey = UpstoxReplayBackupCapture.IndexKey("NIFTY")!;
     private readonly Lock sync = new();
@@ -77,6 +76,8 @@ internal sealed class NiftyDecisionFeed(TimeProvider clock, PaperDataSource? rou
     private void ResetCore()
     {
         generation++;
+        indexWindow.Reset();
+        futureWindow.Reset();
         futureKey = null;
         futureId = Guid.Empty;
         notified = default;
@@ -136,11 +137,6 @@ internal sealed class NiftyDecisionFeed(TimeProvider clock, PaperDataSource? rou
     }
 
 
-    private bool ClosedPair(DateTimeOffset now) =>
-        cashBar is { Confirmed: true, Conflict: false } && futureBar is { Confirmed: true, Conflict: false } &&
-        cashBar.Start == futureBar.Start && cashBar.Start.AddMinutes(1) == NiftyClosedMinuteRefresh.CloseAt(now) &&
-        now - cashBar.Start.AddMinutes(1) <= SensexMinuteCache.Deadline;
-
     private void CheckReady()
     {
         var now = clock.GetUtcNow();
@@ -171,7 +167,7 @@ internal sealed class NiftyDecisionFeed(TimeProvider clock, PaperDataSource? rou
     {
         lock (sync)
             return routing is { Source: "Groww" } && routing.IsReady("NIFTY", "Upstox") &&
-                ClosedPair(now) && Usable(spot, now) && spot!.SourceTimestampUtc >= cashBar!.Start.AddMinutes(1);
+                ClosedPair(now) && Usable(spot, now) && spot!.SourceTimestampUtc >= NiftyClosedMinuteRefresh.CloseAt(now);
     }
 
     // Overlay only a missing, fully closed pair in the current decision's detached
@@ -181,17 +177,19 @@ internal sealed class NiftyDecisionFeed(TimeProvider clock, PaperDataSource? rou
         lock (sync)
         {
             var now = clock.GetUtcNow();
-            if (futureId != selectedFuture || futureKey == null || !ClosedPair(now) || !Usable(spot, now) ||
-                spot!.SourceTimestampUtc < cashBar!.Start.AddMinutes(1)) return null;
-            var latest = cashBar.Start;
+            if (futureId != selectedFuture || futureKey == null || !Usable(spot, now) ||
+                Closed(cashBar, indexWindow, now) is not { } index ||
+                Closed(futureBar, futureWindow, now) is not { } contract ||
+                spot!.SourceTimestampUtc < index.Start.AddMinutes(1)) return null;
+            var latest = index.Start;
             bool Valid(List<Candle> rows, Guid id, Bar expected, bool volume) =>
                 rows.Count > 0 && rows[^1].InstrumentId == id && rows[^1].Source == "Upstox" &&
                 rows[^1].IntervalSeconds == 60 && rows[^1].IsValid &&
                 (rows[^1].OpenTimeUtc == latest.AddMinutes(-1) || expected.Matches(rows[^1], volume));
-            if (!Valid(cash, indexId, cashBar, false) || !Valid(futures, selectedFuture, futureBar!, true) ||
+            if (!Valid(cash, indexId, index, false) || !Valid(futures, selectedFuture, contract, true) ||
                 cash[^1].OpenTimeUtc == latest && futures[^1].OpenTimeUtc == latest) return null;
-            if (cash[^1].OpenTimeUtc < latest) cash.Add(cashBar.AsCandle(indexId));
-            if (futures[^1].OpenTimeUtc < latest) futures.Add(futureBar!.AsCandle(selectedFuture));
+            if (cash[^1].OpenTimeUtc < latest) cash.Add(index.AsCandle(indexId));
+            if (futures[^1].OpenTimeUtc < latest) futures.Add(contract.AsCandle(selectedFuture));
             return generation;
         }
     }

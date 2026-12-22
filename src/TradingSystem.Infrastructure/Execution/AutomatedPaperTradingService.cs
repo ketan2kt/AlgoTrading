@@ -151,7 +151,8 @@ internal sealed partial class AutomatedPaperTradingService(
              TimeOnly.FromDateTime(local.DateTime) < new TimeOnly(9, 15) ||
              TimeOnly.FromDateTime(local.DateTime) > new TimeOnly(15, 15))) return;
         await evidenceRecorder.RecordAsync("nifty", "regular", cyclePhase,
-            snapshot.Status, snapshot.Message, snapshot.ObservedAtUtc,
+            snapshot.Status, cycleInputs.ContainsKey("closeToEvaluationMs")
+                ? $"{snapshot.Message} Candle {cycleInputs["lastSpotCandleAtUtc"]:O}." : snapshot.Message, snapshot.ObservedAtUtc,
             new { inputs = cycleInputs, automation = snapshot }, cancellationToken);
     }
 
@@ -439,7 +440,11 @@ internal sealed partial class AutomatedPaperTradingService(
         if (source == "Upstox" && marketOptions.Value.CandleIntervalSeconds == 60 &&
             NiftyClosedMinuteRefresh.CloseAt(now) == NiftyClosedMinuteRefresh.CloseAt(timeProvider.GetUtcNow()))
             streamVersion = decisionFeed?.Complete(instrument.Id, confirmationFuture.Id, candles, confirmationCandles);
-        if (streamVersion.HasValue) cycleInputs["streamMinute"] = true;
+        if (streamVersion.HasValue)
+        {
+            cycleInputs["streamMinute"] = true;
+            cycleInputs["delivery"] = decisionFeed!.Trace();
+        }
         cycleInputs["spotCandleCount"] = candles.Count;
         cycleInputs["minimumSpotCandles"] = options.Value.MinimumSignalCandles;
         if (candles.Count < options.Value.MinimumSignalCandles)

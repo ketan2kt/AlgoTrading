@@ -30,6 +30,22 @@ internal static partial class UpstoxIndexStreamCodec
             var key = Message(entry, 1);
             if (key.Length is 0 or > 128) continue;
             var identity = Encoding.UTF8.GetString(key);
+            if (nifty != null && type == 1 && identity == NiftyDecisionFeed.SensexKey)
+            {
+                try
+                {
+                    var ltpc = Message(Message(entry, 2), 1);
+                    var stamp = Number(ltpc, 2);
+                    if (stamp <= published && Price(ltpc, 1) is { } price)
+                        nifty.Print(identity, DateTimeOffset.FromUnixTimeMilliseconds(stamp == 0 ? published : stamp),
+                            received, price, null);
+                }
+                catch (Exception error) when (error is InvalidDataException or OverflowException or ArgumentOutOfRangeException)
+                {
+                    // An invalid print cannot fill an incomplete window.
+                }
+                continue;
+            }
             if (nifty != null && type == 1 && identity.StartsWith("NSE_", StringComparison.Ordinal) && nifty.Tracks(identity))
             {
                 try
@@ -70,6 +86,10 @@ internal static partial class UpstoxIndexStreamCodec
                 try
                 {
                     var stock = Message(Message(Message(entry, 2), 2), 1);
+                    var ltpc = Message(stock, 1);
+                    var stamp = Number(ltpc, 2);
+                    if (type == 1 && stamp > 0 && stamp <= published && Price(ltpc, 1) is { } price)
+                        leaders.Print(identity, DateTimeOffset.FromUnixTimeMilliseconds(stamp), price);
                     if (ReadLeader(stock, identity, DateTimeOffset.FromUnixTimeMilliseconds(published), leaders)
                         && seen != null) seen[identity] = received;
                 }
@@ -136,11 +156,14 @@ internal static partial class UpstoxIndexStreamCodec
         }
         // Indices need not have a last-trade timestamp. Use the exchange feed's
         // publication clock on a live index frame, never the local receipt time.
-        if (!index) return;
         var ltpc = Message(data, 1);
         var stamp = Number(ltpc, 2);
-        if (Price(ltpc, 1) is { } price && stamp <= published.ToUnixTimeMilliseconds())
-            feed.ObserveSpot(stamp == 0 ? published : DateTimeOffset.FromUnixTimeMilliseconds(stamp), received, price);
+        if ((index || stamp > 0) && Price(ltpc, 1) is { } price && stamp <= published.ToUnixTimeMilliseconds())
+        {
+            var at = stamp == 0 ? published : DateTimeOffset.FromUnixTimeMilliseconds(stamp);
+            feed.Print(key, at, received, price, index ? null : Number(data, 6));
+            if (index) feed.ObserveSpot(at, received, price);
+        }
     }
 
     private static void ReadClosedFuture(ReadOnlySpan<byte> market, string symbol, DateTimeOffset published,

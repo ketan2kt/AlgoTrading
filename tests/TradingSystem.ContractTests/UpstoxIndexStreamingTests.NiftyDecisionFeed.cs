@@ -44,12 +44,16 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     private static byte[] NiftyFrame(bool cash, DateTimeOffset start, DateTimeOffset published,
-        double close = 100, int type = 1, int volume = 600, string? key = null)
+        double close = 100, int type = 1, int volume = 600, string? key = null, long? cumulative = null)
     {
         using var data = new MemoryStream();
         V(data,8); V(data,(ulong)type);
         using var ltpc = new MemoryStream();
         DoubleField(ltpc,1,102.25);
+        if (cumulative.HasValue)
+        {
+            V(ltpc,16); V(ltpc,(ulong)published.ToUnixTimeMilliseconds());
+        }
         using var row = new MemoryStream();
         B(row,1,"I1"u8.ToArray());
         DoubleField(row,2,99); DoubleField(row,3,102); DoubleField(row,4,98); DoubleField(row,5,close);
@@ -58,6 +62,7 @@ public sealed partial class UpstoxIndexStreamingTests
         B(bars,1,row.ToArray());
         using var market = new MemoryStream();
         B(market,1,ltpc.ToArray()); B(market,cash ? 2 : 4,bars.ToArray());
+        if (cumulative.HasValue) { V(market,48); V(market,(ulong)cumulative.Value); }
         using var full = new MemoryStream();
         B(full,cash ? 2 : 1,market.ToArray());
         using var feed = new MemoryStream();

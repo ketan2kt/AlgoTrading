@@ -15,6 +15,20 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
          "NSE_EQ|INE009A01021", "NSE_EQ|INE467B01029", "NSE_EQ|INE018A01030", "NSE_EQ|INE397D01024"]);
 
     private readonly Lock sync = new();
+    // A last exchange print can provide a close, never a volume observation.
+    private readonly Dictionary<string,(DateTimeOffset Time,decimal Price)> prints = new();
+
+    internal void ResetPrints() { lock (sync) prints.Clear(); }
+
+    internal void Print(string key, DateTimeOffset at, decimal price)
+    {
+        var now = clock.GetUtcNow();
+        if (price <= 0 || at > now || now - at > TimeSpan.FromSeconds(2) || at.Second < 58 ||
+            !IndexEntrySession.Regular(at)) return;
+        lock (sync)
+            if (volumes.ContainsKey(key) && (!prints.TryGetValue(key, out var prior) || prior.Time < at))
+                prints[key] = (at, price);
+    }
     private readonly record struct Sample(long Volume, decimal? Close);
     private readonly Dictionary<string, Dictionary<DateTimeOffset,Sample>> volumes =
         Keys.ToDictionary(k => k, _ => new Dictionary<DateTimeOffset,Sample>(), StringComparer.Ordinal);
@@ -58,6 +72,15 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
                 for (int j = Math.Max(0, count - 16); j < count; j++)
                     if (volumes[Keys[i]].TryGetValue(open.AddMinutes(j), out var sample) && sample.Close is > 0)
                         prices[j] = (double)sample.Close.Value;
+                if (count > 0 && prices[^1] == 0 && prints.TryGetValue(Keys[i], out var print))
+                {
+                    var end = open.AddMinutes(count);
+                    var now = clock.GetUtcNow();
+                    if (now >= end && now - end <= SensexMinuteCache.Deadline &&
+                        print.Time < end && end - print.Time <= TimeSpan.FromSeconds(2) &&
+                        !volumes[Keys[i]].ContainsKey(end.AddMinutes(-1)))
+                        prices[^1] = (double)print.Price;
+                }
                 result.Add(Symbols[i], prices);
             }
         }

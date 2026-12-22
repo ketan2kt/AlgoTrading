@@ -1,13 +1,23 @@
 # Current handover — 22 December 2026
 
-## Nifty decision latency — local only, not deployed
+## Closed-minute delivery for both indexes — 22 December
+
+- Nifty: a complete minute of live exchange observations and actual cumulative futures volume can fill a missing last minute in detached decision data. Native final bars and same-provider history remain preferred. Sensex: separate clock/wake-up, streamed cash and matching Nifty reference without waiting for the Nifty futures/SQL write, timestamped leader closes (not volume). Retain source isolation, contiguous warm-up, current contract, fresh spot, reconnect invalidation and one decision per lane. No changes to stops, targets, trade switches, broker execution or sizing. Stream windows may differ from later exchange history. No new provider subscription.
+- Baseline 12:00–12:07 IST: Nifty 1/8 signals evaluated under one second; median 7,485.5 ms, max 39,624 ms. Earlier 56/68 Sensex snapshots lacked current Nifty reference. Verify live after CI: one-second IndexDelivery snapshot, closeToEvaluationMs and closeToSignalMs by market; exclude partial boot minute and flag missing minutes, no inference of lost profits.
+- Local backend 2,046 passed with 40 optional skips across suites (one SignalR timeout under parallel load; isolated dashboard and full integration reruns passed); new live-frame tests include missing volume, cumulative reset, reconnect, snapshot, gap, late start and direct peer close. Entry-path and technical strategy reviews passed. Five database checks passed on the same build.
+
+## Nifty decision latency — deployed 22 December
+
+- [CI 50987135427](https://github.com/ketan2kt/AlgoTrading/actions/runs/50987135427) passed and [Azure 50987770089](https://github.com/ketan2kt/AlgoTrading/actions/runs/50987770089) succeeded for ed837dc (Nifty cf03007 plus the minimal parse5 development dependency audit fix). Readiness: exact SHA, HTTP 200, Healthy, normal mode, same boot at 11:44:11 and 11:46:03 IST. No Sensex timing implementation, order, arming or risk change.
+- Exclude deployment/startup from steady-state metrics: Nifty re-evaluated 11:43 and 11:44 closes late on startup. Before release, 11:11 and 11:12 signals expired before option-interest and quote acquisition. A stale status does not necessarily mean an entry was missed.
+- Live 11:45–11:49 IST: Nifty close to evaluation start 37,016 / 432 / 33,439 / 39,808 / 7,415 ms. Close to signal 37,242 / 480 / 33,516 / 39,888 / 7,446 ms; median processing after start 77 ms. 11:45 expired; matched streamed minutes used only at 11:46 and 11:49. At 11:47 and 11:48 a stream price was used, not a stream minute. Sensex recorded evaluation cycle starts at +9,019 / 3,012 / unknown / 3,011 / unknown ms; identical evidence can be suppressed for 60 s. Neither meets a consistent <1 s target. The feed-side delay versus confirmation/ingest delay is not resolved: need per-leg first-publish, receipt and qualification times.
 
 - Checks: 2,038 passed (40 optional skips), five relevant PostgreSQL tests passed separately on the same build, entry-path and diff checks passed. Simulated messages at +195 ms and +205 ms are fixture times, not latency measurements. Database case covered Groww unavailable → Upstox warm and confirmed → one Nifty decision before backfill → no duplicate after historical import; Sensex stayed on Groww.
 
 - Read-only morning sample 09:18–10:48 IST: 63 Groww minutes (median close-to-decision ~1.5 s), followed by 28 Upstox minutes (~31.1 s). Seven DataStale status transitions are not seven lost trades. Yesterday's protection and strategy timing work did not make the Nifty entry worker event-driven.
 - The existing serial worker can now wake at the second close commit or validated Upstox cash + dated future pair. Keep the periodic fallback. Nifty native checks begin 50–150 ms after close on a responsive host; the first successful Groww poll is aligned around the boundary. No unbounded retries, broker changes, stop, sizing, strategy threshold or live-switch edits.
 - Upstox full feed: require two matching post-close publications per leg, nonzero future volume, unbroken same-provider handoff and fresh spot (<1 s for stream use). No guessed candles, no writes over stored history. Disconnect/contradictory frames invalidate pending stream inputs; a broker history miss can still delay evaluation. Only a warmed backup with a fresh pair can take over a stale primary via this path, never to switch an open trade. No third provider integrated.
-- Local evidence only. Measure closeToEvaluationMs, closeToSignalMs, closeToFinalCheckMs, spotProvider, streamSpot, streamMinute and stalePrimaryFailover in cycle inputs after an authorized release. Report per-provider percentiles and misses separately. Do not infer live speed, trades or profits from synthetic timing.
+- Nifty telemetry: closeToEvaluationMs, closeToSignalMs, closeToFinalCheckMs, spotProvider, streamSpot, streamMinute and stalePrimaryFailover. No fill-speed or P&L inference.
 
 ## Previous release — 21 December 2026
 

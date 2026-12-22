@@ -1,0 +1,138 @@
+using System.Threading.Channels;
+using TradingSystem.Domain.Trading;
+
+namespace TradingSystem.Infrastructure.MarketData;
+
+// The existing Upstox connection supplies the two index entry lanes. Each
+// consumer has its own bounded wake-up and reads only its chosen provider.
+internal sealed partial class NiftyDecisionFeed
+{
+    internal static readonly string SensexKey = UpstoxReplayBackupCapture.IndexKey("SENSEX")!;
+    private readonly StreamMinuteWindow indexWindow = new(false), futureWindow = new(true),
+        sensexWindow = new(false);
+    private readonly Channel<bool> sensexReady = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+        { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
+    private DateTimeOffset sensexNotified, sensexStored;
+    private long sensexVersion;
+
+
+    internal ValueTask<bool> WaitSensexAsync(CancellationToken token) => sensexReady.Reader.ReadAsync(token);
+
+    internal void ResetSensex()
+    {
+        lock (sync)
+        {
+            sensexWindow.Reset();
+            sensexNotified = default;
+            sensexVersion++;
+        }
+    }
+
+    internal void Print(string key, DateTimeOffset at, DateTimeOffset received, decimal price, long? cumulative)
+    {
+        lock (sync)
+        {
+            if (key == SensexKey) sensexWindow.Add(at, received, price, null);
+            else if (key == CashKey) indexWindow.Add(at, received, price, null);
+            else if (key == futureKey) futureWindow.Add(at, received, price, cumulative);
+        }
+    }
+
+
+    internal void SensexStored(string source, DateTimeOffset end)
+    {
+        lock (sync)
+        {
+            if ((routing != null && routing.GetSource("SENSEX") != source) ||
+                end != NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow()) || sensexStored == end) return;
+            sensexStored = end;
+            sensexReady.Writer.TryWrite(true);
+        }
+    }
+
+    // Driven by the existing in-memory minute clock. No broker or DB calls.
+    internal void Pulse()
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            var end = NiftyClosedMinuteRefresh.CloseAt(now);
+            if (now - end > SensexMinuteCache.Deadline) return;
+            CheckReady();
+            if (sensexNotified >= end || routing?.GetSource("SENSEX") == "Groww" ||
+                sensexWindow.Read(end, now) == null) return;
+            sensexNotified = end;
+            sensexReady.Writer.TryWrite(true);
+        }
+    }
+
+    private static Bar? Closed(Bar? native, StreamMinuteWindow window, DateTimeOffset now)
+    {
+        var end = NiftyClosedMinuteRefresh.CloseAt(now);
+        if (now - end > SensexMinuteCache.Deadline) return null;
+        if (native?.Start == end.AddMinutes(-1))
+        {
+            if (native.Conflict) return null;
+            if (native.Confirmed) return native;
+        }
+        return window.Read(end, now);
+    }
+
+    internal long? CompleteSensex(Guid id, List<Candle> rows, DateTimeOffset end)
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            if (routing?.GetSource("SENSEX") == "Groww" || rows.Count == 0 ||
+                rows[^1].Source != "Upstox" || rows[^1].InstrumentId != id ||
+                !rows[^1].IsValid || rows[^1].IntervalSeconds != 60 ||
+                rows[^1].OpenTimeUtc != end.AddMinutes(-2) || now - end > SensexMinuteCache.Deadline ||
+                sensexWindow.Read(end, now) is not { } bar) return null;
+            rows.Add(bar.AsCandle(id));
+            return sensexVersion;
+        }
+    }
+
+    internal (decimal Close, long Generation)? Reference(DateTimeOffset end)
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            if (routing?.Source == "Groww" || end != NiftyClosedMinuteRefresh.CloseAt(now) ||
+                Closed(cashBar, indexWindow, now) is not { } bar) return null;
+            return (bar.Close, generation);
+        }
+    }
+
+    internal bool CurrentSensex(long version)
+    {
+        lock (sync) return sensexVersion == version;
+    }
+
+    private bool ClosedPair(DateTimeOffset now) =>
+        Closed(cashBar, indexWindow, now) != null && Closed(futureBar, futureWindow, now) != null;
+
+    internal object DeliverySnapshot(DateTimeOffset end)
+    {
+        lock (sync)
+            return new
+            {
+                end, pair = Trace(), cash = indexWindow.Summary(end), future = futureWindow.Summary(end),
+                sensex = sensexWindow.Summary(end), priceAt = spot?.SourceTimestampUtc,
+                niftyWoke = notified == end, sensexWoke = sensexNotified == end,
+                niftyStored = storedClose == end, sensexSaved = sensexStored == end,
+                primary = routing?.Source, secondary = routing?.GetSource("SENSEX")
+            };
+    }
+
+    internal string Trace()
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            string Kind(Bar? bar, StreamMinuteWindow window) => Closed(bar, window, now) is not { } selected
+                ? "missing" : ReferenceEquals(selected, bar) ? "native" : "stream";
+            return Kind(cashBar, indexWindow) + "/" + Kind(futureBar, futureWindow);
+        }
+    }
+}

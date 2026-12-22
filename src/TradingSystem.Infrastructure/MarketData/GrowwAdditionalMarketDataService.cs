@@ -19,7 +19,7 @@ internal sealed partial class GrowwAdditionalMarketDataService(
     MarketWorkspaceRefreshQueue refreshQueue,
     IOptions<LiveNiftyOptions> options,
     TimeProvider timeProvider,
-    ILogger<GrowwAdditionalMarketDataService> logger) : BackgroundService
+    ILogger<GrowwAdditionalMarketDataService> logger, NiftyDecisionFeed? nifty = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
@@ -36,6 +36,7 @@ internal sealed partial class GrowwAdditionalMarketDataService(
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            var received = false;
             try
             {
                 if (IsMarketWindow(market, timeProvider.GetUtcNow()))
@@ -43,6 +44,7 @@ internal sealed partial class GrowwAdditionalMarketDataService(
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     timeout.CancelAfter(TimeSpan.FromSeconds(15));
                     await PollAsync(market, timeout.Token);
+                    received = true;
                 }
                 else
                     feedState.RecordStatus(market.Code, "MarketClosed", $"Waiting for the {market.Exchange} session.");
@@ -64,7 +66,10 @@ internal sealed partial class GrowwAdditionalMarketDataService(
             // Six-second sleep exceeded the five-second entry freshness window.
             // Use the same cadence as Nifty/Sensex; the shared gateway still enforces API limits.
             var seconds = IsMarketWindow(market, timeProvider.GetUtcNow()) ? options.Value.PollIntervalSeconds : 30;
-            await Task.Delay(TimeSpan.FromSeconds(seconds), stoppingToken);
+            var delay = TimeSpan.FromSeconds(seconds);
+            if (received && nifty != null && PaperDataSource.Of(gateway, market.Code) == "Groww")
+                delay = NiftyClosedMinuteRefresh.AlignQuoteDelay(timeProvider.GetUtcNow(), delay);
+            await Task.Delay(delay, stoppingToken);
         }
     }
 
@@ -97,6 +102,8 @@ internal sealed partial class GrowwAdditionalMarketDataService(
         feedState.RecordStage(market.Code, "Validating and persisting the received quote.");
         var processed = await scope.ServiceProvider.GetRequiredService<MarketDataProcessor>()
             .ProcessAsync(observation, cancellationToken, aggregateCandles: quote.Source == "Groww");
+        if (processed.CompletedCandle is { Source: "Groww", IntervalSeconds: 60 } closed)
+            nifty?.SensexStored("Groww", closed.OpenTimeUtc.AddMinutes(1));
         if (processed.Validation.Accepted || quote.Source == "Upstox" && processed.Validation.Reason == MarketDataRejectionReason.Duplicate)
             feedState.RecordSuccess(market.Code, observation.SourceTimestampUtc, observation.ReceivedAtUtc);
         else feedState.RecordStage(market.Code, $"Latest quote rejected: {processed.Validation.Reason}; awaiting a valid observation.");

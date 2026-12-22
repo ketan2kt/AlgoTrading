@@ -1,0 +1,96 @@
+using TradingSystem.Domain.Trading;
+using TradingSystem.Infrastructure.MarketData;
+
+namespace TradingSystem.ContractTests;
+
+public sealed partial class UpstoxIndexStreamingTests
+{
+    [Theory]
+    [InlineData("continuous")]
+    [InlineData("missingVolume")]
+    [InlineData("dropped")]
+    [InlineData("lateStart")]
+    [InlineData("reconnect")]
+    [InlineData("snapshot")]
+    [InlineData("regression")]
+    public async Task NiftyDecisionFeedMinuteBoundaryBeforeHistory(string condition)
+    {
+        var clock = new Clock { Now = At.AddMinutes(-1) };
+        var (feed, future) = NiftyFixture(clock);
+        var start = At.AddMinutes(-1);
+        using var cancel = new CancellationTokenSource();
+        var cashWake = feed.WaitAsync(cancel.Token).AsTask();
+        var sensexWake = feed.WaitSensexAsync(cancel.Token).AsTask();
+        void Observe(byte[] data) => UpstoxIndexStreamCodec.ObserveMinutes(data, clock.Now, null, null, nifty: feed);
+        for (int j = -1; j < 60; j++)
+        {
+            if (condition == "dropped" && j is >= 15 and < 25 ||
+                condition == "lateStart" && j < 4) continue;
+            if (condition == "reconnect" && j == 36)
+            {
+                feed.ResetSensex();
+                feed.Bind(FutureKey);
+            }
+            var at = start.AddSeconds(j).AddMilliseconds(300);
+            clock.Now = at.AddMilliseconds(25);
+            var type = condition == "snapshot" ? 0 : 1;
+            Observe(NiftyFrame(true, start, at, type:type));
+            Observe(NiftyFrame(false, start, at, type:type, cumulative:condition == "missingVolume" ? null :
+                condition == "regression" && j == 22 ? 10 : 1001 + j));
+            Observe(Frame(at, [(NiftyDecisionFeed.SensexKey, 80000d + j, at.ToUnixTimeMilliseconds())], type));
+        }
+        Assert.False(cashWake.IsCompleted || sensexWake.IsCompleted);
+        clock.Now = At.AddMilliseconds(80);
+        feed.Pulse();
+        Assert.False(cashWake.IsCompleted);
+        Observe(NiftyFrame(true, At, At.AddMilliseconds(65)));
+        var cashReady = condition is "continuous" or "missingVolume" or "regression";
+        if (cashReady) Assert.True(await sensexWake.WaitAsync(TimeSpan.FromSeconds(2)));
+        else Assert.False(sensexWake.IsCompleted);
+        Assert.Equal(cashReady, feed.Reference(At).HasValue);
+        Assert.Null(feed.Reference(start));
+        if (condition == "continuous") Assert.True(await cashWake.WaitAsync(TimeSpan.FromSeconds(2)));
+        else Assert.False(cashWake.IsCompleted);
+        var id = Guid.NewGuid();
+        List<Candle> History(Guid instrument) =>
+            [new(Guid.NewGuid(), instrument, start.AddMinutes(-1), 60, 100, 110, 95, 100, 10, "Upstox")];
+        var candles = History(id);
+        var futures = History(future.Id);
+        var sx = History(id);
+        var version = feed.CompleteSensex(id, sx, At);
+        Assert.Equal(cashReady, version.HasValue);
+        if (version.HasValue)
+        {
+            Assert.Equal(80059m, sx[^1].Close);
+            Assert.Null(feed.CompleteSensex(id, sx, At));
+            feed.ResetSensex();
+            Assert.False(feed.CurrentSensex(version.Value));
+        }
+        var nv = feed.Complete(id, future.Id, candles, futures);
+        Assert.Equal(condition == "continuous", nv.HasValue);
+        if (nv.HasValue)
+        {
+            Assert.True(await cashWake);
+            Assert.Equal(60, futures[^1].Volume);
+            Assert.Equal(102.25m, candles[^1].Close);
+            Assert.Equal("stream/stream", feed.Trace());
+            Assert.Null(feed.Complete(id, future.Id, candles, futures));
+        }
+        cancel.Cancel();
+    }
+
+    [Fact]
+    public void NiftyDecisionFeedLeaderCloseNeverInventsVolumeOrLeaksNextMinute()
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(-50) };
+        var cache = new PeerTurnVolumeCache(clock);
+        var key = PeerTurnVolumeCache.Keys[0];
+        cache.Print(key, At.AddMilliseconds(-80), 101);
+        Assert.Equal(0, cache.Closes(At.AddMinutes(-16),16)["hdfcbank"][^1]);
+        clock.Now = At.AddMilliseconds(100);
+        cache.Print(key, At.AddMilliseconds(50), 999);
+        Assert.Equal(101, cache.Closes(At.AddMinutes(-16),16)["hdfcbank"][^1]);
+        cache.ResetPrints();
+        Assert.Equal(0, cache.Closes(At.AddMinutes(-16),16)["hdfcbank"][^1]);
+    }
+}

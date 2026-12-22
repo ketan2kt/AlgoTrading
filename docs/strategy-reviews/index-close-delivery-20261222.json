@@ -1,0 +1,12 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Wake isolated entry lanes from completed live minute data and committed history. Support direct time-aligned Nifty reference closes and leader prices in Sensex, without waiting for Nifty futures. A continuous stream window is not an exchange tick archive; OHLC and volume boundaries and earlier timing can change decisions. Require a full minute, fresh spot and matched instruments, cumulative future volume, session and provider checks. No thresholds, sizing, exits or trading switches changed. No profitability claim.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.NiftyDecisionFeed.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StreamMinute.cs"
+  ]
+}

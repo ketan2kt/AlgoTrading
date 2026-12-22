@@ -110,6 +110,9 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
             currentPair = currentPair && history.Source == provider && history.IntervalInMinutes == 1 &&
                 history.Candles.Any(x => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == close.AddMinutes(-1));
             if (currentPair && instrument == future) nifty!.Stored(provider, close);
+            if (market == "SENSEX" && instrument == index && nifty != null &&
+                history.Candles.Any(x => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == close.AddMinutes(-1)))
+                nifty.SensexStored(provider, close);
             if (local.TimeOfDay >= new TimeSpan(9, 17, 0) && !history.Candles.Any(x =>
                 GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) is var at &&
                 at.AddMinutes(1) <= now && now - at.AddMinutes(1) <= TimeSpan.FromSeconds(90)))
