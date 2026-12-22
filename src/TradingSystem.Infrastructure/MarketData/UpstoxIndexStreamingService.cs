@@ -18,7 +18,8 @@ internal sealed class WorkspaceIndexStreamOwner(LivePriceStreamLease storage) : 
 // per browser. Separate lease/lifetime from capture, orders and strategy feeds.
 internal sealed partial class UpstoxIndexStreamingService(IUpstoxIndexStreamTransport transport,
     IWorkspaceIndexStreamOwner owner, IConfiguration configuration, IOptions<LiveNiftyOptions> options,
-    WorkspaceIndexQuoteCache quotes, TimeProvider clock, ILogger<UpstoxIndexStreamingService> logger) : BackgroundService
+    WorkspaceIndexQuoteCache quotes, TimeProvider clock, ILogger<UpstoxIndexStreamingService> logger,
+    GrowwDecisionStream? primary = null) : BackgroundService
 {
     internal static bool Enabled(IConfiguration configuration, LiveNiftyOptions options) => options.Enabled &&
         !ReplayRecorderHosting.IsRecorder(configuration) && configuration["ReplayBackup:Host"] == "Website" &&
@@ -38,7 +39,7 @@ internal sealed partial class UpstoxIndexStreamingService(IUpstoxIndexStreamTran
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, end.Token);
                 try
                 {
-                    await owner.RunAsync(RunOwnedAsync, session.Token);
+                    await owner.RunAsync(RunStreamsAsync, session.Token);
                 }
                 catch (OperationCanceledException) when (session.IsCancellationRequested) { }
                 catch (Exception error) { Failed(logger, error.GetType().Name, 30); }
@@ -46,6 +47,10 @@ internal sealed partial class UpstoxIndexStreamingService(IUpstoxIndexStreamTran
             await Task.Delay(TimeSpan.FromSeconds(30), clock, stoppingToken);
         }
     }
+    // Both feeds share the website ownership lease, not a socket or retry loop.
+    private Task RunStreamsAsync(CancellationToken token) =>
+        primary == null ? RunOwnedAsync(token) : Task.WhenAll(RunOwnedAsync(token), primary.RunAsync(token));
+
     internal async Task RunOwnedAsync(CancellationToken token)
     {
         var failures = 0;

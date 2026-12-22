@@ -65,5 +65,22 @@ public sealed partial class FastPositionProtectionTests
         await Cycle();
         Assert.Equal(1, await decisions.CountAsync());
         Assert.False(await db.Signals.AnyAsync());
+
+        // The next cash bar commits first. The one-second latency target must
+        // never turn into permission to use the preceding futures volume.
+        var next = end.AddMinutes(1);
+        Add(index, end);
+        await db.SaveChangesAsync();
+        f.Clock.Now = next.AddMilliseconds(1350);
+        feed.ObserveSpot(f.Clock.Now, f.Clock.Now, 25000);
+        await Cycle();
+        Assert.Equal(1, await decisions.CountAsync());
+        Add(future, end);
+        await db.SaveChangesAsync();
+        f.Clock.Now = next.AddMilliseconds(1450);
+        await Cycle();
+        await Cycle();
+        Assert.Equal(2, await decisions.CountAsync());
+        Assert.Equal(1, await decisions.CountAsync(x => x.CandleTimeUtc == next));
     }
 }

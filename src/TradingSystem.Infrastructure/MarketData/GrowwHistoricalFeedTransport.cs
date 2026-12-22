@@ -25,9 +25,12 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
     IGrowwAccessTokenProvider tokens, TimeProvider clock, ILogger<GrowwHistoricalFeedTransport>? logger = null) : IGrowwHistoricalFeedTransport
 {
     internal const string HttpClientName = "GrowwHistoricalFeedAuth";
+    internal const string DecisionClientName = "GrowwDecisionPrices";
+    internal bool PricesOnly { get; init; }
     internal const int MaximumSubjects = 1000;
     private static readonly string[] IndexChannels = ["index"];
     private static readonly string[] DerivativeChannels = ["price", "depth"];
+    private static readonly string[] PriceChannel = ["price"];
     private static readonly Action<ILogger, string, string, Exception?> RenewingOptionChannel = LoggerMessage.Define<string, string>(
         LogLevel.Information, new EventId(6758, "ReplayOptionChannelRenewal"),
         "Renewing {Market} option {Channel} subscriptions on the existing recorder connection.");
@@ -52,14 +55,14 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
         {
             Url = "wss://socket-api.groww.in",
             AuthOpts = new NatsAuthOpts { Jwt = jwt, Seed = key.GetSeed() },
-            Name = "sarthi-historical-research"
+            Name = PricesOnly ? "sarthico-index-prices" : "sarthi-historical-research"
         });
         connection.ConnectionDisconnected += (_, _) => { onGap(); lifetime.Cancel(); return ValueTask.CompletedTask; };
         connection.MessageDropped += (_, _) => { onGap(); lifetime.Cancel(); return ValueTask.CompletedTask; };
         await connection.ConnectAsync();
         IEnumerable<SubscriptionGroup> Groups(IEnumerable<HistoricalFeedInstrument> topics) =>
             topics.SelectMany(instrument => (instrument.Type == InstrumentType.Index
-                ? IndexChannels : DerivativeChannels).Select(kind => (Instrument: instrument, Kind: kind)))
+                ? IndexChannels : PricesOnly ? PriceChannel : DerivativeChannels).Select(kind => (Instrument: instrument, Kind: kind)))
             .GroupBy(topic => (Market: topic.Instrument.Market, topic.Kind,
                 Option: topic.Instrument.Type is InstrumentType.CallOption or InstrumentType.PutOption))
             .Select(group => new SubscriptionGroup(group.Key.Kind, group.Key.Option,
@@ -157,7 +160,7 @@ internal sealed class GrowwHistoricalFeedTransport(IHttpClientFactory clients,
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
         request.Headers.Add("X-API-VERSION", "1.0");
-        using var response = await clients.CreateClient(HttpClientName).SendAsync(request,
+        using var response = await clients.CreateClient(PricesOnly ? DecisionClientName : HttpClientName).SendAsync(request,
             HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);

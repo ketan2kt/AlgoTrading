@@ -1,5 +1,18 @@
 # Current handover — 22 December 2026
 
+## 22 December — second-provider delivery follow-up (local, NOT deployed)
+
+- At 13:25 IST the old release logged gaps in both Upstox windows but the Groww Sensex close was stored by the one-second sample. This is not evidence of two simultaneous broker outages. A futures-only resubscription reset the shared Nifty cash window; Sensex waited for Nifty futures on one import path. The old traces cannot separate all missing packets from locally rejected ones.
+- Under the existing website price-stream lease, subscribe independently to Groww cash for both indexes and the active Nifty future only. No capture or orders. Strict market/provider/contract windows, isolated resets, concurrent readiness checks, early retry only on a missing close, durable standby routing for flat lanes and matching futures before the Nifty cursor advances. No changes to strategies, sizing, switches, exits or risk.
+- On next authorized release compare IndexDelivery.wires and groww.wires (arrival lag / reset counts between snapshots), saved history timings and closeToSignalMs separately for both indexes. Verify current Groww socket authentication, subject delivery and sustained close-to-signal under 1s; local results do not prove these.
+- Local verification: 2,065 standard tests passed during development (40 optional integration skips). Final infrastructure build clean; all 15 selected loopback PostgreSQL cases passed including isolated reruns of handoff/restart and Sensex recovery. Corrected the handoff fixture clock to market hours; Sensex passed unchanged in isolation after a timeout under load. No CI or deployment for this follow-up.
+
+## Previous release: both index candles — deployed, subsecond target FAILED
+
+- Main 06fb2e7 [CI 51001659991](https://github.com/ketan2kt/AlgoTrading/actions/runs/51001659991), [deployment 51002332809](https://github.com/ketan2kt/AlgoTrading/actions/runs/51002332809) succeeded; 126 local stream tests passed. Exact release, healthy HTTP 200 normal mode, same boot at 13:13:08 and 13:17:42 IST. No change to order settings, risk or strategy thresholds.
+- 13:14–13:18 IST all evaluations recorded on Upstox. Nifty close-to-signal ms 3573, 325, 483, 2300, 7683 (2/5 under 1s). Sensex 1409, 2432, 2949, 2660, 2638 (0/5). First close had only partial stream coverage after boot. At 13:18 futures and Sensex showed gaps, and neither had committed fallback data at 1s. Evaluation started at +7643 and +2571 ms respectively. All five Sensex checks eventually reached no qualifying setup. Earlier Sensex options had separate price gaps; no inference of lost trades or profits.
+- Native full index bars worked as fallback but did not consistently arrive fast enough. No third authorized feed provisioned. Need independent licensed market data access to test a third path; do not re-label stale data or remove the checks. Daily ledger through 13:17 IST: one closed Nifty paper put, no Sensex fills.
+
 ## Production timing — 22 December, 13:00 IST
 
 - [CI 50998319237](https://github.com/ketan2kt/AlgoTrading/actions/runs/50998319237) and [Azure 50999008958](https://github.com/ketan2kt/AlgoTrading/actions/runs/50999008958) succeeded on main 07fff81. Readiness: healthy, normal, exact commit. No trading switches or risk settings changed.

@@ -156,8 +156,8 @@ internal sealed partial class MultiMarketPaperTradingService
                 foreach (var row in rows) closes[(int)(row.OpenTimeUtc - open).TotalMinutes] = (double)row.Close;
                 nextQuery = timeProvider.GetUtcNow().AddMilliseconds(300);
             }
-            if (peer == "Upstox" && closes[^1] <= 0 && closes[^2] > 0 &&
-                decisionFeed?.Reference(end) is { } reference)
+            if (closes[^1] <= 0 && closes[^2] > 0 &&
+                decisionFeed?.For(peer).Reference(end) is { } reference)
             {
                 closes[^1] = (double)reference.Close;
                 streamReference = reference.Generation;
@@ -178,8 +178,8 @@ internal sealed partial class MultiMarketPaperTradingService
             }
             else await Task.Delay(delay, timeProvider, token);
         } while (true);
-        if (streamGeneration is { } generation && decisionFeed?.CurrentSensex(generation) != true ||
-            streamReference is { } version && decisionFeed?.Current(version) != true ||
+        if (streamGeneration is { } generation && decisionFeed?.For(source).CurrentSensex(generation) != true ||
+            streamReference is { } version && decisionFeed?.For(peer).CurrentReference(version) != true ||
             PaperDataSource.Of(gateway, "sensex") != source)
             return Skip("Index feed changed while collecting the closing minute.");
         if (closes[^1] <= 0 || PaperDataSource.Of(gateway, "nifty") != peer)
@@ -223,10 +223,10 @@ internal sealed partial class MultiMarketPaperTradingService
             (p.Status == "Active" || p.OpenedAtUtc >= watch.Plan.Start || p.ClosedAtUtc >= watch.Plan.Start), token);
         var now = timeProvider.GetUtcNow();
         return !latest && lots.SensexLots == configuredLots && !degradedManagement.ContainsKey("sensex") &&
-            (watch.IndexVersion is not { } iv || decisionFeed?.CurrentSensex(iv) == true) &&
-            (watch.PeerVersion is not { } pv || decisionFeed?.Current(pv) == true) &&
             recoverySession is { } session && session.Source == PaperDataSource.Of(gateway, "sensex") &&
             session.Peer == PaperDataSource.Of(gateway, "nifty") &&
+            (watch.IndexVersion is not { } iv || decisionFeed?.For(session.Source).CurrentSensex(iv) == true) &&
+            (watch.PeerVersion is not { } pv || decisionFeed?.For(session.Peer).CurrentReference(pv) == true) &&
             IndexEntryWindowPolicy.AllowsEntry(TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, IndiaTimeZone).DateTime),
                 TimeOnly.ParseExact(options.Value.EntryWindowStart, "HH:mm"),
                 TimeOnly.ParseExact(options.Value.EntryCutoff, "HH:mm")) &&

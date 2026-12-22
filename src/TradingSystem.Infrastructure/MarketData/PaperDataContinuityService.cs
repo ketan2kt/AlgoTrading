@@ -39,18 +39,27 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
                 if (now.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
                     now.TimeOfDay >= new TimeSpan(9, 0, 0) && now.TimeOfDay <= new TimeSpan(15, 30, 0))
                 {
-                    var backupReady = await TryWarmAsync(market, true, stoppingToken);
+                    // Separate provider clients and DbContexts. A slow Upstox
+                    // request must not consume the Groww recovery window.
+                    var standby = TryWarmAsync(market, true, stoppingToken);
                     if (source.GetSource(market) == "Upstox")
                     {
-                        var primaryReady = await TryWarmAsync(market, false, stoppingToken);
-                        if (recovery.Observe(primaryReady, clock.GetUtcNow(), backupReady))
+                        var primary = TryWarmAsync(market, false, stoppingToken);
+                        await Task.WhenAll(standby, primary);
+                        var ready = await primary && source.IsReady(market, "Groww") &&
+                            source.GetSource(market) == "Upstox";
+                        if (recovery.Observe(ready, clock.GetUtcNow(), await standby))
                         {
                             await source.UsePrimaryAsync(market, stoppingToken);
                             Switched(logger, market, "Groww");
                             recovery.Reset();
                         }
                     }
-                    else recovery.Reset();
+                    else
+                    {
+                        await standby;
+                        recovery.Reset();
+                    }
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
@@ -109,6 +118,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
             historyWindow.Saved(market, provider, segment, instrument.Id, session, now, start, history);
             currentPair = currentPair && history.Source == provider && history.IntervalInMinutes == 1 &&
                 history.Candles.Any(x => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == close.AddMinutes(-1));
+            if (currentPair && instrument == index) nifty!.CashCommitted(provider, close);
             if (currentPair && instrument == future) nifty!.Stored(provider, close);
             if (market == "SENSEX" && instrument == index && nifty != null &&
                 history.Candles.Any(x => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == close.AddMinutes(-1)))

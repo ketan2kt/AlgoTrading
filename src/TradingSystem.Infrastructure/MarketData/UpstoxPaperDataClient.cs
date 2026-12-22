@@ -124,7 +124,9 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
             {
                 var started = clock.GetUtcNow();
                 if (!histories.TryGetValue(cacheKey, out saved) || refreshClose || day == Today &&
-                    NeedsMinuteRefresh(saved.At, saved.Data, request.EndUtc, started, saved.Requested))
+                    NeedsMinuteRefresh(saved.At, saved.Data, request.EndUtc, started, saved.Requested,
+                        instrument.Type == InstrumentType.Index ||
+                        instrument.Type == InstrumentType.Future && instrument.Exchange == "NSE"))
                 {
                     var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                     var path = day == Today ? $"intraday/{Uri.EscapeDataString(key)}/minutes/1" :
@@ -326,16 +328,18 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     }
 
     internal static bool NeedsMinuteRefresh(DateTimeOffset fetched, GrowwHistoricalCandles history,
-        DateTimeOffset requestedEnd, DateTimeOffset now, DateTimeOffset? previousRequest = null)
+        DateTimeOffset requestedEnd, DateTimeOffset now, DateTimeOffset? previousRequest = null, bool entryMinute = false)
     {
         var close = NiftyClosedMinuteRefresh.CloseAt(requestedEnd);
         if (now - fetched >= TimeSpan.FromSeconds(15) || fetched < close) return true;
         // The minute worker timestamps its attempt before the instrument lookup.
         // A lookup/queue delay must not consume its only early retry. Bound this
-        // exception to two requests for the same close, inside the validity window.
+        // exception to the repair window and the ordinary late retry.
         var retryDue = previousRequest is { } prior && prior >= close && prior <= fetched &&
             requestedEnd <= now && requestedEnd - prior >= TimeSpan.FromSeconds(4);
-        return (retryDue || now - fetched >= TimeSpan.FromSeconds(4)) && now < close.AddSeconds(12) &&
+        var early = entryMinute && NiftyClosedMinuteRefresh.EarlyRepair(fetched, now) &&
+            requestedEnd >= close.AddMilliseconds(400) && requestedEnd <= now;
+        return (early || retryDue || now - fetched >= TimeSpan.FromSeconds(4)) && now < close.AddSeconds(12) &&
             !history.Candles.Any(c => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp) == close.AddMinutes(-1));
     }
 

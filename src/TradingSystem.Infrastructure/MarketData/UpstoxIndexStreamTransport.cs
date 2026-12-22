@@ -203,7 +203,7 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                     (!nifty.Tracks(niftyFuture) || !seen.TryGetValue(niftyFuture, out var lastBar) ||
                      now - lastBar >= SilenceLimit))
                 {
-                    nifty.Bind(null);
+                    nifty.BindFuture(null);
                     if (niftyFuture != null)
                     {
                         await Send("unsub", [niftyFuture], "full");
@@ -212,7 +212,7 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                     niftyFuture = nextFuture;
                     if (niftyFuture != null)
                     {
-                        nifty.Bind(niftyFuture);
+                        nifty.BindFuture(niftyFuture);
                         seen[niftyFuture] = now;
                         await Send("sub", [niftyFuture], "full");
                     }
@@ -240,7 +240,7 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 foreach (var group in due.GroupBy(k => nifty != null && UpstoxIndexStreamCodec.Markets.ContainsKey(k) ? "full" : "ltpc"))
                 {
                     var keys = group.ToArray();
-                    if (group.Contains(NiftyDecisionFeed.CashKey)) nifty?.Bind(niftyFuture);
+                    if (group.Contains(NiftyDecisionFeed.CashKey)) nifty?.ResetCash();
                     if (group.Contains(NiftyDecisionFeed.SensexKey)) nifty?.ResetSensex();
                     await Send("unsub", keys, group.Key);
                     await Send("sub", keys, group.Key);

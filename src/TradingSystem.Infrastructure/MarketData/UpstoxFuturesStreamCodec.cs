@@ -21,7 +21,9 @@ internal static partial class UpstoxIndexStreamCodec
             else reader.Skip(wire);
         }
         var now = received.ToUnixTimeMilliseconds();
-        if (type > 1 || published > now || published < now - 4000) return;
+        if (type > 1) return;
+        var invalidClock = published > now || published < now - 4000;
+        if (invalidClock && nifty == null) return;
         reader = new Reader(frame);
         while (reader.Next(out var field, out var wire))
         {
@@ -30,6 +32,10 @@ internal static partial class UpstoxIndexStreamCodec
             var key = Message(entry, 1);
             if (key.Length is 0 or > 128) continue;
             var identity = Encoding.UTF8.GetString(key);
+            if (nifty != null && type == 1 &&
+                (identity == NiftyDecisionFeed.SensexKey || nifty.Tracks(identity)))
+                nifty.Receipts.Arrived(identity, now - published);
+            if (invalidClock) continue;
             if (nifty != null && type == 1 && identity == NiftyDecisionFeed.SensexKey)
             {
                 try

@@ -329,6 +329,50 @@ public sealed class PaperDataFallbackIntegrationTests
         await VerifyRouteIsolationAsync(restarted, primary, freshGateway, pause, instruments);
         Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
         await VerifyMinuteIsolationAsync(scopes, primary, clock);
+        await VerifyDecisionHandoffAsync(scopes, clock);
+    }
+
+    private static async Task VerifyDecisionHandoffAsync(IServiceScopeFactory scopes, Clock clock)
+    {
+        // The preceding last-candle test leaves its clock at 15:30 IST.
+        // Start an independent in-session example at 11:30 IST the next day.
+        var end = new DateTimeOffset(clock.Now.UtcDateTime.Date.AddDays(1).AddHours(6), TimeSpan.Zero);
+        clock.Now = end.AddMilliseconds(320);
+        using var route = new PaperDataSource(scopes, clock);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await route.UseBackupAsync("SENSEX", cancel.Token);
+        await route.UseBackupAsync("NIFTY", cancel.Token);
+        var feed = new NiftyDecisionFeed(clock, route);
+        var groww = feed.For("Groww");
+        var future = new Instrument(Guid.NewGuid(), "NSE", "NIFTY26NOVFUT",
+            InstrumentSegment.FuturesAndOptions, InstrumentType.Future, end);
+        future.UpdateBrokerMetadata("321", "NSE-NIFTY26NOVFUT", new(2026,11,24), null, 65, 5);
+        groww.Track(future);
+        groww.Bind("NSE_FO|321");
+        for (var i = -1; i < 60; i++)
+        {
+            var t = end.AddMinutes(-1).AddSeconds(i);
+            groww.Print(NiftyDecisionFeed.CashKey, t, t, 24000, null);
+            groww.Print(NiftyDecisionFeed.SensexKey, t, t, 80000, null);
+            groww.Print("NSE_FO|321", t, t, 24100, 1000 + i);
+        }
+        groww.ObserveSpot(end, clock.Now, 24001);
+        Assert.Null(feed.Standby(true, "Upstox", end));
+        route.RecordReady("SENSEX", "Groww");
+        route.RecordReady("NIFTY", "Groww");
+        feed.WakeStandby(end);
+        Assert.True(await feed.WaitSensexAsync(cancel.Token));
+        Assert.True(await feed.WaitAsync(cancel.Token));
+        Assert.True(await feed.HandoffAsync(true, "Upstox", end, cancel.Token));
+        Assert.Equal("Upstox", route.Source);
+        Assert.True(await feed.HandoffAsync(false, "Upstox", end, cancel.Token));
+        using var restored = new PaperDataSource(scopes, clock);
+        await restored.InitializeAsync(cancel.Token);
+        Assert.Equal("Groww", restored.Source);
+        Assert.Equal("Groww", restored.GetSource("sensex"));
+        var checks = 0;
+        Assert.False(await restored.HandoffAsync("SENSEX", "Upstox", () => ++checks == 1, cancel.Token));
+        Assert.Equal("Groww", restored.GetSource("sensex"));
     }
 
     private static async Task VerifyNativeBackupMinutesAsync(IServiceScopeFactory scopes, PaperDataSource state,

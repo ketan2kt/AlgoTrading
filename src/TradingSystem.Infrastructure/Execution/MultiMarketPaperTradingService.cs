@@ -255,14 +255,25 @@ internal sealed partial class MultiMarketPaperTradingService(
         // One evaluation must use a coherent provider, even if recovery switches
         // the preferred source between the index and futures database reads.
         var candleSource = PaperDataSource.Of(gateway, market.Code);
+        var close = NiftyClosedMinuteRefresh.CloseAt(now);
+        if (market == TradingMarketCatalog.Sensex && interval == 60 && decisionFeed != null &&
+            lastEvaluated.GetValueOrDefault(market.Code) != close.AddMinutes(-1) &&
+            decisionFeed.Standby(true, candleSource, close) != null &&
+            !await db.MarketPaperPositions.AsNoTracking().AnyAsync(p => p.Market == market.Code &&
+                p.Status == "Active", cancellationToken) &&
+            await decisionFeed.HandoffAsync(true, candleSource, close, cancellationToken))
+        {
+            candleSource = PaperDataSource.Of(gateway, market.Code);
+            now = timeProvider.GetUtcNow();
+        }
         var candles = await db.Candles.AsNoTracking().Where(value => value.InstrumentId == underlying.Id &&
                 value.IntervalSeconds == interval && value.Source == candleSource &&
                 (market.Code != "sensex" || value.OpenTimeUtc <= now.AddSeconds(-interval)) &&
                 (market.InstrumentType != InstrumentType.Index || value.OpenTimeUtc >= sessionStartUtc))
             .OrderByDescending(value => value.OpenTimeUtc).Take(market.InstrumentType == InstrumentType.Index ? 600 : 90)
             .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
-        var streamGeneration = market == TradingMarketCatalog.Sensex && interval == 60 && candleSource == "Upstox"
-            ? decisionFeed?.CompleteSensex(underlying.Id, candles, NiftyClosedMinuteRefresh.CloseAt(now)) : null;
+        var streamGeneration = market == TradingMarketCatalog.Sensex && interval == 60
+            ? decisionFeed?.For(candleSource).CompleteSensex(underlying.Id, candles, NiftyClosedMinuteRefresh.CloseAt(now)) : null;
         if (candles.Count < (market.InstrumentType == InstrumentType.Index ? 12 : 21))
         {
             await evidenceRecorder.RecordAsync(market.Code, "regular", "CompletedCandles", "WarmingUp",

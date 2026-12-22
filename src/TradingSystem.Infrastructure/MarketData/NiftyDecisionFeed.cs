@@ -9,6 +9,23 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
 {
     internal static readonly string CashKey = UpstoxReplayBackupCapture.IndexKey("NIFTY")!;
     private readonly Lock sync = new();
+    private readonly string provider = "Upstox";
+    private NiftyDecisionFeed? primary;
+    private NiftyDecisionFeed(NiftyDecisionFeed owner, TimeProvider time, PaperDataSource? source) : this(time, source)
+    {
+        provider = "Groww";
+        ready = owner.ready;
+        sensexReady = owner.sensexReady;
+    }
+
+    // Only the notifications are shared. Each provider owns its own clocks,
+    // OHLC, contract binding, cumulative volume, versions and disconnects.
+    internal NiftyDecisionFeed For(string source)
+    {
+        if (source == provider) return this;
+        ArgumentOutOfRangeException.ThrowIfNotEqual(source, "Groww", nameof(source));
+        lock (sync) return primary ??= new(this, clock, routing);
+    }
     private readonly Channel<bool> ready = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
     {
         SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite
@@ -21,7 +38,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
     private DateTimeOffset notified, storedClose, waitingForSpot;
     private string? storedProvider;
     private DateTimeOffset growwCash, growwFuture;
-    private long generation;
+    private long generation, cashGeneration;
 
     internal sealed record Spot(DateTimeOffset SourceTimestampUtc, DateTimeOffset ReceivedAtUtc, decimal Price)
     {
@@ -31,19 +48,19 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
         decimal High, decimal Low, decimal Close, long Volume, bool Confirmed = false, bool Conflict = false)
     {
         internal bool Matches(Candle value, bool checkVolume) => value.IntervalSeconds == 60 &&
-            value.Source == "Upstox" && value.OpenTimeUtc == Start && value.IsValid &&
+            value.OpenTimeUtc == Start && value.IsValid &&
             value.Open == Open && value.High == High && value.Low == Low && value.Close == Close &&
             (!checkVolume || value.Volume == Volume);
 
-        internal Candle AsCandle(Guid id) =>
-            new(Guid.NewGuid(), id, Start, 60, Open, High, Low, Close, Volume, "Upstox");
+        internal Candle AsCandle(Guid id, string source) =>
+            new(Guid.NewGuid(), id, Start, 60, Open, High, Low, Close, Volume, source);
     }
 
     internal void Track(Instrument? selected)
     {
         lock (sync)
         {
-            if (future?.Id != selected?.Id || future?.ExchangeToken != selected?.ExchangeToken) ResetCore();
+            if (future?.Id != selected?.Id || future?.ExchangeToken != selected?.ExchangeToken) ResetFuture();
             future = selected;
         }
     }
@@ -64,7 +81,16 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
     {
         lock (sync)
         {
-            ResetCore();
+            ResetCash();
+            BindFuture(key);
+        }
+    }
+
+    internal void BindFuture(string? key)
+    {
+        lock (sync)
+        {
+            ResetFuture();
             if (future is not null && key == "NSE_FO|" + future.ExchangeToken)
             {
                 futureKey = key;
@@ -73,16 +99,29 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
         }
     }
 
-    private void ResetCore()
+    internal void ResetCash()
+    {
+        lock (sync)
+        {
+            generation++;
+            cashGeneration++;
+            Receipts.Reset(CashKey);
+            indexWindow.Reset();
+            notified = default;
+            spot = null;
+            cashBar = null;
+        }
+    }
+
+    private void ResetFuture()
     {
         generation++;
-        indexWindow.Reset();
+        Receipts.Reset("future");
         futureWindow.Reset();
         futureKey = null;
         futureId = Guid.Empty;
         notified = default;
-        spot = null;
-        cashBar = futureBar = null;
+        futureBar = null;
     }
 
     internal bool Tracks(string key)
@@ -136,7 +175,11 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
                 {
                     bar = bar with { Conflict = true };
                     if (key == SensexKey) sensexVersion++;
-                    else generation++;
+                    else
+                    {
+                        generation++;
+                        if (key == CashKey) cashGeneration++;
+                    }
                 }
                 else if (published > bar.Published) bar = next with { Confirmed = true };
             }
@@ -150,7 +193,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
     {
         var now = clock.GetUtcNow();
         var end = NiftyClosedMinuteRefresh.CloseAt(now);
-        if (routing?.Source is "Groww" && !routing.IsReady("NIFTY", "Upstox") ||
+        if (routing != null && routing.Source != provider && !routing.IsReady("NIFTY", provider) ||
             !Usable(spot, now) || spot!.SourceTimestampUtc < end) return;
         if (waitingForSpot == end)
         {
@@ -192,13 +235,13 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
                 spot!.SourceTimestampUtc < index.Start.AddMinutes(1)) return null;
             var latest = index.Start;
             bool Valid(List<Candle> rows, Guid id, Bar expected, bool volume) =>
-                rows.Count > 0 && rows[^1].InstrumentId == id && rows[^1].Source == "Upstox" &&
+                rows.Count > 0 && rows[^1].InstrumentId == id && rows[^1].Source == provider &&
                 rows[^1].IntervalSeconds == 60 && rows[^1].IsValid &&
                 (rows[^1].OpenTimeUtc == latest.AddMinutes(-1) || expected.Matches(rows[^1], volume));
             if (!Valid(cash, indexId, index, false) || !Valid(futures, selectedFuture, contract, true) ||
                 cash[^1].OpenTimeUtc == latest && futures[^1].OpenTimeUtc == latest) return null;
-            if (cash[^1].OpenTimeUtc < latest) cash.Add(index.AsCandle(indexId));
-            if (futures[^1].OpenTimeUtc < latest) futures.Add(contract.AsCandle(selectedFuture));
+            if (cash[^1].OpenTimeUtc < latest) cash.Add(index.AsCandle(indexId, provider));
+            if (futures[^1].OpenTimeUtc < latest) futures.Add(contract.AsCandle(selectedFuture, provider));
             return generation;
         }
     }

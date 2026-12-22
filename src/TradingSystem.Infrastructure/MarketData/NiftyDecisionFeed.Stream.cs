@@ -3,8 +3,7 @@ using TradingSystem.Domain.Trading;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-// The existing Upstox connection supplies the two index entry lanes. Each
-// consumer has its own bounded wake-up and reads only its chosen provider.
+// Provider-specific windows notify each entry lane over its own bounded channel.
 internal sealed partial class NiftyDecisionFeed
 {
     internal static readonly string SensexKey = UpstoxReplayBackupCapture.IndexKey("SENSEX")!;
@@ -13,7 +12,9 @@ internal sealed partial class NiftyDecisionFeed
     private readonly Channel<bool> sensexReady = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
         { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
     private DateTimeOffset sensexNotified, sensexStored;
+    private string? sensexStoredSource;
     private long sensexVersion;
+    private DateTimeOffset upstoxCash;
     private Bar? sensexBar;
     private (string Source, DateTimeOffset End, TaskCompletionSource<bool> Arrival)? waitingPeer;
 
@@ -24,7 +25,8 @@ internal sealed partial class NiftyDecisionFeed
     {
         lock (sync)
         {
-            if (storedClose == end && storedProvider == source || source == "Groww" && growwCash == end)
+            if (storedClose == end && storedProvider == source || source == "Groww" && growwCash == end ||
+                source == "Upstox" && upstoxCash == end)
                 return Task.FromResult(true);
             if (waitingPeer is { } current && current.Source == source && current.End == end)
                 return current.Arrival.Task;
@@ -32,6 +34,17 @@ internal sealed partial class NiftyDecisionFeed
             var arrival = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             waitingPeer = (source, end, arrival);
             return arrival.Task;
+        }
+    }
+
+    internal void CashCommitted(string source, DateTimeOffset end)
+    {
+        if (source == "Groww") { GrowwClosed(true, end); return; }
+        lock (sync)
+        {
+            if (source != "Upstox" || end != NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow())) return;
+            upstoxCash = end;
+            PublishPeerCommit(source, end);
         }
     }
 
@@ -49,6 +62,7 @@ internal sealed partial class NiftyDecisionFeed
     {
         lock (sync)
         {
+            Receipts.Reset(SensexKey);
             sensexWindow.Reset();
             sensexBar = null;
             sensexNotified = default;
@@ -61,7 +75,12 @@ internal sealed partial class NiftyDecisionFeed
     {
         lock (sync)
         {
-            if (key == SensexKey) sensexWindow.Add(at, received, price, null);
+            if (key == SensexKey)
+            {
+                sensexWindow.Add(at, received, price, null);
+                var now = clock.GetUtcNow();
+                CheckSensex(now, NiftyClosedMinuteRefresh.CloseAt(now));
+            }
             else if (key == CashKey) indexWindow.Add(at, received, price, null);
             else if (key == futureKey) futureWindow.Add(published ?? at, received, price, cumulative, at);
         }
@@ -73,8 +92,10 @@ internal sealed partial class NiftyDecisionFeed
         lock (sync)
         {
             if ((routing != null && routing.GetSource("SENSEX") != source) ||
-                end != NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow()) || sensexStored == end) return;
+                end != NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow()) ||
+                sensexStored == end && sensexStoredSource == source) return;
             sensexStored = end;
+            sensexStoredSource = source;
             sensexReady.Writer.TryWrite(true);
         }
     }
@@ -94,7 +115,7 @@ internal sealed partial class NiftyDecisionFeed
 
     private void CheckSensex(DateTimeOffset now, DateTimeOffset end)
     {
-        if (sensexNotified >= end || routing?.GetSource("SENSEX") == "Groww" ||
+        if (sensexNotified >= end || routing != null && routing.GetSource("SENSEX") != provider ||
             Closed(sensexBar, sensexWindow, now)?.Start.AddMinutes(1) != end) return;
         sensexNotified = end;
         sensexReady.Writer.TryWrite(true);
@@ -117,12 +138,12 @@ internal sealed partial class NiftyDecisionFeed
         lock (sync)
         {
             var now = clock.GetUtcNow();
-            if (routing?.GetSource("SENSEX") == "Groww" || rows.Count == 0 ||
-                rows[^1].Source != "Upstox" || rows[^1].InstrumentId != id ||
+            if (routing != null && routing.GetSource("SENSEX") != provider || rows.Count == 0 ||
+                rows[^1].Source != provider || rows[^1].InstrumentId != id ||
                 !rows[^1].IsValid || rows[^1].IntervalSeconds != 60 ||
                 rows[^1].OpenTimeUtc != end.AddMinutes(-2) || now - end > SensexMinuteCache.Deadline ||
                 Closed(sensexBar, sensexWindow, now) is not { } bar || bar.Start.AddMinutes(1) != end) return null;
-            rows.Add(bar.AsCandle(id));
+            rows.Add(bar.AsCandle(id, provider));
             return sensexVersion;
         }
     }
@@ -132,10 +153,15 @@ internal sealed partial class NiftyDecisionFeed
         lock (sync)
         {
             var now = clock.GetUtcNow();
-            if (routing?.Source == "Groww" || end != NiftyClosedMinuteRefresh.CloseAt(now) ||
+            if (routing != null && routing.Source != provider || end != NiftyClosedMinuteRefresh.CloseAt(now) ||
                 Closed(cashBar, indexWindow, now) is not { } bar) return null;
-            return (bar.Close, generation);
+            return (bar.Close, cashGeneration);
         }
+    }
+
+    internal bool CurrentReference(long version)
+    {
+        lock (sync) return cashGeneration == version;
     }
 
     internal bool CurrentSensex(long version)
@@ -146,7 +172,9 @@ internal sealed partial class NiftyDecisionFeed
     private bool ClosedPair(DateTimeOffset now) =>
         Closed(cashBar, indexWindow, now) != null && Closed(futureBar, futureWindow, now) != null;
 
-    internal object DeliverySnapshot(DateTimeOffset end)
+    internal readonly MinuteReceipts Receipts = new();
+
+    internal object DeliverySnapshot(DateTimeOffset end, NativeMinuteTimings? timings = null)
     {
         lock (sync)
             return new
@@ -155,7 +183,10 @@ internal sealed partial class NiftyDecisionFeed
                 sensex = sensexWindow.Summary(end), priceAt = spot?.SourceTimestampUtc,
                 niftyWoke = notified == end, sensexWoke = sensexNotified == end,
                 niftyStored = storedClose == end, sensexSaved = sensexStored == end,
-                primary = routing?.Source, secondary = routing?.GetSource("SENSEX")
+                primary = routing?.Source, secondary = routing?.GetSource("SENSEX"),
+                wires = Receipts.Take(), groww = primary?.DeliverySnapshot(end),
+                niftyHistory = timings?.Read("nifty", routing?.Source ?? "Groww", end),
+                sensexHistory = timings?.Read("sensex", routing?.GetSource("SENSEX") ?? "Groww", end)
             };
     }
 

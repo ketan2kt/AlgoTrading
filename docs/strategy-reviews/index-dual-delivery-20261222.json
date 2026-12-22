@@ -1,0 +1,10 @@
+{
+  "kind": "strategy",
+  "affected": ["nifty", "sensex"],
+  "reason": "Maintain independent Groww and Upstox decision streams for both markets. Permit a flat lane to hand off to a ready provider with a complete validated closed minute; separate Nifty cash from futures resets and wait for matching futures before advancing. Different valid source or arrival time may change which entries qualify. No route, threshold, protection, stop, sizing or broker switch changes.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Delivery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.IntegrationTests/PaperDataFallbackIntegrationTests.cs"
+  ]
+}

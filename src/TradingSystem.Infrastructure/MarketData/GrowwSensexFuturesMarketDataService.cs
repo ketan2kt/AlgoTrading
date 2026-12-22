@@ -93,12 +93,19 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             await Task.Delay(close.AddMilliseconds(50) - now, timeProvider, token);
             if (!MinuteDue(TradingMarketCatalog.Sensex, TimeZoneInfo.ConvertTime(close, IndiaTimeZone), out _)) continue;
             nifty.Pulse();
+            nifty.For("Groww").Pulse();
+            foreach (var ms in new[] { 300, 650 })
+            {
+                var wait = close.AddMilliseconds(ms) - timeProvider.GetUtcNow();
+                if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
+                nifty.WakeStandby(close);
+            }
             var until = close.AddSeconds(1) - timeProvider.GetUtcNow();
             if (until > TimeSpan.Zero) await Task.Delay(until, timeProvider, token);
             if (recorder != null)
                 await recorder.RecordAsync("nifty", "latency", "IndexDelivery", "MinuteBoundary",
                     $"Nifty and Sensex inputs at {close:O}.", timeProvider.GetUtcNow(),
-                    nifty.DeliverySnapshot(close), token);
+                    nifty.DeliverySnapshot(close, timings), token);
         }
     }
 
@@ -109,8 +116,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         var fast = nifty != null;
         var gate = new NiftyClosedMinuteRefresh(retrySeconds: 4, firstAttemptMs: fast ? 50 : 1000);
         var bootstrapped = new Dictionary<string, DateOnly>(StringComparer.Ordinal);
-        // The shorter tick inspects the in-memory gate only. Keep the existing
-        // two native history attempts per provider and minute.
+        // The shorter tick inspects memory only. A missing first response
+        // may use one early repair, never an extra attempt on HTTP failure.
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(fast ? 100 : 1000), timeProvider);
         while (await timer.WaitForNextTickAsync(token))
         {
@@ -119,7 +126,12 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             if (!MinuteDue(market, india, out var closingBar)) continue;
             var start = new DateTimeOffset(india.Date + market.SessionStart.ToTimeSpan(), india.Offset).ToUniversalTime();
             var provider = PaperDataSource.Of(gateway, market.Code);
-            if (!gate.Begin(now, provider)) continue;
+            var first = fast && provider == "Upstox" &&
+                NiftyClosedMinuteRefresh.EarlyRepair(NiftyClosedMinuteRefresh.CloseAt(now), now)
+                ? timings.Read(market.Code, provider, NiftyClosedMinuteRefresh.CloseAt(now))?.First : null;
+            var missing = first is { Failure: null, ProviderMismatch: false } &&
+                (first.CurrentSpot == false || market == TradingMarketCatalog.Nifty && first.CurrentFuture == false);
+            if (!gate.Begin(now, provider, missing)) continue;
             var day = DateOnly.FromDateTime(india.Date);
             var bootstrap = market == TradingMarketCatalog.Nifty && bootstrapped.GetValueOrDefault(provider) != day;
             var needIndex = bootstrap || closingBar || provider == "Upstox";
@@ -248,21 +260,32 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             return complete && fresh;
         }
         if (future?.GrowwSymbol is null) return false;
+        async Task<bool> PublishCashAsync(Instrument cash)
+        {
+            var result = await Fetch("CASH", cash.GrowwSymbol!);
+            if (result.Source != provider || result.IntervalInMinutes != 1) return false;
+            await importer.ImportAsync(cash, result, now, token);
+            var present = Current(result);
+            timings.Record(market.Code, provider, now, spot: true, saved: true, current: present);
+            if (present) nifty?.CashCommitted(provider, expected.AddMinutes(1));
+            return present;
+        }
         var futures = Fetch("FNO", future.GrowwSymbol);
-        var spot = index is null ? null : Fetch("CASH", index.GrowwSymbol!);
+        // Publish the peer reference as soon as the cash insert commits.
+        // Only HTTP overlaps: no simultaneous operations on the same DbContext.
+        var spot = index is null ? null : PublishCashAsync(index);
         if (spot != null) await Task.WhenAll(futures, spot);
         var history = await futures;
-        var indexHistory = spot == null ? null : await spot;
-        if (history.Source != provider || history.IntervalInMinutes != 1 ||
-            indexHistory != null && (indexHistory.Source != provider || indexHistory.IntervalInMinutes != 1)) return false;
+        if (history.Source != provider || history.IntervalInMinutes != 1) return false;
         // Nifty still requires the matched pair.
         await importer.ImportAsync(future, history, now, token);
         var active = Current(history);
         if (active && provider == "Groww" && market == TradingMarketCatalog.Nifty)
             nifty?.GrowwClosed(false, expected.AddMinutes(1));
-        if (indexHistory != null || !active)
+        if (spot != null || !active)
             timings.Record(market.Code, provider, now, spot: false, saved: true, current: active);
-        if (indexHistory == null)
+        if (spot != null) return active && await spot;
+        GrowwHistoricalCandles indexHistory;
         {
             // Groww normally closes cash bars on the next quote. Never declare the
             // pair ready on futures alone when that quote is delayed or absent.
@@ -290,11 +313,9 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             if (indexHistory.Source != provider || indexHistory.IntervalInMinutes != 1 ||
                 PaperDataSource.Of(gateway,market.Code) != provider) return false;
         }
-        if (spot == null)
-            await importer.ImportAsync(index!, indexHistory, now, token, expected, expected.AddMinutes(1));
-        else
-            await importer.ImportAsync(index!, indexHistory, now, token);
+        await importer.ImportAsync(index!, indexHistory, now, token, expected, expected.AddMinutes(1));
         var currentSpot = Current(indexHistory);
+        if (currentSpot) nifty?.CashCommitted(provider, expected.AddMinutes(1));
         timings.Record(market.Code, provider, now, spot: true, saved: true, current: currentSpot);
         return active && currentSpot;
     }

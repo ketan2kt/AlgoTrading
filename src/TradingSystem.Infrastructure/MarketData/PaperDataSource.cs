@@ -63,7 +63,10 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
     public Task UseBackupAsync(CancellationToken token) => UseAsync("NIFTY", "Upstox", token);
     public Task UseBackupAsync(string market, CancellationToken token) => UseAsync(market, "Upstox", token);
     public Task UsePrimaryAsync(string market, CancellationToken token) => UseAsync(market, "Groww", token);
-    private async Task UseAsync(string market, string source, CancellationToken token)
+    internal Task<bool> HandoffAsync(string market, string source, Func<bool> stillReady, CancellationToken token) =>
+        UseAsync(market, source, token, stillReady);
+
+    private async Task<bool> UseAsync(string market, string source, CancellationToken token, Func<bool>? stillReady = null)
     {
         market = Canonical(market);
         if (market is not ("NIFTY" or "SENSEX")) throw new ArgumentException("Unsupported paper market.", nameof(market));
@@ -72,25 +75,27 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
         try
         {
             if (Volatile.Read(ref session) != Today) await InitializeAsync(token);
-            await PersistAsync(market, source, token);
+            return await PersistAsync(market, source, stillReady, token);
         }
         finally { pendingWrites.AddOrUpdate(market, 0, static (_, count) => count - 1); }
     }
 
-    private async Task PersistAsync(string market, string source, CancellationToken token)
+    private async Task<bool> PersistAsync(string market, string source, Func<bool>? stillReady, CancellationToken token)
     {
         await gate.WaitAsync(token);
         try
         {
-            if (session == Today && GetSource(market) == source) return;
+            if (session == Today && GetSource(market) == source || stillReady?.Invoke() == false) return false;
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
             var updated = session == Today ? new Dictionary<string, string>(sources, StringComparer.Ordinal) : new(StringComparer.Ordinal);
             updated[market] = source;
             await Save(RoutingKey, System.Text.Json.JsonSerializer.Serialize(new Routing(Today, updated)));
+            if (stillReady?.Invoke() == false) return false;
             await db.SaveChangesAsync(token); // Must be durable before any backup signal is exposed.
             Volatile.Write(ref sources, updated);
             Volatile.Write(ref session, Today);
+            return true;
 
             async Task Save(string key, string value)
             {

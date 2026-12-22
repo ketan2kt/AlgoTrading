@@ -212,6 +212,13 @@ public static class DependencyInjection
         services.AddSingleton<IUpstoxIndexSocketFactory, UpstoxIndexSocketFactory>();
         services.AddSingleton<IUpstoxIndexStreamTransport, UpstoxIndexStreamTransport>();
         services.AddSingleton<IWorkspaceIndexStreamOwner, WorkspaceIndexStreamOwner>();
+        services.AddHttpClient(GrowwHistoricalFeedTransport.DecisionClientName, client =>
+        {
+            client.BaseAddress = new Uri("https://api.groww.in/");
+            client.Timeout = TimeSpan.FromSeconds(8);
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(static _ => true);
+        services.AddSingleton<GrowwDecisionStream>();
         services.AddHostedService<UpstoxIndexStreamingService>();
         services.AddHostedService<WorkspaceValuationWorker>();
         services.AddSingleton<PositionLifecycleGate>();
