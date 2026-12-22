@@ -158,6 +158,7 @@ internal sealed partial class AutomatedPaperTradingService(
 
     internal sealed record NiftyRecheck(StrategySignal? Signal = null, Guid? Contract = null)
     {
+        internal bool QuoteClaimed { get; init; }
         internal static bool Changed(bool routeChanged, NiftyDecisionFeed? feed, long? candles, long? spot) =>
             routeChanged || candles.HasValue && feed?.Current(candles.Value) != true ||
             spot.HasValue && feed?.Current(spot.Value) != true;
@@ -511,10 +512,12 @@ internal sealed partial class AutomatedPaperTradingService(
         // A close-aligned cash observation can win the race with native futures.
         // One second is a latency objective, never permission to consume the
         // cursor with the prior minute's volume. The matching commit wakes us.
-        if (decisionFeed != null && latestCandle.IntervalSeconds == 60 &&
-            confirmationCandles[^1].OpenTimeUtc < latestCandle.OpenTimeUtc)
+        if (latestCandle.IntervalSeconds == 60 &&
+            (confirmationCandles.Count == 0 ||
+             confirmationCandles[^1].OpenTimeUtc != latestCandle.OpenTimeUtc ||
+             confirmationCandles[^1].Volume <= 0))
         {
-            state.Record("Scanning", true, "Awaiting the matching Nifty futures close.",
+            state.Record("Scanning", true, "Awaiting the matching Nifty futures close with volume.",
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
@@ -526,10 +529,16 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         var candleDecisionTime = latestCandle.OpenTimeUtc.AddSeconds(latestCandle.IntervalSeconds);
         cycleInputs["closeToEvaluationMs"] = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
-        // Only the interrupted attempt in this serial call is known to have
-        // stopped before SubmitAsync. Never exempt a durable signal on restart.
+        // A restart can recover only a provably unfinished quote read. Never
+        // infer non-submission from a missing fill or broker response.
         if (NiftyRecheck.AlreadyDecided(recoverySignals, candleDecisionTime, handoff.Retry))
         {
+            var saved = recoverySignals.Where(s => s.MarketDataTimestampUtc == candleDecisionTime).ToArray();
+            if (handoff.Retry == null && saved.Length == 1 &&
+                await broker.GetOrderAsync($"{saved[0].Id:N}-ENTRY", cancellationToken) == null &&
+                await NiftyQuoteRecovery.TakeAsync(db, saved[0], timeProvider.GetUtcNow(), cancellationToken)
+                    is { } interrupted && handoff.Request(candleDecisionTime, interrupted))
+                return;
             lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
             state.Record("Scanning", true,
                 "This completed candle already has a durable signal decision; duplicate evaluation was suppressed.",
@@ -962,7 +971,6 @@ internal sealed partial class AutomatedPaperTradingService(
         }
 
         var audit = scope.ServiceProvider.GetRequiredService<IPaperLifecycleAuditStore>();
-        await audit.PersistSignalAsync(signal, cancellationToken);
         var candidates = await db.Instruments.AsNoTracking().Where(value =>
                 value.Exchange == "NSE" && value.Segment == InstrumentSegment.FuturesAndOptions &&
                 (value.Type == InstrumentType.CallOption || value.Type == InstrumentType.PutOption) &&
@@ -992,6 +1000,8 @@ internal sealed partial class AutomatedPaperTradingService(
             });
         if (selectedOption is null)
         {
+            if (handoff.Retry?.QuoteClaimed == true) return;
+            await audit.PersistSignalAsync(signal, cancellationToken);
             await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
                 latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
                 relativeVolume, regime, "OptionUnavailable",
@@ -1010,6 +1020,8 @@ internal sealed partial class AutomatedPaperTradingService(
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
+        if (handoff.Retry is { QuoteClaimed: true, Signal: { } originalSignal })
+            signal = signal with { SignalId = originalSignal.SignalId };
         var duplicateActiveContract = ActiveContractEntryPolicy.IsDuplicate(
             tradeState.OpenPositions.Select(open => new ActiveContractExposure(
                 open.Entry.InstrumentId, open.Entry.Direction)),
@@ -1017,6 +1029,7 @@ internal sealed partial class AutomatedPaperTradingService(
             Direction.Buy);
         if (duplicateActiveContract)
         {
+            await audit.PersistSignalAsync(signal, cancellationToken);
             var reason = $"{selectedOption.TradingSymbol} already has an active long paper position; " +
                          "the existing position will continue to be managed instead of adding duplicate exposure.";
             await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
@@ -1032,6 +1045,11 @@ internal sealed partial class AutomatedPaperTradingService(
         }
 
         var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
+        if (handoff.Retry?.QuoteClaimed != true)
+        {
+            NiftyQuoteRecovery.Stage(db, signal, selectedOption.InstrumentId);
+            await audit.PersistSignalAsync(signal, cancellationToken);
+        }
         EntryQuoteAcquisition.Receipt receipt;
         PremiumResponseResult? premiumResponse;
         var quoteAgeLimit = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
@@ -1052,8 +1070,20 @@ internal sealed partial class AutomatedPaperTradingService(
             premiumResponse = await premiumTask;
             if (premiumResponse is not null) cycleInputs["premiumResponse"] = premiumResponse;
         }
-        catch (TimeoutException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+            NiftyQuoteRecovery.Transient(ex))
         {
+            if (handoff.Retry == null && timeProvider.GetUtcNow() < signal.ExpiresAtUtc &&
+                (signal.Opportunity == null || timeProvider.GetUtcNow() <= signal.Opportunity.ExpiresAtUtc) &&
+                await NiftyQuoteRecovery.SealAsync(db, signal, true, cancellationToken) &&
+                handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId) { QuoteClaimed = true }))
+            {
+                // The claim is the durable interruption audit. Do not consume
+                // the unique strategy-evaluation row with a provisional timeout:
+                // a recovered fill must still count against the strategy limit.
+                lastEvaluatedCandleUtc = null;
+                return;
+            }
             const string reason = "No current option quote within the entry deadline and freshness budget.";
             await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
                 latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr, relativeVolume,
@@ -1062,6 +1092,8 @@ internal sealed partial class AutomatedPaperTradingService(
                 signalId: signal.SignalId, optionSymbol: selectedOption.TradingSymbol);
             return;
         }
+        if (handoff.Retry?.QuoteClaimed != true &&
+            !await NiftyQuoteRecovery.SealAsync(db, signal, false, cancellationToken)) return;
         var quote = receipt.Quote;
         if (RouteChanged() || quote.Source != latestCandle.Source)
         {
@@ -1227,6 +1259,12 @@ internal sealed partial class AutomatedPaperTradingService(
                 .Select(value => new StrategyPriceBar(value.OpenTimeUtc,
                     value.Open, value.High, value.Low, value.Close, value.Volume))
                 .ToArrayAsync(cancellationToken)).OrderBy(value => value.OpenTimeUtc).ToArray();
+        }
+        if (await EfPaperKillSwitchService.ActiveAsync(db, cancellationToken))
+        {
+            state.Record("KillSwitchActive", false, "Paper kill switch activated before submission.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return;
         }
         var finalCheckedAt = timeProvider.GetUtcNow();
         var finalTiming = NiftyFinalEntryTimingPolicy.Evaluate(candleDecisionTime,

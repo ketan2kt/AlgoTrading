@@ -193,6 +193,13 @@ public sealed partial class UpstoxIndexStreamingTests
         var needed = series[0].SignedStrike;
         var signal = feed.MissingOptions(start, needed);
         Assert.NotNull(signal);
+        feed.Bar(series[0].Key, start, start.AddSeconds(5), new(100, 110, 90, 109, 150, 320));
+        feed.Disconnect();
+        Assert.False(signal.IsCompleted);
+        Assert.NotNull(feed.MissingOptions(start, null));
+        Assert.False(feed.Snapshot(At.AddMinutes(-16), 16)!.Prices[needed][^1].Valid);
+        signal = feed.MissingOptions(start, needed);
+        Assert.NotNull(signal);
         feed.Bar(series[1].Key, start, At, new(100, 105, 90, 103, 180, 250));
         feed.Bar(series[0].Key, start, At, new(100, 105, 90, 103, 0, 250));
         Assert.False(signal.IsCompleted);
@@ -201,6 +208,7 @@ public sealed partial class UpstoxIndexStreamingTests
         await signal.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.Null(feed.MissingOptions(start, needed));
         Assert.Equal(125, feed.Snapshot(At.AddMinutes(-16), 16)!.Prices[needed][^1].Volume);
+        Assert.Equal(320, feed.Snapshot(At.AddMinutes(-16), 16)!.Prices[needed][^1].Oi);
         Assert.NotNull(feed.MissingOptions(At, needed));
     }
 

@@ -63,8 +63,11 @@ public sealed partial class FastPositionProtectionTests
               (1, "firstSelected"), (1, "firstSame"), (1, "firstSwitch"), (1, "firstExpired"),
               (-1, "firstSwitch"), (-1, "firstExpired"), (-1, "firstSame"),
               (1, "waitStrike"), (-1, "waitStrike"), (1, "waitPeer"), (-1, "waitPeer"),
-              (1, "waitCash"), (-1, "waitCash"), (1, "waitLeaders"), (-1, "waitLeaders") })
+        (1, "waitCash"), (-1, "waitCash"), (1, "waitLeaders"), (-1, "waitLeaders"),
+        (1, "waitOrigin"), (-1, "waitOrigin"), (1, "kill"), (-1, "kill"),
+        (1, "killDuringWatch"), (-1, "killDuringWatch") })
         {
+            var firstSame = scenario is "firstSame" or "waitOrigin" or "kill" or "killDuringWatch";
             var includePrevious = scenario != "noPrior";
             var replace = scenario == "replace";
             var delayed = scenario == "late";
@@ -126,9 +129,11 @@ public sealed partial class FastPositionProtectionTests
                     var c = 1500 + (i-29)*6 + (80000-Math.Abs(b.SignedStrike))*side/2;
                     if (b.SignedStrike == side * 80000 - 400) c -= 10;
                     var volume = b.SignedStrike > side * 80000 ? 150 : 1400;
-                    if ((scenario == "firstSame" || side < 0 && scenario is ("firstSwitch" or "firstExpired"))
+                if ((firstSame || side < 0 && scenario is ("firstSwitch" or "firstExpired"))
                         && b.SignedStrike != side*80000-300) volume = 150;
                     feed.Bar(b.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, volume, 12000));
+                if (scenario == "waitOrigin" && i == 29 && b.SignedStrike == side*80000-100) continue;
+                feed.Bar(b.Key, stamp, stamp.AddMinutes(1), new(c-1, c+10, c-10, c, volume, 12000));
                 }
             }
             await db.SaveChangesAsync();
@@ -151,7 +156,15 @@ public sealed partial class FastPositionProtectionTests
             var selected = bindings.Single(b => b.SignedStrike == side*80000-200);
             var earlySwitch = scenario is "firstSwitch" or "firstExpired";
             var newStrike = scenario == "firstSelected" || earlySwitch && side == 1;
-            if (side == 1 && scenario != "firstSame")
+            if (scenario == "waitOrigin")
+            {
+                f.Clock.Now = now.AddSeconds(5);
+                await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                Assert.False(await db.MarketPaperPositions.AnyAsync());
+                var origin = bindings.Single(b => b.SignedStrike == side*80000-100);
+                feed.Bar(origin.Key, now.AddMinutes(-1), f.Clock.Now, new(1549,1560,1540,1550,150,12000));
+            }
+            if (side == 1 && !firstSame)
             {
                 // In the fallback cases this contract has already rebounded before
                 // the signal. Its old offer must never fill the initial opportunity.
@@ -164,11 +177,27 @@ public sealed partial class FastPositionProtectionTests
             }
             foreach (var (ms, price) in new[] { (100,1650m), (700,1644m), (1200,1647m) })
             {
-                var at = f.Clock.Now = now.AddMilliseconds(ms + (delayed ? 2521 : 0));
+                var at = f.Clock.Now = now.AddMilliseconds(ms + (scenario == "waitOrigin" ? 5000 : delayed ? 2521 : 0));
                 feed.Print(target.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
                     price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
             }
             if (newStrike) f.Clock.Now = now.AddMilliseconds(1300);
+            if (scenario is "kill" or "killDuringWatch")
+            {
+                Task? running = null;
+                if (scenario == "killDuringWatch")
+                {
+                    f.Lots.BlockedCall = 2;
+                    running = f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                    await f.Lots.Started.Task.WaitAsync(deadline.Token);
+                }
+                await new EfPaperKillSwitchService(db, f.Clock).SetAsync(true, "test", "test", deadline.Token);
+                f.Lots.Release.TrySetResult();
+                if (running != null) await running;
+                await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                Assert.False(await db.MarketPaperPositions.AnyAsync());
+                continue;
+            }
             if (earlySwitch)
             {
                 foreach (var row in await db.Candles.AsNoTracking().ToListAsync())
@@ -190,7 +219,7 @@ public sealed partial class FastPositionProtectionTests
                 }
             }
             await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
-            if (newStrike || earlySwitch || scenario == "firstSame")
+            if (newStrike || earlySwitch || firstSame)
             {
                 await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
                 var opened = await db.MarketPaperPositions.SingleAsync();
@@ -233,7 +262,7 @@ public sealed partial class FastPositionProtectionTests
                         foreach (var key in PeerTurnVolumeCache.Keys)
                             Assert.True(leaders.Observe(key, now, 1000, f.Clock.Now, index/3));
                     var closeKey = scenario == "waitStrike" ? target.Key : selected.Key;
-                    feed.Bar(closeKey, now, now.AddSeconds(59), new(1600,1610,1590,1600,1400,12000));
+                    feed.Bar(closeKey, now, now.AddMinutes(1), new(1600,1610,1590,1600,1400,12000));
                     await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
                     Assert.False(await db.MarketPaperPositions.AnyAsync());
                     if (scenario == "waitPeer")
@@ -251,7 +280,7 @@ public sealed partial class FastPositionProtectionTests
                 // and restoring it must not allow a stale signal to buy that contract.
                 if (replace) feed.Track(bindings.Where(b => b.Key != target.Key));
                 feed.Track(bindings.Select(b => b with { }));
-                feed.Bar(target.Key, now, now.AddSeconds(59), new(1600,1610,1590,1600,1400,12000));
+                feed.Bar(target.Key, now, now.AddMinutes(1), new(1600,1610,1590,1600,1400,12000));
                 Task? checking = null;
                 if (scenario is "quote" or "missingContext")
                 {

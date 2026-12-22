@@ -309,6 +309,10 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         var history = await futures;
         if (history.Source != provider || history.IntervalInMinutes != 1) return false;
         // Nifty still requires the matched pair.
+        // Do not let a zero-volume placeholder occupy the immutable native
+        // slot or acknowledge it to the refresh gate. A later pull can fill it.
+        if (market == TradingMarketCatalog.Nifty)
+            history = history with { Candles = history.Candles.Where(c => c.Volume > 0).ToArray() };
         await importer.ImportAsync(future, history, now, token);
         var active = Current(history);
         if (active && provider == "Groww" && market == TradingMarketCatalog.Nifty)

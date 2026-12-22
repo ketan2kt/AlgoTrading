@@ -83,8 +83,12 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         d.Nifty.Length>=r && d.Nifty[r-1]>0 && d.Chain.Count>0 &&
         d.Stocks.Count>0;
 
-    public static Setup? Score(ContinuationForecast model, SessionData d,int r)
+    public static Setup? Score(ContinuationForecast model, SessionData d,int r) =>
+        Score(model, d, r, out _);
+
+    private static Setup? Score(ContinuationForecast model, SessionData d,int r, out bool missing)
     {
+        missing = false;
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(d);
         if(!Usable(d,r))return null;
@@ -111,7 +115,12 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         for(int w=-1;w<=1;w+=2)
         {
             int strike=atm-(regime==G.Directional?100*w:0);
-            if(!d.Chain.TryGetValue(strike*w,out var path)||path.Length<r||!path[r-1].Liquid)continue;
+            if(!d.Chain.TryGetValue(strike*w,out var path)||path.Length<r||!path[r-1].Valid)
+            {
+                missing = true;
+                continue;
+            }
+            if(!path[r-1].Liquid)continue;
             var test=OptionPremiumResponsePolicy.Prepare("sensex",w>0?InstrumentType.CallOption:InstrumentType.PutOption,
                 prev,60,sessionOpen.AddMinutes(r));
             if(test!=null&&path[r-11].Volume>0&&path[r-1].Close-path[r-11].Close<test.RequiredGain)continue;
@@ -122,10 +131,13 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         return best;
     }
 
+    public bool WaitingForStrike { get; private set; }
+
     // The caller still owns session rules, risk, re-entry, position and kill-switch checks.
     public EntryPlan? BeginMinute(SessionData d,int r,bool occupied,decimal tick)
     {
         ArgumentNullException.ThrowIfNull(d);
+        WaitingForStrike = false;
         if(occupied)Cancel();
         if(r<=last)return null;
         if(r!=last+1)Cancel();
@@ -159,7 +171,10 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
             };
             return watching;
         }
-        var fresh=Score(forecast,d,r);
+        var fresh=Score(forecast,d,r,out var missing);
+        // Never delay a valid side on account of the other side. If neither
+        // can be scored yet, the caller must retain the pre-minute snapshot.
+        WaitingForStrike = fresh == null && missing;
         if(fresh!=null)pending=fresh;
         var s=pending;
         if(s==null||r-s.Minute>3){pending=null;return null;}
@@ -169,8 +184,12 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         if(w>0?b.Close<s.Low:b.Close>s.High){pending=null;return null;}
         decimal progress=(b.Close-s.Close)*w;
         if(progress<0||progress>Math.Max(15m,s.High-s.Low))return null;
-        if(!d.Chain.TryGetValue(origin*w,out var original)||original.Length<r||
-            !original[r-1].Valid||original[r-1].Volume<100)return null;
+        if(!d.Chain.TryGetValue(origin*w,out var original)||original.Length<r||!original[r-1].Valid)
+        {
+            WaitingForStrike = true;
+            return null;
+        }
+        if(original[r-1].Volume<100)return null;
         int strike=origin-w*200;
         if(!d.Chain.TryGetValue(strike*w,out var path)||path.Length<r||!path[r-1].Liquid)
         {strike=origin;path=original;}

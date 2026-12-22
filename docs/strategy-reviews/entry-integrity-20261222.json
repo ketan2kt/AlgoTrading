@@ -1,0 +1,11 @@
+{
+  "kind": "strategy",
+  "affected": ["nifty", "sensex"],
+  "reason": "Restore existing paper-stop enforcement, require closed Sensex option rows and retry incomplete setup inputs within the same minute. Require positive same-minute Nifty futures volume and allow one guarded recheck of an unsubmitted quote using the original contract and expiry. No strategy, scoring, stop, sizing, exposure limit, exit or broker control changes. Availability may change; no P&L claims.",
+  "tests": [
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Restart.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs"
+  ]
+}

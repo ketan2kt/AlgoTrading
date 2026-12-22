@@ -12,6 +12,11 @@ internal sealed class EfPaperKillSwitchService(TradingDbContext dbContext, TimeP
 {
     private const string Key = "EmergencyKillSwitch";
 
+    internal static async Task<bool> ActiveAsync(TradingDbContext db, CancellationToken token) =>
+        IsActive(await db.ApplicationSettings.AsNoTracking()
+            .Where(s => s.Mode == TradingMode.Paper && s.Key == Key)
+            .Select(s => s.ValueJson).SingleOrDefaultAsync(token));
+
     public async Task<PaperKillSwitchStatus> GetAsync(CancellationToken cancellationToken)
     {
         var setting = await dbContext.ApplicationSettings.AsNoTracking().SingleOrDefaultAsync(

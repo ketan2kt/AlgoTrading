@@ -236,6 +236,13 @@ internal sealed partial class MultiMarketPaperTradingService(
         if (india.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return;
         var localTime = TimeOnly.FromDateTime(india.DateTime);
         if (localTime < market.SessionStart || localTime > market.SessionEnd) return;
+        if (market == TradingMarketCatalog.Sensex &&
+            await EfPaperKillSwitchService.ActiveAsync(db, cancellationToken))
+        {
+            recoveryEngine?.Cancel();
+            confirmedContract = null;
+            return;
+        }
         var today = DateOnly.FromDateTime(india.Date);
         var underlying = await FindUnderlyingAsync(db, market, today, cancellationToken);
         if (underlying is null)
@@ -1046,6 +1053,17 @@ internal sealed partial class MultiMarketPaperTradingService(
         var breakout = market == TradingMarketCatalog.Sensex
             ? SensexBreakoutAtFill.Freeze(recordedStrategy, decision.Direction.Value, priceBars, interval) : null;
         var spotSample = breakout is not null ? new SensexFillSpotSample(protectionQuotes?.SensexSpot) : null;
+        // A rebound watch can outlive the initial controls snapshot. Re-read
+        // the same global switch before creating a position or waking the mirror.
+        if (recovery == null && market == TradingMarketCatalog.Sensex &&
+            await EfPaperKillSwitchService.ActiveAsync(db, cancellationToken))
+        {
+            recoveryEngine?.Cancel();
+            confirmedContract = null;
+            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "PaperKillSwitch",
+                decision.Confidence, ["Paper kill switch activated before entry."], cancellationToken);
+            return;
+        }
         if (recovery != null && (recoveryFill == null ||
             !await CanCommitRecoveryAsync(db, recovery, recoveryFill, lotConfiguration.SensexLots,
                 scope.ServiceProvider, cancellationToken)))

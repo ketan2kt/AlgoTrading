@@ -1,4 +1,6 @@
 using System.Reflection;
+using TradingSystem.Application.Strategies;
+using TradingSystem.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using TradingSystem.Domain.Trading;
@@ -78,12 +80,75 @@ public sealed partial class FastPositionProtectionTests
         feed.ObserveSpot(f.Clock.Now, f.Clock.Now, 25000);
         await Cycle();
         Assert.Equal(1, await decisions.CountAsync());
-        Add(future, end);
+        db.Candles.Add(new(Guid.NewGuid(), future.Id, end, 60, 25000, 25005, 24995, 25000, 0, "Upstox"));
         await db.SaveChangesAsync();
         f.Clock.Now = next.AddMilliseconds(1450);
+        await Cycle();
+        Assert.Equal(1, await decisions.CountAsync());
+        foreach (var delay in new[] { 1500, 1605 })
+        {
+            f.Clock.Now = next.AddMilliseconds(delay);
+            feed.ObserveSpot(f.Clock.Now, f.Clock.Now, 25000);
+            feed.ObserveBar(NiftyDecisionFeed.CashKey, end, f.Clock.Now, 25000, 25005, 24995, 25000, 0);
+            feed.ObserveBar("NSE_FO|8321", end, f.Clock.Now, 25000, 25005, 24995, 25000, 500);
+        }
+        var stop = new EfPaperKillSwitchService(db, f.Clock);
+        await stop.SetAsync(true, "test", "test", default);
+        await Cycle();
+        Assert.Equal(1, await decisions.CountAsync());
+        await stop.SetAsync(false, "test", "test", default);
         await Cycle();
         await Cycle();
         Assert.Equal(2, await decisions.CountAsync());
         Assert.Equal(1, await decisions.CountAsync(x => x.CandleTimeUtc == next));
+        Assert.Equal(0, (await db.Candles.AsNoTracking().SingleAsync(c =>
+            c.InstrumentId == future.Id && c.OpenTimeUtc == end)).Volume);
+    }
+
+    [DockerFact]
+    public async Task NiftyQuoteRecoveryRequiresAnUnexpiredUnsubmittedCheckpointAndHasOneOwner()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await using var scope = f.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var store = new EfPaperLifecycleAuditStore(db, new Audit(), f.Clock);
+        foreach (var side in new[] { Direction.Buy, Direction.Sell })
+        foreach (var test in new[] { "restart", "legacy", "expired", "submitted", "risk", "sealed", "race" })
+        {
+            var at = f.Clock.Now;
+            var contract = Guid.NewGuid();
+            var signal = new StrategySignal(Guid.NewGuid(), "example", "1", Guid.NewGuid(), side,
+                SignalEntryType.Market, 200, 180, 220, 1, .8m, default, [], [], at, at.AddSeconds(10));
+            if (test != "legacy") AutomatedPaperTradingService.NiftyQuoteRecovery.Stage(db, signal, contract);
+            await store.PersistSignalAsync(signal, default);
+            var row = await db.Signals.AsNoTracking().SingleAsync(x => x.Id == signal.SignalId);
+            if (test == "sealed")
+                Assert.True(await AutomatedPaperTradingService.NiftyQuoteRecovery.SealAsync(db, signal, false, default));
+            if (test == "submitted")
+                db.PaperBrokerEvents.Add(new(Guid.NewGuid(), side == Direction.Buy ? 1 : 2,
+                    "Submitted", $"{row.Id:N}-ENTRY", "{}", at));
+            if (test == "risk")
+                db.RiskDecisions.Add(new(Guid.NewGuid(), row.Id, false, 0, "[]", "{}", at));
+            await db.SaveChangesAsync();
+            var now = at.AddSeconds(test == "expired" ? 10 : 1);
+            var take = AutomatedPaperTradingService.NiftyQuoteRecovery.TakeAsync(db, row, now, default);
+            if (test == "race")
+            {
+                await using var other = f.Services.CreateAsyncScope();
+                var competing = other.ServiceProvider.GetRequiredService<TradingDbContext>();
+                var won = await AutomatedPaperTradingService.NiftyQuoteRecovery.SealAsync(competing, signal, false, default);
+                Assert.NotEqual(won, await take != null);
+            }
+            else if (test == "restart")
+            {
+                var retry = Assert.IsType<AutomatedPaperTradingService.NiftyRecheck>(await take);
+                Assert.True(retry.QuoteClaimed);
+                Assert.True(retry.Matches(signal, contract, now));
+                Assert.False(retry.Matches(signal, Guid.NewGuid(), now));
+                Assert.False(retry.Matches(signal, contract, signal.ExpiresAtUtc));
+            }
+            else Assert.Null(await take);
+            Assert.Null(await AutomatedPaperTradingService.NiftyQuoteRecovery.TakeAsync(db, row, now, default));
+        }
     }
 }

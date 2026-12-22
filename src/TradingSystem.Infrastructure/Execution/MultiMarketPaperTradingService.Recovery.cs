@@ -274,6 +274,12 @@ internal sealed partial class MultiMarketPaperTradingService
         var confirmation = evaluator.CopyConfirmation();
         var snapshot = evaluator.CopyBeforeSignal();
         var plan = evaluator.BeginMinute(data, r, false, .05m);
+        if (plan == null && evaluator.WaitingForStrike && beforeSignal == null)
+        {
+            recoveryEngine = snapshot;
+            inputTiming.WaitingForInputs = true;
+            return Skip("Waiting for the setup strike's closed option minute.");
+        }
         if (plan is null) return Skip("No qualifying CE or PE option recovery setup on the closed data.");
         if (!panel.Contracts.TryGetValue(plan.Strike * plan.Setup.Side, out var binding) ||
             binding.Instrument.TickSize <= 0 ||
@@ -313,6 +319,12 @@ internal sealed partial class MultiMarketPaperTradingService
         var lots = await services.GetRequiredService<ITradingLotConfigurationService>().GetAsync(token);
         var latest = await db.MarketPaperPositions.AsNoTracking().AnyAsync(p => p.Market == "sensex" &&
             (p.Status == "Active" || p.OpenedAtUtc >= watch.Plan.Start || p.ClosedAtUtc >= watch.Plan.Start), token);
+        if (await EfPaperKillSwitchService.ActiveAsync(db, token))
+        {
+            recoveryEngine?.Cancel();
+            confirmedContract = null;
+            return false;
+        }
         var now = timeProvider.GetUtcNow();
         return !latest && lots.SensexLots == configuredLots && !degradedManagement.ContainsKey("sensex") &&
             recoverySession is { } session && session.Source == PaperDataSource.Of(gateway, "sensex") &&

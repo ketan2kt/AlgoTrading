@@ -91,9 +91,15 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
         {
             if (!contracts.TryGetValue(key, out var series) || published < series.LastPublication) return;
             series.LastPublication = published;
-            // A late final I1 row can correct OHLCV, but must not bring next-minute OI backwards.
-            var oi = published < start.AddMinutes(1) ? bar.Oi :
-                series.Interest.GetValueOrDefault(start, series.Bars.GetValueOrDefault(start).Oi);
+            // Upstox sends forming I1 rows too. Time passing (or reconnecting)
+            // cannot promote one to a close. Keep only its in-minute OI.
+            if (published < start.AddMinutes(1))
+            {
+                if (bar.Oi > 0) series.Interest[start] = bar.Oi;
+                if (series.Interest.Count > 20) series.Interest.Remove(series.Interest.Keys.Min());
+                return;
+            }
+            var oi = series.Interest.GetValueOrDefault(start, series.Bars.GetValueOrDefault(start).Oi);
             series.Bars[start] = bar with { Oi = oi };
             if (series.Bars.Count > 20) series.Bars.Remove(series.Bars.Keys.Min());
             if (pendingPanel != null && pendingOpen == start && Ready(start, pendingStrike))

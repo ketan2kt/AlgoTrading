@@ -238,8 +238,13 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
                 rows.Count > 0 && rows[^1].InstrumentId == id && rows[^1].Source == provider &&
                 rows[^1].IntervalSeconds == 60 && rows[^1].IsValid &&
                 (rows[^1].OpenTimeUtc == latest.AddMinutes(-1) || expected.Matches(rows[^1], volume));
-            if (!Valid(cash, indexId, index, false) || !Valid(futures, selectedFuture, contract, true) ||
-                cash[^1].OpenTimeUtc == latest && futures[^1].OpenTimeUtc == latest) return null;
+            // Existing zero-volume placeholders are never actionable. A confirmed
+            // same-provider close can supply volume only when all prices agree.
+            bool repair = futures.Count > 0 && futures[^1].OpenTimeUtc == latest &&
+                futures[^1].Volume == 0 && contract.Volume > 0;
+            if (!Valid(cash, indexId, index, false) || !Valid(futures, selectedFuture, contract, !repair) ||
+                !repair && cash[^1].OpenTimeUtc == latest && futures[^1].OpenTimeUtc == latest) return null;
+            if (repair) futures[^1] = contract.AsCandle(selectedFuture, provider);
             if (cash[^1].OpenTimeUtc < latest) cash.Add(index.AsCandle(indexId, provider));
             if (futures[^1].OpenTimeUtc < latest) futures.Add(contract.AsCandle(selectedFuture, provider));
             return generation;

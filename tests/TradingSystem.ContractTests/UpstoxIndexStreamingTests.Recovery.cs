@@ -14,6 +14,19 @@ public sealed partial class UpstoxIndexStreamingTests
     private static readonly DateOnly Day = new(2026, 12, 18);
 
     [Fact]
+    public void NiftyRetryIsLimitedToTransientReads()
+    {
+        static bool Retry(Exception error) => AutomatedPaperTradingService.NiftyQuoteRecovery.Transient(error);
+        Assert.True(Retry(new TimeoutException()));
+        Assert.True(Retry(new HttpRequestException()));
+        Assert.True(Retry(new TradingSystem.Application.Broker.GrowwApiException("book", "INCOMPLETE_BOOK")));
+        Assert.True(Retry(new TradingSystem.Application.Broker.GrowwApiException("stale", "STALE_DATA")));
+        Assert.False(Retry(new TradingSystem.Application.Broker.GrowwApiException("auth", null, 401)));
+        Assert.False(Retry(new HttpRequestException("rate limit", null, System.Net.HttpStatusCode.TooManyRequests)));
+        Assert.False(Retry(new InvalidDataException()));
+    }
+
+    [Fact]
     public void ForecastCoversRolloverAndRejectsPartialOrOverlappingWindows()
     {
         var model = ContinuationForecast.Packaged;
@@ -277,6 +290,7 @@ public sealed partial class UpstoxIndexStreamingTests
             var stamp = start.AddMinutes(i);
             var volume = bind.SignedStrike > side * 80000 ? 150 : 1400;
             feed.Bar(bind.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, volume, 12000));
+            feed.Bar(bind.Key, stamp, stamp.AddMinutes(1), new(c-1, c+10, c-10, c, volume, 18000));
         }
         var panel = Assert.IsType<SensexContinuationFeed.Panel>(feed.Snapshot(start, count));
         var data = new SessionData(Day, 2, bars, peer, Symbols.ToDictionary(name => name, _ => peer), panel.Prices);
@@ -341,7 +355,7 @@ public sealed partial class UpstoxIndexStreamingTests
         var next = start.AddMinutes(count);
         binding = panel.Contracts[side * engine.AwaitingStrike!.Value];
         if (scenario != "missingClose")
-            feed.Bar(binding.Key, next, next.AddSeconds(59), new(1600, 1610, 1590, 1600, 1500, 12000));
+            feed.Bar(binding.Key, next, next.AddMinutes(1), new(1600, 1610, 1590, 1600, 1500, 12000));
         clock.Now = next.AddMinutes(1);
         panel = Assert.IsType<SensexContinuationFeed.Panel>(feed.Snapshot(start, count + 1));
         data = data with { Cash = [.. bars, new(next, 80000, 80010, 79990, 80000)],

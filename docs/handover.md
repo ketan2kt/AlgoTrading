@@ -1,6 +1,14 @@
 # Current handover — 22 December 2026
 
+## 22 December — entry integrity follow-up
+
+- Regular Sensex CE/PE checks the global paper stop before evaluation and again at commit. Only a closing I1 publication can supply option OHLCV; forming updates can still supply in-minute OI. A missing origin bar leaves the same minute eligible for re-evaluation. Nifty requires positive matching futures volume, can overlay a fully agreeing confirmed close on a stored zero without rewriting history, and checks the switch before submission.
+- Nifty quote checkpoint: pending audit and signal share SaveChanges. Normal continuation and a single recovery compete for the same audit key. Only pre-submission quote interruptions can retry; signal, contract, timing, opportunity and risk must still pass. No retries of submissions or ambiguous legacy signals. No change to strategy thresholds, exits, stops, live controls or sizing.
+- Isolated PostgreSQL: 37 Sensex ledger cases, Nifty decision/zero-volume/switch, and both directions of restart, expiry, missing proof, order/risk, claim and race cases passed. Full default backend rerun: 2,118 passed, 41 database-dependent skipped before the final transient-error classification test. Historical inventories reused for path retention only. CI and checked package required; real feed delivery and production behavior not established by these tests.
+
 ## 22 December — seven entry continuity corrections
+
+- Release 41dddf4: [CI 51073739111](https://github.com/ketan2kt/AlgoTrading/actions/runs/51073739111) passed, including the PostgreSQL suite and package check. [Deployment 51074596052](https://github.com/ketan2kt/AlgoTrading/actions/runs/51074596052) dispatched once. Completion and operational behavior unverified. Isolated refresh reproduced the package, rejected invalid inputs and passed repeat-run checks. Local backend: 2,118 passed, 40 DB-dependent cases skipped in default run; targeted database results below.
 
 - Nifty consumes a candle after inputs are ready or a durable decision exists, and a same-source stream reset can trigger the existing single pre-submit recheck. Sensex retries late cash/peer/leader/option inputs in the same minute, waits for the confirmed strike, no longer gates standby on optional futures, rechecks first rebounds across cash handoffs, and allows an eligible first rebound at 14:59 but never a 15:00 entry. No changes to thresholds, stops, exits, sizing, broker settings or risk limits.
 - Study 32: appended January–June 2027 only, using 330,272 labeled samples from 687 sessions through 14 Dec 2026. Local automation "Refresh Sensex entry forecast" checks before each expiry. See tools/SensexForecast/README.md. Requires local PC, fresh verified inputs and a checked release. No relabeling expired weights. Coverage warning in Sensex warmup at 21 days.
