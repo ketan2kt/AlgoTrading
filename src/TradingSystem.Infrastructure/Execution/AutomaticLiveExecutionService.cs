@@ -50,9 +50,12 @@ internal sealed partial class AutomaticLiveExecutionService(
     internal async Task RunCycleAsync(CancellationToken cancellationToken)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        // Already-sent buys are exposure, not admission requests. A disconnected
+        // arm service or an unrelated reconciliation hold must not strand a fill.
+        var recoveredEntry = await RecoverSubmittedEntryAsync(db, cancellationToken);
         var armService = scope.ServiceProvider.GetRequiredService<ILiveTradingArmService>();
         var arm = await armService.GetAsync(cancellationToken);
-        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         arm = arm with { Markets = arm.Markets.Where(x => x.ExecutionBroker == broker.Broker).ToArray() };
         foreach (var market in arm.Markets.Where(x => x.Armed))
         {
@@ -66,8 +69,6 @@ internal sealed partial class AutomaticLiveExecutionService(
         // Disarming prevents new entries, not the management of positions already
         // opened while armed. Paper exits and protection changes still have to flow.
         await RenewSwingProtectionAsync(db, cancellationToken);
-        await RecoverSubmittedEntryAsync(db, cancellationToken);
-        await RecoverSubmittedProtectionAsync(db, cancellationToken);
         // Reconcile external actions and our own stop fills before paper
         // lifecycle changes can issue another sell or add-on.
         await ReconcileExternalExitsAsync(db, cancellationToken);
@@ -109,14 +110,10 @@ internal sealed partial class AutomaticLiveExecutionService(
             await NoteDeferredEntriesAsync(db, arm, "Live discovery deferred: an unresolved managed order blocked new entries.", cancellationToken);
             return;
         }
-        var inFlight = await OwnIntents(db).FirstOrDefaultAsync(value =>
-            value.Status == "Submitted" || value.Status == "PartiallyFilled" ||
-            value.Status == "FilledUnprotected", cancellationToken);
-        if (inFlight is not null)
-        {
-            await SubmitEntryAsync(db, inFlight, cancellationToken);
+        if (recoveredEntry || await OwnIntents(db).AnyAsync(value =>
+                value.Status == "Submitted" || value.Status == "PartiallyFilled" ||
+                value.Status == "FilledUnprotected" || value.ExternalReconciliationPending, cancellationToken))
             return;
-        }
         var armedMarkets = arm.Markets.Where(value => value.Armed && value.ChangedAtUtc is not null)
             .Select(value => value.Market).ToArray();
         if (armedMarkets.Length == 0) return;
@@ -411,36 +408,54 @@ internal sealed partial class AutomaticLiveExecutionService(
         }
     }
 
-    private async Task RecoverSubmittedEntryAsync(TradingDbContext db,
-        CancellationToken cancellationToken)
+    private async Task<bool> RecoverSubmittedEntryAsync(TradingDbContext db, CancellationToken token)
     {
-        var pending = await OwnIntents(db).Where(value =>
-                value.Status == "EntrySubmitting")
-            .ToListAsync(cancellationToken);
-        foreach (var intent in pending)
+        // Groww intraday fills already journalled as filled use the stricter stop
+        // recovery protocol below. Never retry a buy or a reserved stop here.
+        var sent = await OwnIntents(db).Where(i => !i.ExternalReconciliationPending &&
+                (i.Status == "EntrySubmitting" || i.Status == "Submitted" ||
+                 ((i.ExecutionBroker != "Groww" || i.IsSwing) &&
+                  (i.Status == "PartiallyFilled" || i.Status == "FilledUnprotected"))))
+            .OrderByDescending(i => i.FilledQuantity).ThenBy(i => i.CreatedAtUtc).ToListAsync(token);
+        List<LiveExecutionIntent> waiting = [];
+        foreach (var intent in sent)
+            await ResumeAsync(intent, firstPass: true);
+        await RecoverSubmittedProtectionAsync(db, token);
+        // A slow or missing acknowledgement must not spend the fill timeout
+        // before another contract's already visible fill gets its stop.
+        foreach (var intent in waiting)
+            await ResumeAsync(intent, firstPass: false);
+        return sent.Count != 0;
+
+        async Task ResumeAsync(LiveExecutionIntent intent, bool firstPass)
         {
             try
             {
-                BrokerOrderSnapshot? order = null;
-                for (var attempt = 0; attempt < 10 && order is null; attempt++)
+                var order = await broker.GetOrderAsync(intent.ClientReference, token);
+                if (firstPass && (order is null || order.FilledQuantity == 0))
                 {
-                    order = await broker.GetOrderAsync(intent.ClientReference, cancellationToken);
-                    if (order is null)
-                        await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+                    waiting.Add(intent);
+                    return;
                 }
-                if (order is null)
-                    throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
-                intent.Submitted(order.BrokerOrderId, timeProvider.GetUtcNow());
-                await db.SaveChangesAsync(cancellationToken);
+                for (var attempt = 0; attempt < 9 && order is null; attempt++)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), token);
+                    order = await broker.GetOrderAsync(intent.ClientReference, token);
+                }
+                if (order is null) throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
+                // Pair exits are handled by sync after external reconciliation.
+                await SubmitAndProtectAsync(db, intent, token, order);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (DbUpdateException) { throw; }
+            catch (Exception exception) when (!token.IsCancellationRequested)
             {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                intent.RequireReconciliation("Broker entry submission outcome is unknown after restart.");
-                await db.SaveChangesAsync(cancellationToken);
+                if (intent.Status is "EntrySubmitting" or "Submitted" or "PartiallyFilled" or "FilledUnprotected")
+                {
+                    intent.RequireReconciliation("Broker entry submission outcome is unknown after restart.");
+                    await db.SaveChangesAsync(token);
+                }
+                if (intent.Status == "ReconciliationRequired")
+                    await QuarantineUncertainPairAsync(db, intent, token);
                 LogCycleFailed(logger, exception);
             }
         }
@@ -552,8 +567,9 @@ internal sealed partial class AutomaticLiveExecutionService(
         try
         {
             using var document = JsonDocument.Parse(json);
-            return document.RootElement.TryGetProperty("effectiveStop", out var node) &&
-                   node.TryGetDecimal(out stop) && stop > .05m;
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                   document.RootElement.TryGetProperty("effectiveStop", out var node) &&
+                   node.ValueKind == JsonValueKind.Number && node.TryGetDecimal(out stop) && stop > .05m;
         }
         catch (JsonException)
         {
@@ -1199,7 +1215,7 @@ internal sealed partial class AutomaticLiveExecutionService(
     }
 
     internal async Task SubmitAndProtectAsync(TradingDbContext db, LiveExecutionIntent intent,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, BrokerOrderSnapshot? recovered = null)
     {
         if (intent.ExecutionBroker != broker.Broker || intent.ExecutionAccount != broker.Account)
             throw new InvalidOperationException("Execution account differs from immutable trade ownership.");
@@ -1212,6 +1228,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             BrokerOrderSnapshot order;
             if (intent.Status == "Pending")
             {
+                if (recovered is not null) throw new InvalidOperationException("Cannot resume an unsent order.");
                 await using var routeScope = scopeFactory.CreateAsyncScope();
                 var currentRoute = await routeScope.ServiceProvider.GetRequiredService<ILiveTradingArmService>().GetAsync(cancellationToken);
                 if (currentRoute.ForMarket(intent.Market) is not { Armed: true } selected || selected.ExecutionBroker != broker.Broker)
@@ -1220,26 +1237,9 @@ internal sealed partial class AutomaticLiveExecutionService(
                     await db.SaveChangesAsync(cancellationToken);
                     return;
                 }
-                if (intent.SourceType == "MARKET_POSITION")
+                if (ExpiredPaperEntry(await UnchangedPaperEntryAsync(db, intent, cancellationToken), timeProvider.GetUtcNow()))
                 {
-                    var paperStillOpen = await db.MarketPaperPositions.AsNoTracking().AnyAsync(value =>
-                        value.Id == intent.SourceId && value.Status == "Active" &&
-                        value.RemainingQuantity > 0, cancellationToken);
-                    if (!paperStillOpen)
-                    {
-                        intent.Reject("Paper position closed before live entry submission.",
-                            timeProvider.GetUtcNow());
-                        await db.SaveChangesAsync(cancellationToken);
-                        return;
-                    }
-                }
-                else if (intent.SourceType == "NIFTY" &&
-                         await db.PaperBrokerEvents.AsNoTracking().AnyAsync(value =>
-                             value.ClientReference == $"{intent.SourceId:N}-EXIT" &&
-                             value.EventType == "OrderFilled", cancellationToken))
-                {
-                    intent.Reject("Paper position closed before live entry submission.",
-                        timeProvider.GetUtcNow());
+                    intent.Reject("Paper entry expired, closed or changed before live submission.", timeProvider.GetUtcNow());
                     await db.SaveChangesAsync(cancellationToken);
                     return;
                 }
@@ -1257,9 +1257,11 @@ internal sealed partial class AutomaticLiveExecutionService(
                 // Market data and execution routing are independent. This adapter
                 // may provide Groww or Upstox data; broker remains the immutable
                 // execution broker/account chosen when the live intent was created.
+                TimeSpan? maximumAge = intent.IsSwing ? null : TimeSpan.FromSeconds(Math.Min(30,
+                    (routeScope.ServiceProvider.GetService<IOptions<MarketDataOptions>>()?.Value ?? new MarketDataOptions()).MaximumAgeSeconds));
                 var check = await LiveEntryQuoteVerifier.CheckAsync(
                     PaperMarketDataGateway.Resolve(routeScope.ServiceProvider),
-                    new(instrument.Exchange, "FNO", instrument.TradingSymbol), timeProvider, cancellationToken);
+                    new(instrument.Exchange, "FNO", instrument.TradingSymbol), timeProvider, maximumAge, intent.StopLoss, cancellationToken);
                 if (!check.Allowed)
                 {
                     intent.Reject(check.Reason, timeProvider.GetUtcNow());
@@ -1277,51 +1279,53 @@ internal sealed partial class AutomaticLiveExecutionService(
                     intent.Reject("Swing execution price/depth or session changed after paper admission.", timeProvider.GetUtcNow());
                     await db.SaveChangesAsync(cancellationToken); return;
                 }
-                var entryRef = $"{intent.SourceId:N}-ENTRY";
-                var exitRef = $"{intent.SourceId:N}-EXIT";
-                var sourceAt = intent.SourceType == "NIFTY"
-                    ? await db.PaperBrokerEvents.AsNoTracking().Where(x => x.ClientReference == entryRef && x.EventType == "OrderFilled" &&
-                        !db.PaperBrokerEvents.Any(e => e.ClientReference == exitRef && e.EventType == "OrderFilled"))
-                        .OrderBy(x => x.OccurredAtUtc).Select(x => (DateTimeOffset?)x.OccurredAtUtc).FirstOrDefaultAsync(cancellationToken)
-                    : await db.MarketPaperPositions.AsNoTracking().Where(x => x.Id == intent.SourceId && x.Status == "Active" && x.RemainingQuantity > 0)
-                        .Select(x => (DateTimeOffset?)x.OpenedAtUtc).SingleOrDefaultAsync(cancellationToken);
-                var checkedAt = timeProvider.GetUtcNow();
-                if (sourceAt is null || sourceAt > checkedAt || checkedAt - sourceAt > TimeSpan.FromSeconds(options.Value.SignalMaximumAgeSeconds))
-                {
-                    intent.Reject("Paper entry expired or closed before live submission.", checkedAt);
-                    await db.SaveChangesAsync(cancellationToken);
-                    return;
-                }
-                var latestRoute = await routeScope.ServiceProvider.GetRequiredService<ILiveTradingArmService>().GetAsync(cancellationToken);
-                if (latestRoute.ForMarket(intent.Market) is not { Armed: true } latest || latest.ExecutionBroker != broker.Broker)
-                {
-                    intent.Reject("Live selection changed during data verification; no order submitted.", checkedAt);
-                    await db.SaveChangesAsync(cancellationToken);
-                    return;
-                }
                 await TryRecordLiveEventAsync(db, intent, "EntryDataVerified", new
                 { dataSource = check.Source, check.ObservedAtUtc, executionBroker = broker.Broker }, cancellationToken);
                 intent.BeginEntrySubmission();
                 await db.SaveChangesAsync(cancellationToken);
-                order = await broker.SubmitAsync(new BrokerOrderRequest(intent.ClientReference,
+                order = await broker.SubmitEntryAsync(new BrokerOrderRequest(intent.ClientReference,
                     instrument.Id, intent.Direction, intent.Quantity,
                     DirectionalLimitPrice(intent.Direction, intent.RequestedEntry),
                     TradingSymbol: instrument.TradingSymbol, Exchange: instrument.Exchange,
-                    Segment: "FNO", Product: "NRML", OrderType: "LIMIT"), cancellationToken);
+                    Segment: "FNO", Product: "NRML", OrderType: "LIMIT"), VerifyBeforeSendAsync, cancellationToken);
+
+                async Task VerifyBeforeSendAsync(CancellationToken token)
+                {
+                    // Broker lookups and rate limits can outlast the original
+                    // admission. Never re-date the quote or resize a late buy.
+                    var route = await routeScope.ServiceProvider.GetRequiredService<ILiveTradingArmService>().GetAsync(token);
+                    if (route.ForMarket(intent.Market) is not { Armed: true } latest || latest.ExecutionBroker != broker.Broker)
+                        throw new EntryWithdrawnException("Live selection changed during data verification; no order submitted.");
+                    var sourceAt = await UnchangedPaperEntryAsync(db, intent, token);
+                    var now = timeProvider.GetUtcNow();
+                    if (ExpiredPaperEntry(sourceAt, now) || intent.IsSwing && !SwingAutomationPolicy.ExchangeOpen(now))
+                        throw new EntryWithdrawnException("Paper entry expired, closed or changed before live submission.");
+                    var finalQuote = LiveEntryQuoteVerifier.EvaluateEntry(check.Quote!, now, maximumAge, intent.StopLoss);
+                    if (!finalQuote.Allowed) throw new EntryWithdrawnException(finalQuote.Reason);
+                    token.ThrowIfCancellationRequested();
+                }
             }
             else
-                order = await broker.GetOrderAsync(intent.ClientReference, cancellationToken)
-                        ?? throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
-            intent.Submitted(order.BrokerOrderId, timeProvider.GetUtcNow());
-            await db.SaveChangesAsync(cancellationToken);
+            {
+                if (recovered is null || intent.Status is not ("Submitted" or "EntrySubmitting" or "PartiallyFilled" or "FilledUnprotected"))
+                    throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
+                order = recovered;
+                CheckRecoveredOrder(order);
+            }
+            if (intent.Status == "EntrySubmitting")
+            {
+                intent.Submitted(order.BrokerOrderId, timeProvider.GetUtcNow());
+                await db.SaveChangesAsync(cancellationToken);
+            }
             for (var attempt = 0; attempt < 20 &&
-                     (order.FilledQuantity == 0 || order.AverageFillPrice is null) && order.State is not
+                     (order.FilledQuantity == 0 || recovered is null && order.AverageFillPrice is null) && order.State is not
                      (OrderState.Cancelled or OrderState.RejectedByBroker or
                       OrderState.ReconciliationRequired); attempt++)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
                 order = await broker.GetOrderAsync(intent.ClientReference, cancellationToken)
                         ?? throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
+                CheckRecoveredOrder(order);
             }
             if (order.FilledQuantity <= 0)
             {
@@ -1342,6 +1346,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                     // pre-cancel snapshot as proof that no position exists.
                     order = await broker.GetOrderAsync(intent.ClientReference, cancellationToken)
                         ?? throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
+                    CheckRecoveredOrder(order);
                     if (order.State is not (OrderState.Cancelled or OrderState.Filled))
                         throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
                     if (order.FilledQuantity == 0)
@@ -1360,9 +1365,15 @@ internal sealed partial class AutomaticLiveExecutionService(
                     throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
                 order = await broker.GetOrderAsync(intent.ClientReference, cancellationToken)
                     ?? throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
+                CheckRecoveredOrder(order);
                 if (order.State is not (OrderState.Cancelled or OrderState.Filled) || order.FilledQuantity <= 0)
                     throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
             }
+            if (recovered is not null &&
+                (order.State is not (OrderState.Filled or OrderState.Cancelled) ||
+                 instrument.LotSize <= 0 || order.FilledQuantity % instrument.LotSize != 0 ||
+                 await AvailableManagedQuantityAsync(db, intent, cancellationToken) != order.FilledQuantity))
+                throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
             var fillPriceMissing = order.AverageFillPrice is null;
             // Groww can report a filled quantity before its trades endpoint has a
             // price. Protect the real position using the paper stop anyway, then
@@ -1393,6 +1404,25 @@ internal sealed partial class AutomaticLiveExecutionService(
             // The paper source may have closed while Groww filled and protected
             // the entry. Recheck its durable lifecycle without another poll delay.
             wakeSignal.Notify();
+
+            void CheckRecoveredOrder(BrokerOrderSnapshot snapshot)
+            {
+                if (recovered is null) return;
+                if (intent.ProtectionId is not null || intent.ExternalReconciliationPending ||
+                    string.IsNullOrWhiteSpace(snapshot.BrokerOrderId) ||
+                    intent.BrokerOrderId is not null && snapshot.BrokerOrderId != intent.BrokerOrderId ||
+                    snapshot.ClientReference != intent.ClientReference || snapshot.InstrumentId != intent.InstrumentId ||
+                    snapshot.Direction != Direction.Buy || intent.Direction != Direction.Buy ||
+                    snapshot.RequestedQuantity != intent.Quantity || snapshot.FilledQuantity > intent.Quantity ||
+                    snapshot.FilledQuantity < 0 || intent.FilledQuantity > 0 && intent.FilledQuantity != snapshot.FilledQuantity ||
+                    snapshot.State == OrderState.ReconciliationRequired)
+                    throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
+            }
+        }
+        catch (EntryWithdrawnException exception) when (intent.Status == "EntrySubmitting")
+        {
+            intent.Reject(exception.Message, timeProvider.GetUtcNow());
+            await db.SaveChangesAsync(cancellationToken);
         }
         catch (GrowwApiException exception) when (intent.BrokerOrderId is null &&
                                                    exception.StatusCode is 400 or 401 or 403 or 422)
@@ -1530,8 +1560,9 @@ internal sealed partial class AutomaticLiveExecutionService(
         try
         {
             using var document = JsonDocument.Parse(json);
-            if (!document.RootElement.TryGetProperty("cumulativeFilledQuantity", out var node) ||
-                !node.TryGetInt32(out quantity) || quantity <= 0)
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("cumulativeFilledQuantity", out var node) ||
+                node.ValueKind != JsonValueKind.Number || !node.TryGetInt32(out quantity) || quantity <= 0)
             {
                 quantity = 0;
                 return false;

@@ -19,7 +19,8 @@ internal sealed class UpstoxExecutionHttp(IHttpClientFactory clients, IServiceSc
 
     public void Dispose() => budget.Dispose();
 
-    internal async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken token)
+    internal async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken token,
+        Func<CancellationToken, Task>? beforeSend = null)
     {
         if (!options.Value.Enabled || options.Value.Sandbox || !options.Value.StaticIpVerified)
             throw new InvalidOperationException("Upstox execution is not configured with verified egress.");
@@ -43,6 +44,7 @@ internal sealed class UpstoxExecutionHttp(IHttpClientFactory clients, IServiceSc
         request.Headers.Accept.Add(new("application/json"));
         if (body is not null) request.Content = JsonContent.Create(body);
         // Named client MUST have no automatic retry handler. A timeout is an unknown mutation outcome.
+        if (beforeSend is not null) await beforeSend(token);
         using var response = await clients.CreateClient(ClientName).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         if (!response.IsSuccessStatusCode)
         {

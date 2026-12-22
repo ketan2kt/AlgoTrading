@@ -1,4 +1,5 @@
 using TradingSystem.Application.Broker;
+using TradingSystem.Infrastructure.MarketData;
 
 namespace TradingSystem.Infrastructure.Execution;
 
@@ -17,14 +18,30 @@ internal static class LiveEntryQuoteVerifier
         return new(true, "Fresh option price/depth verified.", quote.Source, at, quote);
     }
 
+    internal static Result EvaluateEntry(GrowwQuote quote, DateTimeOffset now, TimeSpan? maximumAge, decimal stop)
+    {
+        var result = Evaluate(quote, now);
+        if (!result.Allowed || maximumAge is null) return result;
+        if (now - result.ObservedAtUtc > maximumAge ||
+            quote.LastTradeTimeEpochMilliseconds.HasValue && GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) is null)
+            return new(false, "Option quote expired before live entry submission.");
+        if (quote.BidPrice <= stop || quote.LastPrice <= stop)
+            return new(false, "Option bid or last price already reached the paper stop.");
+        return result;
+    }
+
     internal static async Task<Result> CheckAsync(IGrowwReadOnlyGateway marketData, GrowwQuoteRequest request,
-        TimeProvider clock, CancellationToken token)
+        TimeProvider clock, TimeSpan? maximumAge, decimal stop, CancellationToken token)
     {
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
-            return Evaluate(await marketData.GetQuoteAsync(request, timeout.Token), clock.GetUtcNow());
+            var quote = await (marketData is PaperMarketDataGateway routed && maximumAge.HasValue
+                ? routed.ReadQuoteAsync(request, maximumAge, timeout.Token)
+                : marketData.GetQuoteAsync(request, timeout.Token));
+            timeout.Token.ThrowIfCancellationRequested();
+            return EvaluateEntry(quote, clock.GetUtcNow(), maximumAge, stop);
         }
         catch (Exception error) when (!token.IsCancellationRequested &&
             error is GrowwApiException or HttpRequestException or TimeoutException or OperationCanceledException or InvalidOperationException or InvalidDataException)

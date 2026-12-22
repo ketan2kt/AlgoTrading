@@ -10,6 +10,24 @@ public sealed class LiveEntryQuoteVerifierTests
     [Theory]
     [InlineData("Groww")]
     [InlineData("Upstox")]
+    public void IntradayEntryUsesOriginalTimestampAndRejectsAnAlreadyHitStop(string source)
+    {
+        var quote = new GrowwQuote(100, At.ToUnixTimeMilliseconds(), 99, 10, 101, 20, 100, 1, null) { Source = source };
+        bool Allows(GrowwQuote book, int milliseconds = 0) =>
+            LiveEntryQuoteVerifier.EvaluateEntry(book, At.AddMilliseconds(milliseconds), TimeSpan.FromSeconds(5), 90).Allowed;
+        Assert.True(Allows(quote, 5000));
+        Assert.False(Allows(quote with { ObservedAtUtc = At.AddSeconds(5) }, 5001));
+        Assert.False(Allows(quote, -1));
+        Assert.False(Allows(quote with { LastTradeTimeEpochMilliseconds = -1, ObservedAtUtc = At }));
+        Assert.False(Allows(quote with { BidPrice = 90 }));
+        Assert.False(Allows(quote with { LastPrice = 89 }));
+        Assert.False(Allows(quote with { OfferPrice = 95 }));
+        Assert.False(Allows(quote with { OfferQuantity = 0 }));
+    }
+
+    [Theory]
+    [InlineData("Groww")]
+    [InlineData("Upstox")]
     public void BothFeedsMeetTheSamePriceDepthAndThirtySecondRules(string source)
     {
         var quote = new GrowwQuote(100, At.ToUnixTimeMilliseconds(), 99, 10, 101, 20, 100, 1, null) { Source = source };

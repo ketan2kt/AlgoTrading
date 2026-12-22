@@ -23,7 +23,15 @@ internal sealed class UpstoxBrokerGateway(UpstoxExecutionHttp http, UpstoxPaperD
     public TradingMode Mode => TradingMode.Live;
     public decimal ProtectionLimit(decimal stop) => TradingSystem.Infrastructure.Broker.Groww.GrowwBrokerGateway.ProtectiveLimit(stop);
 
-    public async Task<BrokerOrderSnapshot> SubmitAsync(BrokerOrderRequest request, CancellationToken token)
+    public Task<BrokerOrderSnapshot> SubmitAsync(BrokerOrderRequest request, CancellationToken token) =>
+        SubmitCoreAsync(request, null, token);
+
+    public Task<BrokerOrderSnapshot> SubmitEntryAsync(BrokerOrderRequest request,
+        Func<CancellationToken, Task> beforeSend, CancellationToken cancellationToken) =>
+        SubmitCoreAsync(request, beforeSend, cancellationToken);
+
+    private async Task<BrokerOrderSnapshot> SubmitCoreAsync(BrokerOrderRequest request,
+        Func<CancellationToken, Task>? beforeSend, CancellationToken token)
     {
         Validate(request);
         var instrument = await InstrumentAsync(request.InstrumentId, token);
@@ -42,7 +50,7 @@ internal sealed class UpstoxBrokerGateway(UpstoxExecutionHttp http, UpstoxPaperD
         };
         try
         {
-            var accepted = await http.SendAsync(HttpMethod.Post, "v3/order/place", payload, token);
+            var accepted = await http.SendAsync(HttpMethod.Post, "v3/order/place", payload, token, beforeSend);
             var ids = accepted.GetProperty("order_ids").EnumerateArray().Select(x => x.GetString()).ToArray();
             if (ids.Length != 1 || string.IsNullOrWhiteSpace(ids[0])) throw new InvalidDataException("Unexpected Upstox order identity.");
             return new(request.ClientReference, ids[0]!, instrument.Id, request.Direction, request.Quantity,

@@ -94,6 +94,23 @@ public sealed class GrowwExecutionContractTests
     }
 
     [Fact]
+    public async Task AdmissionCanBeWithdrawnAfterGrowwLookupWithNoOrderPost()
+    {
+        var lookups = 0;
+        var gateway = CreateGateway(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            lookups++;
+            return Task.FromResult(Json(HttpStatusCode.NotFound, "{}"));
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => gateway.SubmitEntryAsync(
+            new("LIVE-0001", Guid.NewGuid(), Direction.Buy, 65, 100m,
+                TradingSymbol: "NIFTY26SEP24500CE", Exchange: "NSE"),
+            _ => throw new InvalidOperationException("withdrawn"), CancellationToken.None));
+        Assert.Equal(1, lookups);
+    }
+
+    [Fact]
     public async Task SubmitChecksReferenceThenUsesOfficialCreateContract()
     {
         var requests = new List<(HttpMethod Method, Uri Uri, string? Body, string? Token)>();

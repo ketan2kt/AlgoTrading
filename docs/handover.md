@@ -1,10 +1,18 @@
 # Current handover — 22 December 2026
 
-## 22 December — local pair recovery, timing and lot safety
+## 22 December — live entry and restart protection
 
-- Local only, based on 1d82067. Both markets: new and resumed paired entries share failure handling. For confirmed rejections/partial fills, reserve protected-leg exits together and resume interrupted exits using existing broker references. Preserve external reconciliation holds. The paper basket requires quotes within the same five-second skew used for management. No stop, risk limit, strategy threshold or live switch changes.
+- Release prepared for main; CI and deployment pending. Tests use simulated broker responses, not actual executions.
+- Nifty / Sensex, Groww / Upstox: recover already sent entries before arm checks and discovery holds, process visible fills before waiting for missing acknowledgements, verify order identity and holdings before protecting the actual filled quantity. Retain the separate Groww stop-recovery protocol. Unsent buys remain gated.
+- Reject late buys if paper quantity, stop or lifecycle changed. Check Nifty fill events and market positions; recheck after broker lookups immediately before transmission. Intraday quotes use the market-data age limit (default 5s) and must still be above the existing stop. No strategy, size, risk limit, exit, stop formula or switch changes.
+- Local Release backend passed, as did the five live-entry PostgreSQL cases plus the two feed tests in isolated databases. The two fallback fixtures interfere if given a single shared database; use a fresh database for each. Docker-only Upstox persistence tests require CI. No real orders or production reads.
+
+## 22 December — pair recovery, timing and lot safety
+
+- Published 3ad58f5 to main. [CI 51112498486](https://github.com/ketan2kt/AlgoTrading/actions/runs/51112498486) passed including PostgreSQL, release package verified. [Deployment 51114024337](https://github.com/ketan2kt/AlgoTrading/actions/runs/51114024337) dispatched once. Completion and production behavior unverified.
+- Both markets: new and resumed paired entries share failure handling. For confirmed rejections/partial fills, reserve protected-leg exits together and resume interrupted exits using existing broker references. Preserve external reconciliation holds. The paper basket requires quotes within the same five-second skew used for management. No stop, risk limit, strategy threshold or live switch changes.
 - Sensex CE/PE: order option candle revisions per contract and minute, retaining the latest same-minute revision across reconnects. A damaged saved lot value blocks that market's new entries instead of silently defaulting both to ten. Restore by re-saving valid lot sizes. No-row defaults unchanged. Expansion management precedes entry sizing.
-- Release backend: 2,133 passed, 46 conditional skips. Separate loopback PostgreSQL with fake broker: 10 focused tests passed, then reran the expanded pair test after tightening warning handling (seven scenarios per index, all passed). Temporary cluster stopped and removed. No real orders, publication, deployment or production verification. Unrelated chart-pattern work excluded.
+- Release backend: 2,133 passed, 46 conditional skips. Separate loopback PostgreSQL with fake broker: 10 focused tests passed, then reran the expanded pair test after tightening warning handling (seven scenarios per index, all passed). Temporary cluster stopped and removed. No real orders. Unrelated chart-pattern work excluded.
 
 ## 22 December — protection and entry recovery
 

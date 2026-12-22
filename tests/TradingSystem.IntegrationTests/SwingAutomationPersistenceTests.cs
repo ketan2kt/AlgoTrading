@@ -255,6 +255,9 @@ public sealed class SwingAutomationPersistenceTests
         public int Held;public bool Partial,Unknown;public List<BrokerProtectionRequest> Stops=[];public List<BrokerOrderRequest> Sales=[];
         private readonly Dictionary<string,BrokerOrderSnapshot> orders=[];
         public decimal ProtectionLimit(decimal stop)=>stop-1;
+        public Task<BrokerOrderSnapshot> SubmitEntryAsync(BrokerOrderRequest request,
+            Func<CancellationToken, Task> beforeSend, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("Exit-only test broker cannot submit buys.");
         public Task<BrokerOrderSnapshot> SubmitAsync(BrokerOrderRequest r,CancellationToken t)
         {Sales.Add(r);if(Unknown)throw new BrokerOrderOutcomeUnknownException(r.ClientReference);var filled=Partial?r.Quantity/2:r.Quantity;Held-=filled;var o=new BrokerOrderSnapshot(r.ClientReference,"sale"+Sales.Count,r.InstrumentId,r.Direction,r.Quantity,filled,60,Partial?OrderState.Cancelled:OrderState.Filled,clock.Now);orders.Add(r.ClientReference,o);return Task.FromResult(o);}
         public Task<BrokerOrderSnapshot?> GetOrderAsync(string r,CancellationToken t)=>Task.FromResult(orders.GetValueOrDefault(r));

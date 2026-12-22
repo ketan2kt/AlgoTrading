@@ -232,26 +232,39 @@ public sealed partial class FeedIndependentLiveEntryTests
     }
 
     private sealed class Clock : TimeProvider
-    { public override DateTimeOffset GetUtcNow() => new(2026, 11, 25, 4, 30, 0, TimeSpan.Zero); }
+    {
+        public TimeSpan Offset { get; set; }
+        public override DateTimeOffset GetUtcNow() => new DateTimeOffset(2026, 11, 25, 4, 30, 0, TimeSpan.Zero) + Offset;
+    }
     private sealed class Arms(Clock clock) : ILiveTradingArmService
     {
         public bool Armed = true;
-        public Task<LiveTradingArmStatus> GetAsync(CancellationToken token) => Task.FromResult(new LiveTradingArmStatus(true,
-            Markets.Select(m => new LiveMarketArmStatus(m, Armed, clock.GetUtcNow().AddHours(-1), "test", "Groww")).ToArray(),
-            true, true, ["NIFTY", "SENSEX"], null, null, null, null));
+        public string Broker { get; init; } = "Groww";
+        public Action? OnRead { get; set; }
+        public Task<LiveTradingArmStatus> GetAsync(CancellationToken token)
+        {
+            OnRead?.Invoke();
+            return Task.FromResult(new LiveTradingArmStatus(true,
+                Markets.Select(m => new LiveMarketArmStatus(m, Armed, clock.GetUtcNow().AddHours(-1), "test", Broker)).ToArray(),
+                true, true, ["NIFTY", "SENSEX"], null, null, null, null));
+        }
         public Task<LiveTradingArmStatus> SetAsync(string market, bool armed, string actor, CancellationToken token) => throw new NotSupportedException();
     }
     private sealed class Data(Clock clock) : IGrowwReadOnlyGateway
     {
-        public string Source { get; } = "Upstox";
+        public string Source { get; set; } = "Upstox";
+        public decimal Bid { get; set; } = 99m;
+        public decimal Last { get; set; } = 100m;
+        public Func<Task>? DuringQuote { get; set; }
         public int AgeSeconds;
         public bool MissingDepth;
         public Action? OnQuote;
-        public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token)
+        public async Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token)
         {
             OnQuote?.Invoke();
-            return Task.FromResult(new GrowwQuote(100, clock.GetUtcNow().AddSeconds(-AgeSeconds).ToUnixTimeMilliseconds(),
-                99, MissingDepth ? 0 : 1000, 101, 1000, 100, 10, null) { Source = "Upstox" });
+            if (DuringQuote is not null) await DuringQuote();
+            return new GrowwQuote(Last, clock.GetUtcNow().AddSeconds(-AgeSeconds).ToUnixTimeMilliseconds(),
+                Bid, MissingDepth ? 0 : 1000, 101, 1000, 100, 10, null) { Source = Source };
         }
         public Task<GrowwUserProfile> GetUserProfileAsync(CancellationToken token) => throw new NotSupportedException();
         public Task<IReadOnlyList<GrowwPosition>> GetPositionsAsync(string segment, CancellationToken token) => throw new NotSupportedException();
@@ -263,7 +276,7 @@ public sealed partial class FeedIndependentLiveEntryTests
     }
     private sealed class ExecutionBroker(Clock clock) : ILiveExecutionBrokerGateway
     {
-        public string Broker => "Groww";
+        public string Broker { get; init; } = "Groww";
         public string Account => "primary";
         public TradingMode Mode => TradingMode.Live;
         public bool UnknownOutcome;
@@ -276,6 +289,14 @@ public sealed partial class FeedIndependentLiveEntryTests
         public List<BrokerOrderRequest> Orders { get; } = [];
         public List<BrokerProtectionRequest> Stops { get; } = [];
         public decimal ProtectionLimit(decimal stopLoss) => stopLoss - 1;
+        public Func<Task>? OnBrokerLookup { get; set; }
+        public async Task<BrokerOrderSnapshot> SubmitEntryAsync(BrokerOrderRequest request,
+            Func<CancellationToken, Task> beforeSend, CancellationToken cancellationToken)
+        {
+            if (OnBrokerLookup is not null) await OnBrokerLookup();
+            await beforeSend(cancellationToken);
+            return await SubmitAsync(request, cancellationToken);
+        }
         public Task<BrokerOrderSnapshot> SubmitAsync(BrokerOrderRequest request, CancellationToken token)
         {
             Orders.Add(request);

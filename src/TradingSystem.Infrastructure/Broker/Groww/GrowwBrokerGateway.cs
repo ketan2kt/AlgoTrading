@@ -31,8 +31,15 @@ public sealed partial class GrowwBrokerGateway(
     public string Account => "primary";
     public decimal ProtectionLimit(decimal stopLoss) => ProtectiveLimit(stopLoss);
 
-    public async Task<BrokerOrderSnapshot> SubmitAsync(BrokerOrderRequest request,
-        CancellationToken cancellationToken)
+    public Task<BrokerOrderSnapshot> SubmitAsync(BrokerOrderRequest request, CancellationToken cancellationToken) =>
+        SubmitCoreAsync(request, null, cancellationToken);
+
+    public Task<BrokerOrderSnapshot> SubmitEntryAsync(BrokerOrderRequest request,
+        Func<CancellationToken, Task> beforeSend, CancellationToken cancellationToken) =>
+        SubmitCoreAsync(request, beforeSend, cancellationToken);
+
+    private async Task<BrokerOrderSnapshot> SubmitCoreAsync(BrokerOrderRequest request,
+        Func<CancellationToken, Task>? beforeSend, CancellationToken cancellationToken)
     {
         ValidateLiveRequest(request);
         var existing = await GetOrderAsync(request.ClientReference, cancellationToken);
@@ -57,7 +64,7 @@ public sealed partial class GrowwBrokerGateway(
         try
         {
             var payload = await SendAsync<CreatePayload>(HttpMethod.Post, "/v1/order/create", body,
-                cancellationToken);
+                cancellationToken, beforeSend);
             return new BrokerOrderSnapshot(request.ClientReference, Required(payload.GrowwOrderId),
                 request.InstrumentId, request.Direction, request.Quantity, 0, null,
                 MapState(payload.OrderStatus, 0, request.Quantity), timeProvider.GetUtcNow());
@@ -263,7 +270,7 @@ public sealed partial class GrowwBrokerGateway(
     }
 
     private async Task<T> SendAsync<T>(HttpMethod method, string path, object? body,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Func<CancellationToken, Task>? beforeSend = null)
     {
         using var request = new HttpRequestMessage(method, path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer",
@@ -272,6 +279,7 @@ public sealed partial class GrowwBrokerGateway(
         request.Headers.Add("X-API-VERSION", "1.0");
         if (body is not null)
             request.Content = JsonContent.Create(body, options: JsonOptions);
+        if (beforeSend is not null) await beforeSend(cancellationToken);
         using var response = await httpClientFactory.CreateClient(ApiClientName)
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (!response.IsSuccessStatusCode)

@@ -65,7 +65,11 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
         }
     }
 
-    public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token) => ReadAsync(Market(request.TradingSymbol), async primaryToken =>
+    public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token) =>
+        ReadQuoteAsync(request, null, token);
+
+    internal Task<GrowwQuote> ReadQuoteAsync(GrowwQuoteRequest request, TimeSpan? entryMaximumAge, CancellationToken token) =>
+        ReadAsync(Market(request.TradingSymbol), async primaryToken =>
     {
         var quote = await primary.GetQuoteAsync(request, primaryToken);
         var at = GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) ?? quote.ObservedAtUtc;
@@ -73,10 +77,20 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
             (at is null || quote.BidPrice is not > 0 || quote.OfferPrice is null || quote.OfferPrice < quote.BidPrice ||
              quote.BidQuantity is not > 0 || quote.OfferQuantity is not > 0))
             throw new GrowwApiException("Primary derivative price/book is incomplete.", "INCOMPLETE_BOOK");
-        if (at is { } timestamp && (timestamp > clock.GetUtcNow() || clock.GetUtcNow() - timestamp > TimeSpan.FromSeconds(30)))
+        if (at is { } timestamp && (timestamp > clock.GetUtcNow() || clock.GetUtcNow() - timestamp > (entryMaximumAge ?? TimeSpan.FromSeconds(30))))
             throw new GrowwApiException("Primary quote is stale.", "STALE_DATA");
         return quote;
-    }, () => backup.GetQuoteAsync(request, token), token);
+    }, async () =>
+    {
+        var quote = await backup.GetQuoteAsync(request, token);
+        if (entryMaximumAge is { } limit)
+        {
+            var at = GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) ?? quote.ObservedAtUtc;
+            if (at is null || at > clock.GetUtcNow() || clock.GetUtcNow() - at > limit)
+                throw new InvalidDataException("Backup entry quote is stale.");
+        }
+        return quote;
+    }, token);
     public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest request, CancellationToken token) =>
         ReadAsync(Market(request.GrowwSymbol), async primaryToken =>
             ValidateCurrentHistory(request, await primary.GetHistoricalCandlesAsync(request, primaryToken), clock.GetUtcNow()),

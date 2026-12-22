@@ -140,6 +140,19 @@ public sealed class UpstoxExecutionContractTests
     }
 
     [Fact]
+    public async Task UpstoxWithdrawnEntryNeverReachesTransport()
+    {
+        using var handler = new Handler((_, _) => throw new InvalidOperationException("Unexpected transmission."));
+        using var services = Services();
+        using var http = Client(handler, services);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => http.SendAsync(
+            HttpMethod.Post, "v3/order/place", new { quantity = 50 }, default,
+            _ => throw new InvalidOperationException("withdrawn")));
+        Assert.Equal("withdrawn", error.Message);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
     public async Task MutationsUseExecutionCredentialAndCombinedBudget()
     {
         using var handler = new Handler((request, _) => {
