@@ -90,7 +90,12 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 if (result.MessageType != WebSocketMessageType.Binary) throw new InvalidDataException("Unexpected index frame type.");
                 used += result.Count;
             } while (!result.EndOfMessage);
-            var now = clock.GetUtcNow();
+            var arrival = clock.GetUtcNow();
+            // The quote watchdog and the minute builder must agree. Otherwise
+            // a recovered early frame is mistaken for a silent subscription,
+            // and resubscription clears the candle we just recovered.
+            var now = await UpstoxIndexStreamCodec.WaitForPublicationAsync(
+                buffer.AsMemory(0, used), arrival, clock, subscriptionsStop.Token);
             foreach (var quote in UpstoxIndexStreamCodec.Decode(buffer.AsSpan(0, used), now))
             {
                 var key = UpstoxIndexStreamCodec.Markets.First(p => p.Value == quote.Market).Key;
@@ -120,10 +125,8 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
             }
             if (leaders != null || !full.IsEmpty || continuation != null || nifty != null)
             {
-                var eligible = await UpstoxIndexStreamCodec.WaitForPublicationAsync(
-                    buffer.AsMemory(0, used), now, clock, subscriptionsStop.Token);
-                UpstoxIndexStreamCodec.ObserveMinutes(buffer.AsSpan(0, used), eligible, full, minutes, seen,
-                    leaders, continuation, nifty, now);
+                UpstoxIndexStreamCodec.ObserveMinutes(buffer.AsSpan(0, used), now, full, minutes, seen,
+                    leaders, continuation, nifty, arrival);
             }
         }
         }

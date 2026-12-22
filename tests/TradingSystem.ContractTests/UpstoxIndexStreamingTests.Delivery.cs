@@ -6,6 +6,36 @@ namespace TradingSystem.ContractTests;
 
 public sealed partial class UpstoxIndexStreamingTests
 {
+    private sealed class PublicationClock : Clock
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime == TimeSpan.FromMilliseconds(37)) Now += dueTime;
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+    }
+
+    [Fact]
+    public async Task SlightClockLeadReachesBothIndexWatchdogsAtOriginalTimestamp()
+    {
+        var clock = new PublicationClock();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var socket = new Socket();
+        var stamp = At.AddMilliseconds(37);
+        socket.Enqueue(Frame(stamp, All(stamp.ToUnixTimeMilliseconds())), true);
+        var transport = new UpstoxIndexStreamTransport(new Clients(new Api()), new Sockets(socket), clock);
+        var markets = new HashSet<string>();
+        await transport.ConsumeAsync("test-only", quote =>
+        {
+            Assert.Equal(stamp,quote.SourceAtUtc);
+            Assert.True(clock.Now >= stamp);
+            markets.Add(quote.Market);
+            if (markets.Count == 2) stop.Cancel();
+        }, stop.Token);
+        Assert.True(markets.SetEquals(["nifty","sensex"]));
+        Assert.Single(socket.Sent);
+    }
+
     [Theory]
     [InlineData(2, true)]
     [InlineData(31, false)]
