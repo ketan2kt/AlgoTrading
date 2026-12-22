@@ -29,11 +29,31 @@ internal sealed class LivePriceStreamLease(IConfiguration configuration, TimePro
         try { await blob.UploadAsync(BinaryData.FromString("{}"), overwrite: false, token); }
         catch (RequestFailedException error) when (error.Status is 409 or 412) { }
         var lease = blob.GetBlobLeaseClient();
-        try { await lease.AcquireAsync(TimeSpan.FromSeconds(60), cancellationToken: token); }
-        catch (RequestFailedException error) when (error.Status == 409) { return; }
+        if (!await AcquireDuringHandoffAsync(
+            async ct => { await lease.AcquireAsync(TimeSpan.FromSeconds(60), cancellationToken: ct); },
+            clock, token)) return;
         await RunWhileOwnedAsync(display,
             async renewalToken => { await lease.RenewAsync(cancellationToken: renewalToken); },
             async releaseToken => { await lease.ReleaseAsync(cancellationToken: releaseToken); }, clock, token);
+    }
+
+    // During a rolling restart the outgoing owner may still be shutting down.
+    // Retry only a held lease, on the same client, for one expiry window.
+    // Never break a lease or start either feed before Azure grants ownership.
+    internal static async Task<bool> AcquireDuringHandoffAsync(Func<CancellationToken, Task> acquire,
+        TimeProvider clock, CancellationToken token)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try { await acquire(token); return true; }
+            catch (RequestFailedException error) when (error.Status == 409 &&
+                error.ErrorCode == "LeaseAlreadyPresent")
+            {
+                if (attempt >= 30) return false;
+                await Task.Delay(TimeSpan.FromSeconds(2), clock, token);
+            }
+        }
     }
 
     internal static async Task RunWhileOwnedAsync(Func<CancellationToken, Task> capture,

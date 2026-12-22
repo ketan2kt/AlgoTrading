@@ -1,11 +1,13 @@
 # Current handover — 22 December 2026
 
-## 22 December — second-provider delivery follow-up (local, NOT deployed)
+## 22 December — live delivery review
+
+- Main 0a600e8 [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/51011970439) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/51012568706) passed. Healthy, normal mode, exact release at 14:10:08 IST. Both streams receiving data after restart, but not consistently subsecond: 14:13–14:18 Nifty 312/600/449/2721/11984/1663 ms, Sensex 220/224/2327/2341/4148/4096 ms. At 14:15 the system rejected 25/60 Upstox Sensex publications ahead of the server clock. Groww supplied all 60. At 14:17 the Groww route started Sensex in 65 ms but selection still waited on other inputs. These are evaluation, not fill, timings.
+- Follow-up: for decision data only, wait in order for a publication at most 100 ms ahead; no timestamp rewriting or future acceptance. Preserve raw arrival statistics. Differentiate missing/fractional Groww volume, record provider readiness and retry a busy display lease without breaking ownership.
 
 - At 13:25 IST the old release logged gaps in both Upstox windows but the Groww Sensex close was stored by the one-second sample. This is not evidence of two simultaneous broker outages. A futures-only resubscription reset the shared Nifty cash window; Sensex waited for Nifty futures on one import path. The old traces cannot separate all missing packets from locally rejected ones.
 - Under the existing website price-stream lease, subscribe independently to Groww cash for both indexes and the active Nifty future only. No capture or orders. Strict market/provider/contract windows, isolated resets, concurrent readiness checks, early retry only on a missing close, durable standby routing for flat lanes and matching futures before the Nifty cursor advances. No changes to strategies, sizing, switches, exits or risk.
-- On next authorized release compare IndexDelivery.wires and groww.wires (arrival lag / reset counts between snapshots), saved history timings and closeToSignalMs separately for both indexes. Verify current Groww socket authentication, subject delivery and sustained close-to-signal under 1s; local results do not prove these.
-- Local verification: 2,065 standard tests passed during development (40 optional integration skips). Final infrastructure build clean; all 15 selected loopback PostgreSQL cases passed including isolated reruns of handoff/restart and Sensex recovery. Corrected the handoff fixture clock to market hours; Sensex passed unchanged in isolation after a timeout under load. No CI or deployment for this follow-up.
+- Local verification for 0a600e8: 2,065 standard tests passed during development (40 optional integration skips) and 15 selected PostgreSQL cases passed including isolated reruns.
 
 ## Previous release: both index candles — deployed, subsecond target FAILED
 

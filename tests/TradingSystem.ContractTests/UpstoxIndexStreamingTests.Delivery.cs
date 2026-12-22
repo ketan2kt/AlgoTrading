@@ -6,6 +6,27 @@ namespace TradingSystem.ContractTests;
 
 public sealed partial class UpstoxIndexStreamingTests
 {
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(31, false)]
+    public async Task RollingHandoffCannotStartOnAnotherOwnersLease(int conflicts, bool expected)
+    {
+        var clock = new FastClock();
+        int calls = 0;
+        var acquired = await LivePriceStreamLease.AcquireDuringHandoffAsync(_ =>
+        {
+            if (++calls <= conflicts)
+                throw new Azure.RequestFailedException(409,"busy","LeaseAlreadyPresent",null);
+            return Task.CompletedTask;
+        }, clock, default);
+        Assert.Equal(expected,acquired);
+        Assert.Equal(Math.Min(31,conflicts+1),calls);
+        Assert.All(clock.Delays,d => Assert.Equal(TimeSpan.FromSeconds(2), d));
+        await Assert.ThrowsAsync<Azure.RequestFailedException>(() =>
+            LivePriceStreamLease.AcquireDuringHandoffAsync(_ => throw new Azure.RequestFailedException(403,"denied"),
+                clock,default));
+    }
+
     [Fact]
     public void ResettingOnlyFuturePreservesSensexPeerAndFreshSpot()
     {
@@ -82,9 +103,53 @@ public sealed partial class UpstoxIndexStreamingTests
         }
         feed.ResetSensex();
         var counts = feed.Receipts.Take();
-        Assert.Equal(new MinuteReceipts.Counts(2,1,1,1,1),counts.Sensex);
+        Assert.Equal(new MinuteReceipts.Counts(2,1,1,1,1,MaxLeadMs:100),counts.Sensex);
         Assert.Equal(0,counts.Nifty.Received);
         Assert.Equal(0,feed.Receipts.Take().Sensex.Received);
+    }
+
+    [Theory]
+    [InlineData(15, true)]
+    [InlineData(100, true)]
+    [InlineData(101, false)]
+    [InlineData(3600000, false)]
+    public async Task WaitForBrokerTimeOnlyWithinBound(int lead, bool usable)
+    {
+        var clock = new FastClock();
+        var (feed, _) = NiftyFixture(clock);
+        foreach (var key in new[]{NiftyDecisionFeed.CashKey, NiftyDecisionFeed.SensexKey, FutureKey})
+        {
+            var arrival = clock.Now;
+            var stamp = arrival.AddMilliseconds(lead);
+            var frame = NiftyFrame(key != FutureKey, At.AddMinutes(-1), stamp, key:key, cumulative:1000);
+            var eligible = await UpstoxIndexStreamCodec.WaitForPublicationAsync(frame, arrival, clock, default);
+            Assert.Equal(usable ? stamp : arrival, eligible);
+            UpstoxIndexStreamCodec.ObserveMinutes(frame, eligible, null, null, nifty:feed, socketArrival:arrival);
+        }
+        Assert.Equal(usable ? 3 : 0, clock.Delays.Count);
+        Assert.Equal(usable, feed.ReadSpot(clock.Now) is not null);
+        var snapshot = feed.Receipts.Take();
+        foreach (var row in new[]{snapshot.Nifty, snapshot.Future, snapshot.Sensex})
+        {
+            Assert.Equal(1,row.Ahead);
+            Assert.Equal(lead,row.MaxLeadMs);
+            Assert.Equal(usable ? 1 : 0,row.Recovered);
+        }
+    }
+
+    [Fact]
+    public async Task UnadvancedClockAndCancelledStreamNeverAcceptEarlyQuote()
+    {
+        var clock = new Clock();
+        var (feed, _) = NiftyFixture(clock);
+        var frame = NiftyFrame(true, At.AddMinutes(-1), At.AddMilliseconds(15));
+        var now = await UpstoxIndexStreamCodec.WaitForPublicationAsync(frame, At, clock, default);
+        UpstoxIndexStreamCodec.ObserveMinutes(frame, now, null, null, nifty:feed, socketArrival:At);
+        Assert.Null(feed.ReadSpot(now));
+        using var stopped = new CancellationTokenSource();
+        stopped.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await UpstoxIndexStreamCodec.WaitForPublicationAsync(frame, At, clock, stopped.Token));
     }
 
     [Theory]

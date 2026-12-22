@@ -119,7 +119,12 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 }
             }
             if (leaders != null || !full.IsEmpty || continuation != null || nifty != null)
-                UpstoxIndexStreamCodec.ObserveMinutes(buffer.AsSpan(0, used), now, full, minutes, seen, leaders, continuation, nifty);
+            {
+                var eligible = await UpstoxIndexStreamCodec.WaitForPublicationAsync(
+                    buffer.AsMemory(0, used), now, clock, subscriptionsStop.Token);
+                UpstoxIndexStreamCodec.ObserveMinutes(buffer.AsSpan(0, used), eligible, full, minutes, seen,
+                    leaders, continuation, nifty, now);
+            }
         }
         }
         finally

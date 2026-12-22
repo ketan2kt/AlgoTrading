@@ -97,6 +97,7 @@ internal sealed partial class GrowwDecisionStream(IServiceScopeFactory scopes, I
         GrowwFeedPoint point, DateTimeOffset received)
     {
         var stamp = point.SourceAtUtc;
+        if (topic.Type == InstrumentType.Future) feed.Receipts.InspectFuture(point.Last, point.Volume);
         feed.Receipts.Arrived(topic.Type == InstrumentType.Future ? "future" :
             topic.Market == "SENSEX" ? NiftyDecisionFeed.SensexKey : NiftyDecisionFeed.CashKey,
             received.ToUnixTimeMilliseconds() - stamp.ToUnixTimeMilliseconds());

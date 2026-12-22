@@ -4,11 +4,27 @@ namespace TradingSystem.Infrastructure.MarketData;
 
 internal static partial class UpstoxIndexStreamCodec
 {
+    // A small clock lead is not a missing packet. Keep the frame in socket
+    // order, never advance a timestamp and never wait on a corrupt clock.
+    internal static async ValueTask<DateTimeOffset> WaitForPublicationAsync(ReadOnlyMemory<byte> frame,
+        DateTimeOffset arrival, TimeProvider clock, CancellationToken token)
+    {
+        var stamp = Number(frame.Span, 3);
+        var lead = stamp - arrival.ToUnixTimeMilliseconds();
+        if (lead is <= 0 or > 100) return arrival;
+        var remaining = stamp - clock.GetUtcNow().ToUnixTimeMilliseconds();
+        if (remaining is > 0 and <= 100)
+            await Task.Delay(TimeSpan.FromMilliseconds(remaining), clock, token);
+        token.ThrowIfCancellationRequested();
+        return clock.GetUtcNow(); // ObserveMinutes still rejects any remaining clock lead.
+    }
+
     // Decode the future, leadership panel and bounded Sensex option subscriptions.
     internal static void ObserveMinutes(ReadOnlySpan<byte> frame, DateTimeOffset received,
         IReadOnlyDictionary<string, string>? contracts, SensexMinuteCache? cache,
         IDictionary<string, DateTimeOffset>? seen = null, PeerTurnVolumeCache? leaders = null,
-        SensexContinuationFeed? continuation = null, NiftyDecisionFeed? nifty = null)
+        SensexContinuationFeed? continuation = null, NiftyDecisionFeed? nifty = null,
+        DateTimeOffset? socketArrival = null)
     {
         if ((contracts is not { Count: > 0 } && leaders == null && continuation == null && nifty == null) || frame.Length is 0 or > MaximumFrameBytes) return;
         var reader = new Reader(frame);
@@ -22,7 +38,8 @@ internal static partial class UpstoxIndexStreamCodec
         }
         var now = received.ToUnixTimeMilliseconds();
         if (type > 1) return;
-        var invalidClock = published > now || published < now - 4000;
+        var arrived = socketArrival?.ToUnixTimeMilliseconds() ?? now;
+        var invalidClock = published > now || published < now - 4000 || published > arrived + 100;
         if (invalidClock && nifty == null) return;
         reader = new Reader(frame);
         while (reader.Next(out var field, out var wire))
@@ -34,7 +51,7 @@ internal static partial class UpstoxIndexStreamCodec
             var identity = Encoding.UTF8.GetString(key);
             if (nifty != null && type == 1 &&
                 (identity == NiftyDecisionFeed.SensexKey || nifty.Tracks(identity)))
-                nifty.Receipts.Arrived(identity, now - published);
+                nifty.Receipts.Arrived(identity, arrived - published, !invalidClock && published > arrived);
             if (invalidClock) continue;
             if (nifty != null && type == 1 && identity == NiftyDecisionFeed.SensexKey)
             {

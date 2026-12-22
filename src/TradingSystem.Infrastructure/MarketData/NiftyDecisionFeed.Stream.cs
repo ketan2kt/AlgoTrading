@@ -184,6 +184,8 @@ internal sealed partial class NiftyDecisionFeed
                 niftyWoke = notified == end, sensexWoke = sensexNotified == end,
                 niftyStored = storedClose == end, sensexSaved = sensexStored == end,
                 primary = routing?.Source, secondary = routing?.GetSource("SENSEX"),
+                readyNifty = routing?.IsReady("NIFTY", provider),
+                readySensex = routing?.IsReady("SENSEX", provider),
                 wires = Receipts.Take(), groww = primary?.DeliverySnapshot(end),
                 niftyHistory = timings?.Read("nifty", routing?.Source ?? "Groww", end),
                 sensexHistory = timings?.Read("sensex", routing?.GetSource("SENSEX") ?? "Groww", end)
