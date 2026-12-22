@@ -753,7 +753,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 value.Exchange == market.Exchange && value.TradingSymbol.StartsWith(market.ExecutionUnderlying) &&
                 value.ExpiryDate == today && (decision.Direction == Direction.Buy
                     ? value.Type == InstrumentType.CallOption : value.Type == InstrumentType.PutOption), cancellationToken);
-        var execution = recovery?.Contract ?? await SelectExecutionInstrumentAsync(db, market, decision.Direction.Value,
+        var execution = recovery?.Early?.Contract ?? recovery?.Contract ?? await SelectExecutionInstrumentAsync(db, market, decision.Direction.Value,
             latest.Close, today, preferredInTheMoneySteps, cancellationToken);
         if (execution is null)
         {
@@ -790,39 +790,42 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
 
         entryTimings[market.Code].Enter("OptionQuote");
+        SensexContinuationFeed.Fill? recoveryFill = null;
+        EntryQuoteAcquisition.Receipt entryQuote;
+        var window = recovery is { Plan.Stage: RecoveryStage.Signal, Early: null } ? null : OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, priceBars,
+            interval, latest.OpenTimeUtc.AddSeconds(interval));
+        var premiumTask = EntryPremiumResponse.ReadAsync(window, execution.GrowwSymbol, latest.Source,
+            gateway, timeProvider, recovery?.Plan.Start.AddMinutes(1) ?? entryOpportunity?.ExpiresAtUtc, cancellationToken);
         if (recovery is { Plan.Stage: RecoveryStage.Signal })
         {
             entryTimings[market.Code].Enter("OptionDipSignal");
             var trace = new SensexContinuationFeed.WatchTrace();
-            await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
-                recovery.Engine, recovery.Plan, cancellationToken, trace);
+            var signalTask = recovery.WatchSignalAsync(trace, cancellationToken);
+            await Task.WhenAll(signalTask, premiumTask);
             entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
             entryTimings[market.Code].Enter("OptionDipAudit");
             var detail = trace.Describe(recovery.Plan, recovery.Engine);
-            if (recovery.Engine.AwaitingStrike is { } selected)
-            {
-                // A fully fresh post-reconnect sequence belongs to the new generation.
-                // A later disconnect must still invalidate this confirmation.
-                if (recoverySession is { } confirmedSession)
-                    recoverySession = confirmedSession with { Generation = trace.Generation };
-                confirmedContract = recovery.Panel.Contracts[selected * recovery.Plan.Setup.Side];
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoverySignalObserved",
-                    decision.Confidence, [$"{execution.TradingSymbol}: rebound confirmed; evaluate strike {selected} next minute. No entry yet.", detail],
-                    cancellationToken);
-            }
-            else
+            if (recovery.Engine.AwaitingStrike is not { } selected)
             {
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
-                    decision.Confidence, [$"{execution.TradingSymbol}: {detail}"], cancellationToken);
+                    decision.Confidence, [$"{recovery.Contract.TradingSymbol}: {detail}"], cancellationToken);
+                return;
             }
-            return;
+            // Retain the fallback until the early offer passes the normal admission checks.
+            if (recoverySession is { } confirmedSession)
+                recoverySession = confirmedSession with { Generation = trace.Generation };
+            confirmedContract = recovery.Panel.Contracts[selected * recovery.Plan.Setup.Side];
+            if (recovery.Early is not { } early || await signalTask is not { } first ||
+                !early.Feed.Current(early.Panel, early.Binding, early.Plan, first, timeProvider.GetUtcNow()))
+            {
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoverySignalObserved",
+                    decision.Confidence, [$"{recovery.Contract.TradingSymbol}: rebound confirmed; evaluate strike {selected} next minute. No entry yet.", detail],
+                    cancellationToken);
+                return;
+            }
+            recovery = early;
+            recoveryFill = first;
         }
-        SensexContinuationFeed.Fill? recoveryFill = null;
-        EntryQuoteAcquisition.Receipt entryQuote;
-        var window = OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, priceBars,
-            interval, latest.OpenTimeUtc.AddSeconds(interval));
-        var premiumTask = EntryPremiumResponse.ReadAsync(window, execution.GrowwSymbol, latest.Source,
-            gateway, timeProvider, recovery?.Plan.Start.AddMinutes(1) ?? entryOpportunity?.ExpiresAtUtc, cancellationToken);
         if (recovery != null)
         {
             entryTimings[market.Code].Enter("OptionDipRecovery");
@@ -830,13 +833,13 @@ internal sealed partial class MultiMarketPaperTradingService(
             var trace = new SensexContinuationFeed.WatchTrace();
             // This offer is from the independent option socket, not either cash
             // route. Never refresh its timestamp or infer a fill on a new book.
-            if (handoff.Retry?.Fill is { } offer && recovery.Feed.Current(recovery.Panel,
+            if (recoveryFill == null && handoff.Retry?.Fill is { } offer && recovery.Feed.Current(recovery.Panel,
                 recovery.Binding, recovery.Plan, offer, timeProvider.GetUtcNow()))
             {
                 recovery.Engine.Cancel();
                 recoveryFill = offer;
             }
-            else
+            else if (recoveryFill == null)
             {
                 recoveryFill = await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
                     recovery.Engine, recovery.Plan, cancellationToken, trace);
@@ -1069,6 +1072,11 @@ internal sealed partial class MultiMarketPaperTradingService(
                     entry, stop, target, quantity, quote.BidPrice, quote.OfferPrice, adaptiveSetup?.RoomToOpposingLevelAtr).ToJson()
                 : null
         };
+        if (recovery?.Plan.FirstRebound == true)
+        {
+            recoveryEngine?.Cancel();
+            confirmedContract = null;
+        }
         db.MarketPaperPositions.Add(position);
         db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id, latest.OpenTimeUtc,
             "PaperPositionOpened",

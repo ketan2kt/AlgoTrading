@@ -1,0 +1,14 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "sensex"
+  ],
+  "reason": "Permit a same-minute entry on the watched strike for head 2 puts, or calls with rising Sensex, Nifty and six of ten constituents over five completed minutes. A separately selected call must rebound on its own book no earlier than the original signal. Retain the next-minute path when an early entry does not complete. Nifty, sizing, stops, exits and live settings unchanged.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ],
+  "baseline": "0a7d2ac4be495b46bd209d8d63808ddc90520cdc",
+  "financialStatus": "BELOW TARGET",
+  "limitations": "User selected the combined timing candidate despite below-target modeled daily averages. Historical candle sequences are simulations, not live tick executions or an independent holdout. No new performance claim."
+}

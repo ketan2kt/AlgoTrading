@@ -27,6 +27,7 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
         internal int? FirstMs;
         internal int StartedMs;
         internal TimeSpan ScheduledWait;
+        internal Fill? Signal;
         internal string Result = "ContractChanged";
         internal string Describe(EntryPlan plan, SensexContinuationEngine engine) =>
             $"{plan.Stage}: {Result}; start={StartedMs}ms, first={FirstMs?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"}ms, " +
@@ -257,7 +258,10 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
                         tick.At, q.LastPrice, valid ? q.OfferPrice!.Value : 0);
                     if (engine.Observe(print, now, Fresh, true, series.CurrentBook?.LastPrice) is not { } intent) continue;
                     trace.Result = "Confirmed";
-                    return plan.Stage == RecoveryStage.Signal ? null : new Fill(intent, tick, generation);
+                    var fill = new Fill(intent, tick, generation);
+                    if (plan.Stage != RecoveryStage.Signal) return fill;
+                    trace.Signal = fill;
+                    return null;
                 }
             }
             var at = clock.GetUtcNow();

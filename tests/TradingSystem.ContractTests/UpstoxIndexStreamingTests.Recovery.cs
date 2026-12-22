@@ -14,6 +14,52 @@ public sealed partial class UpstoxIndexStreamingTests
     private static readonly DateOnly Day = new(2026, 12, 18);
 
     [Theory]
+    [InlineData(-1, 2, 0, false, true)]
+    [InlineData(-1, 0, 10, true, false)]
+    [InlineData(-1, 1, 10, true, false)]
+    [InlineData(1, 0, 6, true, true)]
+    [InlineData(1, 2, 5, true, false)]
+    [InlineData(1, 1, 10, false, false)]
+    public void FirstReboundRequiresTheRightPutSetupOrBroadCallSupport(int side, int kind,
+        int rising, bool peerUp, bool expected)
+    {
+        // Isolate timing from changes to the monthly forecast by fixing the winning head.
+        using var model = typeof(ContinuationForecast).Assembly.GetManifestResourceStream("SensexContinuation.Model")!;
+        using var json = System.Text.Json.JsonDocument.Parse(model);
+        var columns = json.RootElement.EnumerateObject().Single(p => p.Name.Equals("columns", StringComparison.OrdinalIgnoreCase)).Value;
+        using var source = new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = 1, columns, blocks = Enumerable.Range(0, 3).Select(head => new
+            {
+                head, start = 202612, end = 202701, bias = head == kind ? 1 : -1,
+                trees = new[] { new[] { new int[6] } }
+            })
+        }));
+        var engine = new SensexContinuationEngine(ContinuationForecast.Load(source), Day);
+        var start = IndexEntrySession.Start(Day);
+        var minutes = Enumerable.Range(0, 31).ToArray();
+        var bars = minutes.Select(i =>
+        {
+            decimal c = 80000 + side * (i - 29) * 10;
+            return new StrategyPriceBar(start.AddMinutes(i), c - side * 10, c + 12, c - 12, c);
+        }).ToArray();
+        double[] Trend(bool up) => minutes.Select(i => 1000d + (up ? i : -i)).ToArray();
+        var stocks = Symbols.ToDictionary(s => s, s => Trend(Array.IndexOf(Symbols, s) < rising));
+        if (rising == 5) stocks[Symbols[5]][24] = 0; // missing reference is not a rise
+        var path = minutes.Select(i => new Premium(1499+6*i,1510+6*i,1490+6*i,1500+6*i,1400,12000)).ToArray();
+        var data = new SessionData(Day, 2, bars, Trend(peerUp), stocks,
+            new Dictionary<int,Premium[]> { [side * 80000 - 100] = path });
+        var plan = Assert.IsType<EntryPlan>(engine.BeginMinute(data, 30, false, .05m));
+        Assert.Equal(kind, plan.Setup.Kind);
+        var first = engine.FirstOpportunity(data);
+        Assert.Equal(expected, first.HasValue);
+        if (!expected) return;
+        Assert.True(first!.Value.Plan.FirstRebound);
+        Assert.Same(engine, first.Value.Engine);
+        Assert.Equal(plan.Ceiling, first.Value.Plan.Ceiling);
+    }
+
+    [Theory]
     [InlineData(Direction.Buy)]
     [InlineData(Direction.Sell)]
     public async Task NiftyRouteRetryOnlyAcceptsTheSameUnexpiredContractOnce(Direction side)

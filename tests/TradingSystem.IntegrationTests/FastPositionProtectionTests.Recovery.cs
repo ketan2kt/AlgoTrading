@@ -59,7 +59,8 @@ public sealed partial class FastPositionProtectionTests
             { (1, "regular"), (-1, "regular"), (1, "noPrior"), (-1, "replace"),
               (1, "late"), (-1, "late"), (-1, "between"), (1, "between"),
               (1, "quote"), (-1, "quote"), (1, "final"), (-1, "final"), (1, "peer"),
-              (-1, "disconnect"), (1, "expired"), (-1, "missingContext") })
+              (-1, "disconnect"), (1, "expired"), (-1, "missingContext"),
+              (1, "firstSelected"), (1, "firstSame") })
         {
             var includePrevious = scenario != "noPrior";
             var replace = scenario == "replace";
@@ -121,6 +122,7 @@ public sealed partial class FastPositionProtectionTests
                     var c = 1500 + (i-29)*6 + (80000-Math.Abs(b.SignedStrike))*side/2;
                     if (b.SignedStrike == side * 80000 - 400) c -= 10;
                     var volume = b.SignedStrike > side * 80000 ? 150 : 1400;
+                    if (scenario == "firstSame" && b.SignedStrike != 79700) volume = 150;
                     feed.Bar(b.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, volume, 12000));
                 }
             }
@@ -133,13 +135,36 @@ public sealed partial class FastPositionProtectionTests
                 Assert.Equal(0, reads);
             }
             var target = bindings.Single(b => b.SignedStrike == side*80000-300);
+            var selected = bindings.Single(b => b.SignedStrike == side*80000-200);
+            if (side == 1 && scenario != "firstSame")
+            {
+                // In the fallback cases this contract has already rebounded before
+                // the signal. Its old offer must never fill the initial opportunity.
+                foreach (var (ms, price) in new[] { (110,1600m), (620,1594m), (scenario == "firstSelected" ? 1300 : 950,1597m) })
+                {
+                    var at = now.AddMilliseconds(ms + (delayed ? 2521 : 0));
+                    feed.Print(selected.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
+                        price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
+                }
+            }
             foreach (var (ms, price) in new[] { (100,1650m), (700,1644m), (1200,1647m) })
             {
                 var at = f.Clock.Now = now.AddMilliseconds(ms + (delayed ? 2521 : 0));
                 feed.Print(target.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
                     price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
             }
+            if (scenario == "firstSelected") f.Clock.Now = now.AddMilliseconds(1300);
             await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+            if (scenario is "firstSelected" or "firstSame")
+            {
+                await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                var opened = await db.MarketPaperPositions.SingleAsync();
+                Assert.Equal((scenario == "firstSame" ? target : selected).Instrument.Id, opened.ExecutionInstrumentId);
+                Assert.Equal(scenario == "firstSame" ? 1647.05m : 1597.05m, opened.EntryPrice);
+                Assert.Equal(SensexContinuationEngine.Strategy, opened.Strategy);
+                Assert.True(opened.OpenedAtUtc < now.AddMinutes(1));
+                continue;
+            }
             Assert.Equal(delayed ? 1 : 0, reads);
             Assert.False(await db.Candles.AnyAsync(c => c.InstrumentId == cash.Id && c.OpenTimeUtc >= now));
             Assert.False(await db.MarketPaperPositions.AnyAsync());

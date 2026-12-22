@@ -11,6 +11,7 @@ public sealed record EntryPlan(DateTimeOffset Start,DateOnly Expiry,int Minute,S
 {
     public RecoveryStage Stage { get; init; }
     public int? SignalStrike { get; init; }
+    public bool FirstRebound { get; init; }
     internal RecoveryStrike? Choice { get; init; }
     public decimal Ceiling=>ReferenceClose+(Stage==RecoveryStage.Signal && Setup.Kind==2?.70m:.20m)*Unit;
     public decimal Trigger(decimal low)=>decimal.Ceiling((low+Math.Max(.50m,.15m*Unit))/Tick)*Tick;
@@ -46,6 +47,31 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
     // the immutable confirmation, never the partially observed dip or its quotes.
     public SensexContinuationEngine? CopyConfirmation() => confirmed is null ? null :
         new(forecast, session) { last = last, confirmed = confirmed };
+
+    // Freeze the opportunity before observing any prints. The primary watch always
+    // owns next-minute confirmation, even when a different call is being watched.
+    public (EntryPlan Plan, SensexContinuationEngine Engine)? FirstOpportunity(SessionData data)
+    {
+        if (watching is not { Stage: RecoveryStage.Signal, Choice: { } choice } signal ||
+            data.Session != session || signal.Expiry != session.AddDays(data.DaysToExpiry)) return null;
+        var r = signal.Minute;
+        if (choice.Strike == signal.Strike)
+        {
+            var eligible = signal.Setup.Side < 0 ? signal.Setup.Kind == 2 : MarketFeatures.SupportsFirstCall(data, r);
+            if (!eligible) return null;
+            watching = signal with { FirstRebound = true };
+            return (watching, this);
+        }
+        if (signal.Setup.Side != 1 || !data.Chain.TryGetValue(choice.Strike, out var bars) ||
+            bars.Length < r || bars[r-1].Volume < 100 ||
+            bars[(r-10)..r].Count(b => b.Valid && b.Volume > 0) < 9) return null;
+        var selected = signal with
+        {
+            Strike = choice.Strike, SignalStrike = signal.Strike, Stage = RecoveryStage.Rebound,
+            ReferenceClose = choice.Price, Unit = choice.Unit, FirstRebound = true
+        };
+        return (selected, new SensexContinuationEngine(forecast, session) { last = r, watching = selected });
+    }
 
     private static bool Usable(SessionData d,int r) =>
         r>=16 && r<345 && d.DaysToExpiry is >=1 and <=9 && d.Cash.Length>=r &&

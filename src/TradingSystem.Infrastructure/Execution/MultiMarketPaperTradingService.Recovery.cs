@@ -98,9 +98,31 @@ internal sealed partial class MultiMarketPaperTradingService
         SensexContinuationFeed.Binding Binding, SensexContinuationEngine Engine, EntryPlan Plan)
     {
         internal SensexContinuationEngine? Confirmation { get; init; }
+        internal RecoveryWatch? Early { get; init; }
         internal long? IndexVersion { get; init; }
         internal long? PeerVersion { get; init; }
         internal Instrument Contract => Binding.Instrument;
+        internal async Task<SensexContinuationFeed.Fill?> WatchSignalAsync(
+            SensexContinuationFeed.WatchTrace trace, CancellationToken token)
+        {
+            var primary = Feed.WatchAsync(Panel, Binding, Engine, Plan, token, trace);
+            if (Early == null || ReferenceEquals(Early.Engine, Engine))
+            {
+                await primary;
+                return Early == null ? null : trace.Signal;
+            }
+            // Observe both books through the same deadline. The selected strike can
+            // dip first, but its first valid crossing must not predate the signal.
+            var other = new SensexContinuationFeed.WatchTrace();
+            var secondary = Feed.WatchAsync(Panel, Early.Binding, Early.Engine, Early.Plan, token, other);
+            await Task.WhenAll(primary, secondary);
+            if (other.ScheduledWait > trace.ScheduledWait) trace.ScheduledWait = other.ScheduledWait;
+            var offer = await secondary;
+            if (trace.Signal is not { } signal || offer == null || offer.Generation != signal.Generation ||
+                offer.Intent.At < signal.Intent.At) return null;
+            return offer;
+        }
+
         internal SensexEntrySelection Select(decimal confidence)
         {
             var direction = Plan.Setup.Side > 0 ? Direction.Buy : Direction.Sell;
@@ -108,6 +130,7 @@ internal sealed partial class MultiMarketPaperTradingService
                 [FormattableString.Invariant($"Option recovery: {Contract.TradingSymbol}, setup minute {Plan.Setup.Minute}, head {Plan.Setup.Kind}, rank {Plan.Setup.Score:F3}."),
                  Plan.Stage switch
                  {
+                     RecoveryStage.Signal when Early != null => FormattableString.Invariant($"First rebound eligible on {Early.Contract.TradingSymbol} at or below {Early.Plan.Ceiling:F2}; otherwise recheck next minute."),
                      RecoveryStage.Signal => FormattableString.Invariant($"Signal only: require a rebound offer at or below {Plan.Ceiling:F2}."),
                      RecoveryStage.OpeningOffer => $"Signal strike {Plan.SignalStrike}: require the first fresh opening offer.",
                      _ => FormattableString.Invariant($"Signal strike {Plan.SignalStrike}: require a new dip and rebound at or below {Plan.Ceiling:F2}.")
@@ -251,6 +274,14 @@ internal sealed partial class MultiMarketPaperTradingService
         confirmedContract = null;
         var watch = new RecoveryWatch(feed, panel, binding, recoveryEngine, plan)
             { IndexVersion = streamGeneration, PeerVersion = streamReference, Confirmation = confirmation };
+        if (recoveryEngine.FirstOpportunity(data) is { } first &&
+            panel.Contracts.TryGetValue(first.Plan.Strike * plan.Setup.Side, out var earlyBinding) &&
+            earlyBinding.Instrument.TickSize > 0 &&
+            InstrumentPriceIncrement.FromGrowwInstrumentMaster(earlyBinding.Instrument.TickSize) == plan.Tick)
+        {
+            var early = watch with { Binding = earlyBinding, Engine = first.Engine, Plan = first.Plan };
+            watch = watch with { Early = early };
+        }
         return (watch.Select(confidence), watch);
     }
 

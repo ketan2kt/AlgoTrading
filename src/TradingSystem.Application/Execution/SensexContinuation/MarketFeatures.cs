@@ -15,6 +15,14 @@ internal static class MarketFeatures
     internal const string Peers="icicibank hdfcbank sbin reliance axisbank tcs infy bhartiartl lt kotakbank";
     internal static readonly string[] Names="side minute tte reg eff cashrange premium cp loc optrange ov oi flow oich mny skew volskew xvol xoi curve resid parity straddle delta opt1 carry1 basis1 drift1 opt3 carry3 basis3 drift3 opt10 carry10 basis10 drift10 cash1 lead1 pop1 rot1 bank1 it1 disp1 center1 edge1 cash3 lead3 pop3 rot3 bank3 it3 disp3 center3 edge3 cash10 lead10 pop10 rot10 bank10 it10 disp10 center10 edge10 cash15 lead15 pop15 rot15 bank15 it15 disp15 center15 edge15 body open extreme rangechange impulse term".Split(' ');
     private static readonly string[] Stocks=Peers.Split(' ');
+    internal static bool SupportsFirstCall(SessionData data, int r)
+    {
+        bool Rising(double[] values) => values.Length >= r &&
+            double.IsFinite(values[r-6]) && double.IsFinite(values[r-1]) &&
+            values[r-6] > 0 && values[r-1] > values[r-6];
+        return r >= 6 && data.Cash.Length >= r && data.Cash[r-1].Close > data.Cash[r-6].Close &&
+            Rising(data.Nifty) && Stocks.Count(k => data.Stocks.TryGetValue(k, out var v) && Rising(v)) >= 6;
+    }
     private static readonly int[] Windows=[1,3,10,15];
 
     internal static float[] Build(SessionData d,int r,int w,int k,int regime,decimal eff)

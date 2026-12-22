@@ -1,6 +1,13 @@
 # Current handover — 22 December 2026
 
+## 22 December — Sensex first-rebound timing
+
+- Selected for release on top of 0a7d2ac. Same-strike PE can enter on the first rebound for setup 2; same-strike CE needs five-minute gains in both indices and at least six of ten constituents. A different selected CE needs its own rebound no earlier than the original. Keep the next-minute path if no early entry completes. No Nifty, position sizing, risk, stop, exit or live-setting changes.
+- Local: 62 recovery contract checks, 27 targeted unit checks and the PostgreSQL ledger test (18 scenarios) passed. Entry and technical reviews passed. Combined modeled result BELOW TARGET; historical candles are not verified fills. Deployment requires the exact main CI artifact. Verify actual first-rebound vs fallback timing in session; no operational confirmation yet.
+
 ## 22 December — entry continuity across provider changes
+
+- Release 0a7d2ac: [CI 51036341912](https://github.com/ketan2kt/AlgoTrading/actions/runs/51036341912) passed including PostgreSQL and package verification. [Deployment 51037228972](https://github.com/ketan2kt/AlgoTrading/actions/runs/51037228972) dispatched once. Completion and market-session behavior not yet verified.
 
 - Verified: both selected loopback PostgreSQL tests passed (16 Sensex scenarios plus Nifty close/duplicate coverage); 201 focused contract checks passed including Nifty CE/PE guards. Broader backend run passed architecture, unit, normal integration and 702/703 contracts; the failing early-timer test used a real elapsed-time budget with simulated wall time. Both clocks now simulated in that test and the affected suite passed. 40 optional DB tests skipped in the broader run; only the two relevant ones rerun with PostgreSQL. Technical and entry-path review passed.
 
