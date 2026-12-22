@@ -16,7 +16,7 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
         internal decimal Open = price;
         internal decimal High = price, Low = price, Close = price;
         internal int Samples;
-        internal bool Broken;
+        internal bool Broken, CoverageGap;
         internal long? Total;
         internal long? Baseline = baseline;
     }
@@ -30,7 +30,7 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
         var b = active?.Start == end.AddMinutes(-1) ? active : previous;
         if (b == null || b.Start != end.AddMinutes(-1)) return "missing";
         return FormattableString.Invariant(
-            $"{b.Samples} prints,start+{(int)(b.First-b.Start).TotalMilliseconds},end-{(int)(end-b.Last).TotalMilliseconds},gap={b.Broken},volume={!needsVolume || b.Total>b.Baseline}");
+            $"{b.Samples} prints,start+{(int)(b.First-b.Start).TotalMilliseconds},end-{(int)(end-b.Last).TotalMilliseconds},gap={b.Broken || b.CoverageGap},volume={!needsVolume || b.Total>b.Baseline}");
     }
 
     internal void Add(DateTimeOffset at, DateTimeOffset received, decimal price, long? cumulative,
@@ -58,8 +58,14 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
             active = new(open, at, needsVolume ? 0 : price, baseline);
         }
         var b = active;
-        if (at - b.Last > TimeSpan.FromSeconds(4) ||
-            needsVolume && cumulative < (b.Total ?? b.Baseline)) b.Broken = true;
+        if (at - b.Last > TimeSpan.FromSeconds(4))
+        {
+            // An unchanged exchange total AND last trade prove no intervening
+            // futures trades. Cash has no such proof and never uses this rule.
+            if (!needsVolume || b.Total != cumulative || b.Trade != lastTrade || b.Close != price)
+                b.CoverageGap = true;
+        }
+        if (needsVolume && cumulative < (b.Total ?? b.Baseline)) b.Broken = true;
         if (b.Samples == 0 || at > b.Last) b.Samples++;
         b.Last = at;
         if (needsVolume && lastTrade is { } traded)
@@ -84,13 +90,29 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
         b.Total = cumulative;
     }
 
+    // Repair an interior futures coverage gap only with the broker's matching
+    // live I1 prefix AND its exact session-volume delta. This never closes
+    // the minute, changes its boundary or overrides an integrity failure.
+    internal void Reconcile(DateTimeOffset start, DateTimeOffset published, decimal open,
+        decimal high, decimal low, decimal close, long volume)
+    {
+        var b = active;
+        if (!needsVolume || b == null || !b.CoverageGap || b.Broken || b.Start != start ||
+            b.Last != published || published >= start.AddMinutes(1) || b.Baseline is not { } baseline ||
+            volume <= 0 || b.Total - baseline != volume || b.Close != close || b.Open != open ||
+            low <= 0 || low > b.Low || high < b.High) return;
+        b.High = high;
+        b.Low = low;
+        b.CoverageGap = false;
+    }
+
     internal NiftyDecisionFeed.Bar? Read(DateTimeOffset end, DateTimeOffset now)
     {
         if (now < end || now - end >= TimeSpan.FromMinutes(1) ||
             end != NiftyClosedMinuteRefresh.CloseAt(end)) return null;
         var start = end.AddMinutes(-1);
         var b = active?.Start == start ? active : previous;
-        if (b == null || b.Start != start || b.Broken || b.Open <= 0 || b.Samples < 16 ||
+        if (b == null || b.Start != start || b.Broken || b.CoverageGap || b.Open <= 0 || b.Samples < 16 ||
             b.First - start > TimeSpan.FromSeconds(2) || end - b.Last > TimeSpan.FromSeconds(2)) return null;
         // Subtract the last exchange cumulative total BEFORE this minute.
         // Never sum repeated quantities or assign the next tick's volume backwards.

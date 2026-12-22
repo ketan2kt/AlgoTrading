@@ -80,6 +80,68 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
+    public async Task SensexFullFeedConfirmsNativeCloseIndependentlyOfNifty()
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(300) };
+        var (feed,_) = NiftyFixture(clock);
+        var start = At.AddMinutes(-1);
+        var id = Guid.NewGuid();
+        List<Candle> rows = [new(Guid.NewGuid(),id,start.AddMinutes(-1),60,99,102,98,100,0,"Upstox")];
+        var wait = feed.WaitSensexAsync(default).AsTask();
+        void Publish(int ms, double price = 100)
+        {
+            var data = NiftyFrame(true,start,At.AddMilliseconds(ms),close:price,
+                volume:0, key:NiftyDecisionFeed.SensexKey);
+            Assert.Equal("sensex",Assert.Single(UpstoxIndexStreamCodec.Decode(data,clock.Now)).Market);
+            UpstoxIndexStreamCodec.ObserveMinutes(data, clock.Now, null, null, nifty:feed);
+        }
+        Publish(20);
+        Assert.False(wait.IsCompleted);
+        Publish(80);
+        Assert.True(await wait.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.Null(feed.ReadSpot(clock.Now));
+        Assert.Null(feed.Reference(At));
+        var version = feed.CompleteSensex(id,rows,At);
+        Assert.True(version.HasValue);
+        Assert.Equal(100m,rows[^1].Close);
+        feed.ObserveSpot(At,clock.Now,25100m);
+        var prior = feed.ReadSpot(clock.Now);
+        Publish(100,101);
+        Assert.False(feed.CurrentSensex(version.Value));
+        feed.ResetSensex();
+        Assert.Same(prior,feed.ReadSpot(clock.Now));
+        Assert.True(feed.Tracks(FutureKey));
+    }
+
+    [Theory]
+    [InlineData("unconfirmed",false)]
+    [InlineData("wrongVolume",false)]
+    [InlineData("wrongPrice",false)]
+    [InlineData("regressed",false)]
+    [InlineData("quiet",true)]
+    [InlineData("matched",true)]
+    public void NiftyDecisionFeedRequiresProofForFuturesGaps(string condition, bool expected)
+    {
+        var start = At.AddMinutes(-1);
+        var window = new StreamMinuteWindow(true);
+        for (var j=-1; j<60; j++)
+        {
+            if (j is >= 15 and <= 25) continue;
+            var at = start.AddSeconds(j);
+            var last = j == 26 && condition == "quiet" ? 14 : j;
+            var total = j == 10 && condition == "regressed" ? 500 : 1001 + last;
+            window.Add(at,at,101,total,start.AddSeconds(last));
+            if (j == 26 && condition is not ("unconfirmed" or "quiet"))
+                window.Reconcile(start,at,101,104,99,condition == "wrongPrice" ? 102 : 101,
+                    condition == "wrongVolume" ? 28 : 27);
+        }
+        var bar = window.Read(At,At);
+        Assert.Equal(expected, bar != null);
+        if (bar != null) Assert.Equal(60,bar.Volume);
+        if (condition == "matched") Assert.Equal(104,bar!.High);
+    }
+
+    [Fact]
     public async Task NiftyDecisionFeedPeerWakeIsSourceAndMinuteSpecificBeforeOrAfterCommit()
     {
         var clock = new Clock { Now = At.AddMilliseconds(805) };

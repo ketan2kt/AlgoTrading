@@ -111,28 +111,37 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
         var now = clock.GetUtcNow();
         var end = start.AddMinutes(1);
         var local = start.ToOffset(TimeSpan.FromMinutes(330));
+        if (published < end)
+        {
+            lock (sync)
+                if (key == futureKey)
+                    futureWindow.Reconcile(start, published, open, high, low, close, volume);
+            return;
+        }
         if (local.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
             local.TimeOfDay < new TimeSpan(9, 15, 0) || local.TimeOfDay >= new TimeSpan(15, 30, 0) ||
-            start.Ticks % TimeSpan.TicksPerMinute != 0 || published < end || published > now ||
+            start.Ticks % TimeSpan.TicksPerMinute != 0 || published > now ||
             now - published > TimeSpan.FromSeconds(4) || now - end > SensexMinuteCache.Deadline ||
             low <= 0 || low > Math.Min(open, close) || high < Math.Max(open, close) ||
-            volume < 0 || key != CashKey && volume == 0) return;
+            volume < 0 || key != CashKey && key != SensexKey && volume == 0) return;
         lock (sync)
         {
-            if (key != CashKey && key != futureKey) return;
-            ref var bar = ref (key == CashKey ? ref cashBar : ref futureBar);
-            var next = new Bar(start, published, open, high, low, close, key == CashKey ? 0 : volume);
+            if (key != CashKey && key != SensexKey && key != futureKey) return;
+            ref var bar = ref (key == SensexKey ? ref sensexBar : ref (key == CashKey ? ref cashBar : ref futureBar));
+            var next = new Bar(start, published, open, high, low, close, key == futureKey ? volume : 0);
             if (bar == null || start > bar.Start) bar = next;
             else if (bar.Start == start && !bar.Conflict)
             {
                 if ((bar with { Published = published, Confirmed = false }) != next)
                 {
                     bar = bar with { Conflict = true };
-                    generation++;
+                    if (key == SensexKey) sensexVersion++;
+                    else generation++;
                 }
                 else if (published > bar.Published) bar = next with { Confirmed = true };
             }
-            CheckReady();
+            if (key == SensexKey) CheckSensex(now, end);
+            else CheckReady();
         }
     }
 

@@ -1,0 +1,11 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Use the existing full Upstox subscription on both cash indexes. Require repeated consistent Sensex closed native observations; never use an unfinished minute. Distinguish a quiet Nifty futures book from a gap and require matching I1, OHLC bounds and exchange volume to reconcile lost interior coverage. No stop, strategy threshold or order configuration changes.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StreamMinute.cs"
+  ]
+}

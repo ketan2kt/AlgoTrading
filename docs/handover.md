@@ -1,5 +1,12 @@
 # Current handover — 22 December 2026
 
+## Production timing — 22 December, 13:00 IST
+
+- [CI 50998319237](https://github.com/ketan2kt/AlgoTrading/actions/runs/50998319237) and [Azure 50999008958](https://github.com/ketan2kt/AlgoTrading/actions/runs/50999008958) succeeded on main 07fff81. Readiness: healthy, normal, exact commit. No trading switches or risk settings changed.
+- Daily engine evidence: close to signal selection, not brokerage/fill latency. 12:54–12:58 IST Nifty 3/5, Sensex 4/5 under 1000 ms including post-restart recovery. 12:54 Nifty 34,203 ms and Sensex 4,209 ms (source changed, skipped); 12:55 Nifty 3,350 ms and Sensex 301 ms. Stream windows resumed ~12:54:29; no guarantee through restart, missing subscriptions or delayed broker prices.
+- Trade evidence: paper NIFTY26DEC25350PE 12:24:05–12:33:40, StopLoss. Nifty reported under closed trade results only after closing. Sensex recovery watcher missed continuous option prints on multiple setups; this does not establish a lost executable fill. Only Groww/Upstox connections; no third provider added.
+- 12:56–13:00 IST Nifty and Sensex 4/5 under 1s (median 316 / 492 ms). Last minute missed with a futures gap and sparse Sensex cash; at 13:01 Sensex waited 19.8s for history. Follow-up: full cash subscription for both, independently confirm native bars, isolate refreshes, reconcile quiet futures intervals only with matching cumulative volume/last trade or native I1 and exact volume. Verify operationally after CI, no guarantee of gap-free feeds.
+
 ## Closed-minute delivery for both indexes — 22 December
 
 - f0c3dc7 [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/50995472126) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/50996234835) verified. 12:38–12:45 IST all 16 starts under 1s; finishes Nifty 8/8 (max 921 ms), Sensex 7/8 (12:41 took 1,264 ms). Found an avoidable wait of up to 300 ms for the matching Nifty commit. Register a bounded peer notification before reading the DB, reload on completion, retain timed fallback and all qualification checks. 119 local tests passed. Confirm both selection times again after CI. Daily Nifty paper trade results include closed trades only; verify open trades through position events.

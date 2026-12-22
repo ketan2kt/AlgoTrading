@@ -14,6 +14,7 @@ internal sealed partial class NiftyDecisionFeed
         { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
     private DateTimeOffset sensexNotified, sensexStored;
     private long sensexVersion;
+    private Bar? sensexBar;
     private (string Source, DateTimeOffset End, TaskCompletionSource<bool> Arrival)? waitingPeer;
 
     // Register before the SQL snapshot so a commit racing the read cannot
@@ -49,6 +50,7 @@ internal sealed partial class NiftyDecisionFeed
         lock (sync)
         {
             sensexWindow.Reset();
+            sensexBar = null;
             sensexNotified = default;
             sensexVersion++;
         }
@@ -86,11 +88,16 @@ internal sealed partial class NiftyDecisionFeed
             var end = NiftyClosedMinuteRefresh.CloseAt(now);
             if (now - end > SensexMinuteCache.Deadline) return;
             CheckReady();
-            if (sensexNotified >= end || routing?.GetSource("SENSEX") == "Groww" ||
-                sensexWindow.Read(end, now) == null) return;
-            sensexNotified = end;
-            sensexReady.Writer.TryWrite(true);
+            CheckSensex(now, end);
         }
+    }
+
+    private void CheckSensex(DateTimeOffset now, DateTimeOffset end)
+    {
+        if (sensexNotified >= end || routing?.GetSource("SENSEX") == "Groww" ||
+            Closed(sensexBar, sensexWindow, now)?.Start.AddMinutes(1) != end) return;
+        sensexNotified = end;
+        sensexReady.Writer.TryWrite(true);
     }
 
     private static Bar? Closed(Bar? native, StreamMinuteWindow window, DateTimeOffset now)
@@ -114,7 +121,7 @@ internal sealed partial class NiftyDecisionFeed
                 rows[^1].Source != "Upstox" || rows[^1].InstrumentId != id ||
                 !rows[^1].IsValid || rows[^1].IntervalSeconds != 60 ||
                 rows[^1].OpenTimeUtc != end.AddMinutes(-2) || now - end > SensexMinuteCache.Deadline ||
-                sensexWindow.Read(end, now) is not { } bar) return null;
+                Closed(sensexBar, sensexWindow, now) is not { } bar || bar.Start.AddMinutes(1) != end) return null;
             rows.Add(bar.AsCandle(id));
             return sensexVersion;
         }

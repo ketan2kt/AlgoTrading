@@ -34,6 +34,12 @@ internal static partial class UpstoxIndexStreamCodec
             {
                 try
                 {
+                    var full = Message(Message(Message(entry, 2), 2), 2);
+                    if (!full.IsEmpty)
+                    {
+                        ReadNifty(full, true, identity, DateTimeOffset.FromUnixTimeMilliseconds(published), received, nifty);
+                        continue;
+                    }
                     var ltpc = Message(Message(entry, 2), 1);
                     var stamp = Number(ltpc, 2);
                     if (stamp <= published && Price(ltpc, 1) is { } price)
@@ -144,6 +150,10 @@ internal static partial class UpstoxIndexStreamCodec
     private static void ReadNifty(ReadOnlySpan<byte> data, bool index, string key, DateTimeOffset published,
         DateTimeOffset received, NiftyDecisionFeed feed)
     {
+        var ltpc = Message(data, 1);
+        var stamp = Number(ltpc, 2);
+        if (!index && stamp > 0 && stamp <= published.ToUnixTimeMilliseconds() && Price(ltpc, 1) is { } future)
+            feed.Print(key, DateTimeOffset.FromUnixTimeMilliseconds(stamp), received, future, Number(data, 6), published);
         var rows = new Reader(Message(data, index ? 2 : 4));
         while (rows.Next(out var field, out var wire))
         {
@@ -157,13 +167,11 @@ internal static partial class UpstoxIndexStreamCodec
         }
         // Indices need not have a last-trade timestamp. Use the exchange feed's
         // publication clock on a live index frame, never the local receipt time.
-        var ltpc = Message(data, 1);
-        var stamp = Number(ltpc, 2);
-        if ((index || stamp > 0) && Price(ltpc, 1) is { } price && stamp <= published.ToUnixTimeMilliseconds())
+        if (index && Price(ltpc, 1) is { } price && stamp <= published.ToUnixTimeMilliseconds())
         {
             var at = stamp == 0 ? published : DateTimeOffset.FromUnixTimeMilliseconds(stamp);
-            feed.Print(key, at, received, price, index ? null : Number(data, 6), published);
-            if (index) feed.ObserveSpot(at, received, price);
+            feed.Print(key, at, received, price, null);
+            if (key == NiftyDecisionFeed.CashKey) feed.ObserveSpot(at, received, price);
         }
     }
 

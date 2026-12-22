@@ -62,15 +62,9 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
         // archives, browser payloads or settings; each reconnect authorizes anew.
         using var socket = await sockets.ConnectAsync(address, connect.Token);
         var subscription = JsonSerializer.SerializeToUtf8Bytes(new { guid = Guid.NewGuid().ToString("N"), method = "sub",
-            data = new { mode = "ltpc", instrumentKeys = UpstoxIndexStreamCodec.Markets.Keys
-                .Where(k => nifty == null || k != NiftyDecisionFeed.CashKey).ToArray() } });
+            data = new { mode = nifty == null ? "ltpc" : "full",
+                instrumentKeys = UpstoxIndexStreamCodec.Markets.Keys.ToArray() } });
         await SendSubscriptionAsync(socket, subscription, connect.Token);
-        if (nifty != null)
-            await SendSubscriptionAsync(socket, JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                guid = Guid.NewGuid().ToString("N"), method = "sub",
-                data = new { mode = "full", instrumentKeys = new[] { NiftyDecisionFeed.CashKey } }
-            }), connect.Token);
         using var subscriptionsStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var seen = new ConcurrentDictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         foreach (var key in UpstoxIndexStreamCodec.Markets.Keys) seen[key] = clock.GetUtcNow();
@@ -243,10 +237,10 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
             {
                 // Refresh only the quiet instruments, not the shared connection.
                 // A naturally quiet contract is never assigned a new price/time.
-                foreach (var group in due.GroupBy(k => nifty != null && k == NiftyDecisionFeed.CashKey ? "full" : "ltpc"))
+                foreach (var group in due.GroupBy(k => nifty != null && UpstoxIndexStreamCodec.Markets.ContainsKey(k) ? "full" : "ltpc"))
                 {
                     var keys = group.ToArray();
-                    if (group.Key == "full") nifty?.Bind(niftyFuture);
+                    if (group.Contains(NiftyDecisionFeed.CashKey)) nifty?.Bind(niftyFuture);
                     if (group.Contains(NiftyDecisionFeed.SensexKey)) nifty?.ResetSensex();
                     await Send("unsub", keys, group.Key);
                     await Send("sub", keys, group.Key);
