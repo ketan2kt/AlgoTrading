@@ -1,0 +1,14 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "No regular strategy removed. Both indexes reconcile interrupted Hero Zero leg rejection and short fills, and recheck entry against the same five-second leg skew used by basket protection. An invalid saved size no longer authorizes a default size. Sensex keeps timely option closes when the next forming minute is received first. These corrections can affect admission and recovery, not signal thresholds, valid lot choices, stop levels, risk limits or normal exits. No financial impact asserted.",
+  "tests": [
+    "tests/TradingSystem.IntegrationTests/FeedIndependentLiveEntryTests.Pairs.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.HeroZero.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Restart.cs",
+    "tests/TradingSystem.ContractTests/TradingLotConfigurationContractTests.cs"
+  ]
+}

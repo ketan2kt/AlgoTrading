@@ -1,9 +1,30 @@
 using TradingSystem.Application.Execution;
+using TradingSystem.Infrastructure.Execution;
 
 namespace TradingSystem.ContractTests;
 
 public sealed class TradingLotConfigurationContractTests
 {
+    [Theory]
+    [InlineData("{", 0, 0)]
+    [InlineData("null", 0, 0)]
+    [InlineData("{}", 0, 0)]
+    [InlineData("{\"NiftyLots\":1}", 1, 0)]
+    [InlineData("{\"NiftyLots\":51,\"SensexLots\":2}", 0, 2)]
+    [InlineData("{\"NiftyLots\":\"abc\",\"SensexLots\":2}", 0, 2)]
+    [InlineData("{\"NiftyLots\":3,\"SensexLots\":0}", 3, 0)]
+    [InlineData("{\"NiftyLots\":1,\"SensexLots\":50}", 1, 50)]
+    public void DamagedSettingsNeverAuthorizeDefaultLots(string json, int nifty, int sensex)
+    {
+        var config = EfTradingLotConfigurationService.ReadStored(json, DateTimeOffset.UnixEpoch);
+        Assert.Equal(DateTimeOffset.UnixEpoch, config.UpdatedAtUtc);
+        foreach (var (market, expected) in new[] { ("nifty", nifty), ("sensex", sensex) })
+        {
+            if (expected == 0) Assert.Throws<InvalidDataException>(() => config.ForMarket(market));
+            else Assert.Equal(expected, config.ForMarket(market));
+        }
+    }
+
     [Fact]
     public void UnsupportedMarketsCannotReuseAnotherIndexLots()
     {

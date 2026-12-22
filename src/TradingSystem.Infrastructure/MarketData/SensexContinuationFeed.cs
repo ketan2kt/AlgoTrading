@@ -39,7 +39,7 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
         internal readonly Dictionary<DateTimeOffset, Premium> Bars = [];
         internal readonly Queue<Tick> Prints = new();
         internal DateTimeOffset LatestTrade;
-        internal DateTimeOffset LastPublication;
+        internal readonly Dictionary<DateTimeOffset, DateTimeOffset> Publications = [];
         internal GrowwQuote? CurrentBook;
         internal readonly Dictionary<DateTimeOffset, decimal> Interest = [];
     }
@@ -78,7 +78,6 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
                 series.Prints.Clear();
                 series.CurrentBook = null;
                 series.LatestTrade = default;
-                series.LastPublication = default;
             }
         }
     }
@@ -89,8 +88,12 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
             published >= start.AddMinutes(2)) return;
         lock (sync)
         {
-            if (!contracts.TryGetValue(key, out var series) || published < series.LastPublication) return;
-            series.LastPublication = published;
+            // A new forming minute can arrive before the previous final. Only
+            // compare revisions of the same bar, including after reconnect.
+            if (!contracts.TryGetValue(key, out var series) ||
+                published < series.Publications.GetValueOrDefault(start)) return;
+            series.Publications[start] = published;
+            if (series.Publications.Count > 21) series.Publications.Remove(series.Publications.Keys.Min());
             // Upstox sends forming I1 rows too. Time passing (or reconnecting)
             // cannot promote one to a close. Keep only its in-minute OI.
             if (published < start.AddMinutes(1))

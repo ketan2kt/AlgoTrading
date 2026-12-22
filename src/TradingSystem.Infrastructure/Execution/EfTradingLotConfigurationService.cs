@@ -17,17 +17,25 @@ internal sealed class EfTradingLotConfigurationService(
         var setting = await db.ApplicationSettings.AsNoTracking().SingleOrDefaultAsync(value =>
             value.Mode == TradingMode.Paper && value.Key == Key, cancellationToken);
         if (setting is null) return TradingLotConfiguration.Default;
+        return ReadStored(setting.ValueJson, setting.UpdatedAtUtc);
+    }
+
+    // A missing row is first use. A damaged row is not permission to increase
+    // either size. Zero is outside the supported range and cannot authorize entry.
+    internal static TradingLotConfiguration ReadStored(string json, DateTimeOffset at)
+    {
         try
         {
-            var stored = JsonSerializer.Deserialize<StoredLots>(setting.ValueJson);
-            return stored is not null && TradingLotConfiguration.IsValid(stored.NiftyLots) &&
-                   TradingLotConfiguration.IsValid(stored.SensexLots)
-                ? new(stored.NiftyLots, stored.SensexLots, setting.UpdatedAtUtc)
-                : TradingLotConfiguration.Default;
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            int Read(string key) => root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number &&
+                field.TryGetInt32(out var lots) && TradingLotConfiguration.IsValid(lots) ? lots : 0;
+            return new(Read(nameof(StoredLots.NiftyLots)), Read(nameof(StoredLots.SensexLots)), at);
         }
         catch (JsonException)
         {
-            return TradingLotConfiguration.Default;
+            return new(0, 0, at);
         }
     }
 

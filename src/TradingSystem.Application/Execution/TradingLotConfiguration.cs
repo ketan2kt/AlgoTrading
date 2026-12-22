@@ -9,12 +9,16 @@ public sealed record TradingLotConfiguration(int NiftyLots, int SensexLots,
 
     public static TradingLotConfiguration Default { get; } = new(DefaultLots, DefaultLots);
 
-    public int ForMarket(string market) => market.ToLowerInvariant() switch
+    public int ForMarket(string market)
     {
-        "nifty" => NiftyLots,
-        "sensex" => SensexLots,
-        _ => throw new ArgumentOutOfRangeException(nameof(market), market, "Unsupported index market.")
-    };
+        var lots = market.ToLowerInvariant() switch
+        {
+            "nifty" => NiftyLots,
+            "sensex" => SensexLots,
+            _ => throw new ArgumentOutOfRangeException(nameof(market), market, "Unsupported index market.")
+        };
+        return IsValid(lots) ? lots : throw new InvalidDataException($"Saved {market} lots are invalid. Re-save lot settings.");
+    }
 
     public static bool IsValid(int lots) => lots is >= MinimumLots and <= MaximumLots;
 }

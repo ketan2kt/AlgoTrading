@@ -1,6 +1,14 @@
 # Current handover — 22 December 2026
 
+## 22 December — local pair recovery, timing and lot safety
+
+- Local only, based on 1d82067. Both markets: new and resumed paired entries share failure handling. For confirmed rejections/partial fills, reserve protected-leg exits together and resume interrupted exits using existing broker references. Preserve external reconciliation holds. The paper basket requires quotes within the same five-second skew used for management. No stop, risk limit, strategy threshold or live switch changes.
+- Sensex CE/PE: order option candle revisions per contract and minute, retaining the latest same-minute revision across reconnects. A damaged saved lot value blocks that market's new entries instead of silently defaulting both to ten. Restore by re-saving valid lot sizes. No-row defaults unchanged. Expansion management precedes entry sizing.
+- Release backend: 2,133 passed, 46 conditional skips. Separate loopback PostgreSQL with fake broker: 10 focused tests passed, then reran the expanded pair test after tightening warning handling (seven scenarios per index, all passed). Temporary cluster stopped and removed. No real orders, publication, deployment or production verification. Unrelated chart-pattern work excluded.
+
 ## 22 December — protection and entry recovery
+
+- Published 1d82067 to main. [CI 51103603471](https://github.com/ketan2kt/AlgoTrading/actions/runs/51103603471) passed all jobs with PostgreSQL and a verified release package. [Deployment 51105124348](https://github.com/ketan2kt/AlgoTrading/actions/runs/51105124348) dispatched once. Completion and production behavior not verified. Temporary test cluster stopped and removed. Chart-pattern research excluded.
 
 - Both Hero Zero lanes publish the committed legs immediately and schedule the next check from the entry/mark time (five-second default). A restart checks open baskets before any lot configuration, active cash listing or expiry discovery. Missing execution metadata is not a quote: manage available legs, preserve a latched exit and retry on the management cadence. A failed ledger read does not prove a flat book. The cadence is not a guarantee of data availability or wall-clock latency.
 - Sensex CE/PE: do not freeze a comparison while a relevant tracked three-strike set is missing a completed price. Existing same-minute retry, liquidity criteria and expiry limits remain. Nifty: recover a transient lot read once in a fresh scope, before the quote checkpoint, within the original minute and opportunity; no submission retry. Trading thresholds, stops, exits and risk limits unchanged.

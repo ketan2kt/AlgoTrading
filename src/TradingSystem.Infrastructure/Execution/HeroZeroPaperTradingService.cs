@@ -232,7 +232,10 @@ internal sealed partial class HeroZeroPaperTradingService(
             if (put is not null) put = put with { Score = Math.Min(put.Score, originalPutScore) };
             finalEntryFresh = refreshed.Observations.All(value => value.ReceivedAtUtc is { } received &&
                 HeroZeroCandidatePolicy.IsFreshQuote(value.SourceTime, received, now)) &&
-                refreshed.Observations.Count == 2 && freshSpot.LastPrice > 0 &&
+                refreshed.Observations.Count == 2 &&
+                Synchronized(refreshed.Observations.Select(value =>
+                    GrowwQuoteTimestamp.ToUtc(value.SourceTime) ?? value.ReceivedAtUtc!.Value).ToArray()) &&
+                freshSpot.LastPrice > 0 &&
                 HeroZeroCandidatePolicy.IsFreshQuote(freshSpot.LastTradeTimeEpochMilliseconds, now, now);
             balanced = HeroZeroCandidatePolicy.IsBalancedPair(call, put, options.Value.MaximumPremiumImbalancePercent);
             candidateReady = balanced && call is not null && put is not null &&
@@ -396,11 +399,12 @@ internal sealed partial class HeroZeroPaperTradingService(
             }
             var receivedAt = timeProvider.GetUtcNow();
             var premium = quote.OfferPrice ?? quote.LastPrice;
-            var reason = !HeroZeroCandidatePolicy.IsFreshQuote(quote.LastTradeTimeEpochMilliseconds, receivedAt, receivedAt)
+            var stamp = QuoteTime(quote);
+            var reason = !HeroZeroCandidatePolicy.IsFreshQuote(stamp, receivedAt, receivedAt)
                 ? "StaleQuote" : premium < options.Value.MinimumPremium ? "BelowMinimumPremium" :
                 premium > maximumPremium ? "AboveMaximumPremium" : "Candidate";
             observations.Add(new(instrument.TradingSymbol, instrument.StrikePrice!.Value, optionType,
-                premium, receivedAt, quote.LastTradeTimeEpochMilliseconds, reason, quote));
+                premium, receivedAt, stamp, reason, quote));
             if (reason != "Candidate") continue;
             result.Add(new(instrument.Id, instrument.TradingSymbol, optionType,
                 instrument.StrikePrice!.Value, expiry, instrument.LotSize, premium,
@@ -471,11 +475,11 @@ internal sealed partial class HeroZeroPaperTradingService(
                 continue;
             }
             var received = timeProvider.GetUtcNow();
-            if (quote.LastPrice > 0 && HeroZeroCandidatePolicy.IsFreshQuote(quote.LastTradeTimeEpochMilliseconds, received, received))
+            if (quote.LastPrice > 0 && HeroZeroCandidatePolicy.IsFreshQuote(QuoteTime(quote), received, received))
             {
                 quotes[leg.Id] = quote;
                 receivedAt[leg.Id] = received;
-                quoteTimes.Add(GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) ?? received);
+                quoteTimes.Add(GrowwQuoteTimestamp.ToUtc(QuoteTime(quote)) ?? received);
                 leg.Mark(quote.BidPrice is > 0m && quote.OfferPrice >= quote.BidPrice ? quote.BidPrice.Value : quote.LastPrice,
                     leg.StopLoss, received);
                 if (await ManualTradeExitRequest.ExistsAsync(db, market.Code, leg.Id, cancellationToken))
@@ -497,9 +501,9 @@ internal sealed partial class HeroZeroPaperTradingService(
             catch (JsonException) { previous = new(entryCost, 0m, 0m, false, "HeroZeroProtectionStateInvalid"); }
         }
         bool Fresh(MarketPaperPosition leg) => quotes.TryGetValue(leg.Id, out var quote) &&
-            HeroZeroCandidatePolicy.IsFreshQuote(quote.LastTradeTimeEpochMilliseconds, receivedAt[leg.Id], now);
+            HeroZeroCandidatePolicy.IsFreshQuote(QuoteTime(quote), receivedAt[leg.Id], now);
         var allFresh = legs.Where(l => l.Status == "Active").All(Fresh) &&
-            (quoteTimes.Count == 0 || quoteTimes.Max() - quoteTimes.Min() <= TimeSpan.FromSeconds(5));
+            Synchronized(quoteTimes);
         var executableBook = allFresh && legs.Where(l => l.Status == "Active").All(l =>
             quotes[l.Id].BidPrice is > 0m && quotes[l.Id].OfferPrice >= quotes[l.Id].BidPrice);
         var net = allFresh ? legs.Sum(leg => leg.Status == "Active"
@@ -549,6 +553,12 @@ internal sealed partial class HeroZeroPaperTradingService(
             new(PaperOptionTransactionSide.Buy, leg.EntryPrice, leg.RemainingQuantity),
             new(PaperOptionTransactionSide.Sell, price, leg.RemainingQuantity)], market.Exchange).Total;
     }
+
+    private static long? QuoteTime(GrowwQuote quote) =>
+        quote.LastTradeTimeEpochMilliseconds ?? quote.ObservedAtUtc?.ToUnixTimeMilliseconds();
+
+    private static bool Synchronized(IReadOnlyCollection<DateTimeOffset> times) =>
+        times.Count < 2 || times.Max() - times.Min() <= TimeSpan.FromSeconds(5);
 
     private async Task<List<Candle>> ReadExpansionAsync(TradingDbContext db, Guid instrumentId, string source,
         CancellationToken cancellationToken)

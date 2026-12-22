@@ -141,6 +141,14 @@ public sealed partial class FastPositionProtectionTests
                 if (mode == "cutoff") f.Clock.Now = close.AddMinutes(30);
             }
             var stamp = f.Clock.Now.ToUnixTimeMilliseconds();
+            if (req.TradingSymbol.EndsWith("CE", StringComparison.Ordinal) && reads >= 4)
+            {
+                if (mode == "skew") stamp -= 29000;
+                if (mode == "boundary") stamp -= 5000;
+                if (mode == "observedSkew")
+                    return new GrowwQuote(premium,null,premium-.05m,200,premium,200,30000,12000,1000)
+                        { ObservedAtUtc = f.Clock.Now.AddSeconds(-6) };
+            }
             return req.TradingSymbol == market.UnderlyingSymbol
                 ? new GrowwQuote(spot,stamp,null,null,null,null,null,null,null)
                 : new GrowwQuote(premium,stamp,premium-.05m,200,premium,200,30000,12000,1000);
@@ -174,6 +182,9 @@ public sealed partial class FastPositionProtectionTests
         await Rejected("kill");
         Assert.Equal("KillSwitch", state.GetSnapshot(market.Code).Status);
         await sw.SetAsync(false, "test", "test", default);
+        await Rejected("skew");
+        Assert.Equal("Waiting for fresh quotes", state.GetSnapshot(market.Code).Status);
+        await Rejected("observedSkew");
         await Rejected("stale");
         await Rejected("cutoff");
         await Rejected("switch");
@@ -192,7 +203,8 @@ public sealed partial class FastPositionProtectionTests
             Publish(2000);
         }
 
-        mode = "normal";
+        mode = "boundary";
+        reads = 0;
         f.Clock.Now = close.AddSeconds(29);
         await hz.ScanAsync(market, default);
         Assert.Equal("Pair opened", state.GetSnapshot(market.Code).Status);

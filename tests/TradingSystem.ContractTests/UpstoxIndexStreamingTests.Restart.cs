@@ -204,8 +204,14 @@ public sealed partial class UpstoxIndexStreamingTests
         feed.Bar(series[0].Key, start, At, new(100, 105, 90, 103, 0, 250));
         Assert.False(signal.IsCompleted);
         Assert.Same(signal, feed.MissingOptions(start, needed));
-        feed.Bar(series[0].Key, start, clock.Now, new(100, 105, 90, 103, 125, 250));
+        // The next forming minute arrives first, but is not the requested close.
+        clock.Now = At.AddMilliseconds(200);
+        feed.Bar(series[0].Key, At, clock.Now, new(103, 107, 100, 105, 1, 700));
+        Assert.False(signal.IsCompleted);
+        feed.Bar(series[0].Key, start, At.AddMilliseconds(75), new(100, 105, 90, 103, 125, 250));
         await signal.WaitAsync(TimeSpan.FromSeconds(1));
+        feed.Disconnect();
+        feed.Bar(series[0].Key, start, At.AddMilliseconds(50), new(100, 105, 90, 103, 0, 250));
         Assert.Null(feed.MissingOptions(start, needed));
         Assert.Equal(125, feed.Snapshot(At.AddMinutes(-16), 16)!.Prices[needed][^1].Volume);
         Assert.Equal(320, feed.Snapshot(At.AddMinutes(-16), 16)!.Prices[needed][^1].Oi);

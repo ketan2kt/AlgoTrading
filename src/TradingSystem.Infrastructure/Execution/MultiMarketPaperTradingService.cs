@@ -964,7 +964,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         {
             (stop, target) = SensexOptionAdmissionPolicy.ProtectivePrices(
                 entry, options.Value.OptionStopLossPercent, tick);
-            var configuredLots = lotConfiguration.SensexLots;
+            var configuredLots = lotConfiguration.ForMarket(market.Code);
             quantity = checked(execution.LotSize * configuredLots);
         }
         ProfessionalTradePlan? professionalPlan = null;

@@ -61,9 +61,6 @@ internal sealed partial class IntradayExpansionPairService(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-        var configuredLots = (await scope.ServiceProvider
-            .GetRequiredService<ITradingLotConfigurationService>()
-            .GetAsync(cancellationToken)).ForMarket(market.Code);
         var now = timeProvider.GetUtcNow();
         var india = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
         var localTime = TimeOnly.FromDateTime(india.DateTime);
@@ -109,6 +106,9 @@ internal sealed partial class IntradayExpansionPairService(
             return;
         }
 
+        var configuredLots = (await scope.ServiceProvider
+            .GetRequiredService<ITradingLotConfigurationService>()
+            .GetAsync(cancellationToken)).ForMarket(market.Code);
         var todayPositions = await db.MarketPaperPositions.AsNoTracking().Where(value =>
             value.Market == market.Code && value.OpenedAtUtc >= dayStart &&
             value.Strategy.StartsWith(StrategyPrefix)).ToListAsync(cancellationToken);

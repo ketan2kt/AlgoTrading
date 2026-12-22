@@ -114,7 +114,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             value.Status == "FilledUnprotected", cancellationToken);
         if (inFlight is not null)
         {
-            await SubmitAndProtectAsync(db, inFlight, cancellationToken);
+            await SubmitEntryAsync(db, inFlight, cancellationToken);
             return;
         }
         var armedMarkets = arm.Markets.Where(value => value.Armed && value.ChangedAtUtc is not null)
@@ -143,7 +143,7 @@ internal sealed partial class AutomaticLiveExecutionService(
         {
             var current = await armService.GetAsync(cancellationToken);
             if (current.ForMarket(recoverable.Market) is { Armed: true } route && route.ExecutionBroker == broker.Broker)
-                await SubmitAndProtectAsync(db, recoverable, cancellationToken);
+                await SubmitEntryAsync(db, recoverable, cancellationToken);
             else await NoteEntryAsync(recoverable.Market.ToLowerInvariant(), recoverable.SourceId, recoverable.InstrumentId,
                 "Live switch was OFF at the pre-submission recheck.", cancellationToken);
             return;
@@ -179,26 +179,9 @@ internal sealed partial class AutomaticLiveExecutionService(
                     "Live switch was OFF at the pre-submission recheck.", cancellationToken);
                 return;
             }
-            try
-            {
-                await SubmitAndProtectAsync(db, intent, cancellationToken);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                await QuarantineUncertainPairAsync(db, intent, cancellationToken);
-                throw;
-            }
-            if (intent.Status == "Rejected")
-            {
-                await CompensateRejectedPairLegAsync(db, intent, cancellationToken);
-                return;
-            }
-            if (intent.LastError is not null)
-            {
-                await CompensatePartialPairLegAsync(db, intent, cancellationToken);
-                return;
-            }
-            if (intent.Status != "Protected" || !await ReconcileAsync(db, cancellationToken)) return;
+            await SubmitEntryAsync(db, intent, cancellationToken);
+            if (intent.Status != "Protected" || intent.LastError is not null ||
+                !await ReconcileAsync(db, cancellationToken)) return;
         }
     }
 
@@ -234,23 +217,35 @@ internal sealed partial class AutomaticLiveExecutionService(
             await db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task CompensatePartialPairLegAsync(TradingDbContext db,
+    // New, pending and already submitted orders must settle paired failures identically.
+    private async Task SubmitEntryAsync(TradingDbContext db,
         LiveExecutionIntent intent, CancellationToken cancellationToken)
     {
-        if (intent.SourceType != "MARKET_POSITION" || intent.Status != "Protected") return;
-        var source = await db.MarketPaperPositions.AsNoTracking().SingleAsync(value =>
-            value.Id == intent.SourceId, cancellationToken);
-        if (!TryOtherPairedLeg(source.Strategy, out _)) return;
         try
         {
-            await MirrorFinalExitAsync(db, intent, source.CurrentPrice, cancellationToken);
+            await SubmitAndProtectAsync(db, intent, cancellationToken);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (exception is not (OperationCanceledException or DbUpdateException))
         {
-            intent.RequireReconciliation("A partially filled paired leg could not be flattened safely.");
-            await db.SaveChangesAsync(cancellationToken);
+            if (intent.Status == "Rejected")
+                await CompensateEntryAsync(db, intent, cancellationToken);
+            else
+                await QuarantineUncertainPairAsync(db, intent, cancellationToken);
             throw;
         }
+        if (intent.Status == "Rejected" || intent is { Status: "Protected", LastError: not null })
+            await CompensateEntryAsync(db, intent, cancellationToken);
+    }
+
+    private async Task CompensateEntryAsync(TradingDbContext db, LiveExecutionIntent intent, CancellationToken token)
+    {
+        if (intent.SourceType != "MARKET_POSITION" || intent.IsSwing) return;
+        var source = await db.MarketPaperPositions.AsNoTracking().SingleAsync(p => p.Id == intent.SourceId, token);
+        if (!TryOtherPairedLeg(source.Strategy, out var counterpart)) return;
+        var exits = await ReservePairExitsAsync(db, intent, source, counterpart, token,
+            submissionMismatch: intent.Status == "Protected" && intent.LastError is not null);
+        foreach (var (leg, price) in exits)
+            await MirrorFinalExitAsync(db, leg, price, token);
     }
 
     private async Task QuarantineUncertainPairAsync(TradingDbContext db,
@@ -273,31 +268,33 @@ internal sealed partial class AutomaticLiveExecutionService(
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task CompensateRejectedPairLegAsync(TradingDbContext db,
-        LiveExecutionIntent rejected, CancellationToken cancellationToken)
+    // Persist both exit reservations in one commit before the first broker operation.
+    // A crash after the rejection/partial fill but before this commit is repaired by sync.
+    private async Task<List<(LiveExecutionIntent Leg, decimal Price)>> ReservePairExitsAsync(
+        TradingDbContext db, LiveExecutionIntent intent, MarketPaperPosition source,
+        string otherStrategy, CancellationToken token, bool submissionMismatch = false)
     {
-        if (rejected.SourceType != "MARKET_POSITION") return;
-        var source = await db.MarketPaperPositions.AsNoTracking().SingleAsync(value =>
-            value.Id == rejected.SourceId, cancellationToken);
-        if (!TryOtherPairedLeg(source.Strategy, out var otherStrategy)) return;
-        var other = await db.MarketPaperPositions.AsNoTracking().SingleOrDefaultAsync(value =>
-            value.Market == source.Market && value.Strategy == otherStrategy &&
-            value.OpenedAtUtc == source.OpenedAtUtc, cancellationToken);
-        if (other is null) return;
-        var openLeg = await OwnIntents(db).SingleOrDefaultAsync(value =>
-            value.SourceType == "MARKET_POSITION" && value.SourceId == other.Id &&
-            value.Status == "Protected", cancellationToken);
-        if (openLeg is null) return;
-        try
-        {
-            await MirrorFinalExitAsync(db, openLeg, other.CurrentPrice, cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            openLeg.RequireReconciliation("One paired leg was rejected; the other live leg needs broker reconciliation.");
-            await db.SaveChangesAsync(cancellationToken);
-            throw;
-        }
+        var other = await (from p in db.MarketPaperPositions
+                           join i in OwnIntents(db) on p.Id equals i.SourceId
+                           where p.Market == source.Market && p.Strategy == otherStrategy &&
+                               p.OpenedAtUtc == source.OpenedAtUtc && i.SourceType == "MARKET_POSITION" &&
+                               i.Market == intent.Market && !i.IsSwing
+                           select new { Intent = i, p.CurrentPrice }).SingleOrDefaultAsync(token);
+        // After restart a warning alone is not evidence of an entry failure.
+        // Never mistake a later manual or mirrored reduction for an initial short fill.
+        static bool FailedEntry(LiveExecutionIntent leg) =>
+            leg is { Status: "Rejected", FilledQuantity: 0 } ||
+            leg is { Status: "Protected", ExternalExitQuantity: 0, MirroredPartialExitQuantity: 0,
+                MirroredAddOnQuantity: 0, FilledQuantity: > 0 } && leg.FilledQuantity < leg.Quantity;
+
+        List<(LiveExecutionIntent, decimal)> exits = [];
+        if (intent.ExternalReconciliationPending || other?.Intent.ExternalReconciliationPending == true ||
+            !submissionMismatch && !FailedEntry(intent) && (other is null || !FailedEntry(other.Intent))) return exits;
+        if (intent.Status == "Protected") exits.Add((intent, source.CurrentPrice));
+        if (other?.Intent.Status == "Protected") exits.Add((other.Intent, other.CurrentPrice));
+        foreach (var (leg, _) in exits) leg.BeginFinalExit();
+        if (exits.Count != 0) await db.SaveChangesAsync(token);
+        return exits;
     }
 
     private async Task SyncProtectedPositionsAsync(TradingDbContext db,
@@ -456,6 +453,16 @@ internal sealed partial class AutomaticLiveExecutionService(
             value.Id == intent.SourceId, cancellationToken);
         if (source is null)
             throw new InvalidOperationException("The linked paper position is missing.");
+        if (TryOtherPairedLeg(source.Strategy, out var counterpart))
+        {
+            if (intent.Status == "Protected")
+                await ReservePairExitsAsync(db, intent, source, counterpart, cancellationToken);
+            if (intent.Status is "FinalExitPending" or "FinalSellSubmitting")
+            {
+                await MirrorFinalExitAsync(db, intent, source.CurrentPrice, cancellationToken);
+                return;
+            }
+        }
         if (source.RemainingQuantity > source.Quantity ||
             (source.Status == "Active" && source.RemainingQuantity <= 0))
             throw new InvalidOperationException("The paper position has invalid remaining quantity.");
