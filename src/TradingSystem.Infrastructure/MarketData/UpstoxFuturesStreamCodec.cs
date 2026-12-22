@@ -8,9 +8,9 @@ internal static partial class UpstoxIndexStreamCodec
     internal static void ObserveMinutes(ReadOnlySpan<byte> frame, DateTimeOffset received,
         IReadOnlyDictionary<string, string>? contracts, SensexMinuteCache? cache,
         IDictionary<string, DateTimeOffset>? seen = null, PeerTurnVolumeCache? leaders = null,
-        SensexContinuationFeed? continuation = null)
+        SensexContinuationFeed? continuation = null, NiftyDecisionFeed? nifty = null)
     {
-        if ((contracts is not { Count: > 0 } && leaders == null && continuation == null) || frame.Length is 0 or > MaximumFrameBytes) return;
+        if ((contracts is not { Count: > 0 } && leaders == null && continuation == null && nifty == null) || frame.Length is 0 or > MaximumFrameBytes) return;
         var reader = new Reader(frame);
         long published = 0;
         ulong type = 0;
@@ -30,6 +30,23 @@ internal static partial class UpstoxIndexStreamCodec
             var key = Message(entry, 1);
             if (key.Length is 0 or > 128) continue;
             var identity = Encoding.UTF8.GetString(key);
+            if (nifty != null && type == 1 && identity.StartsWith("NSE_", StringComparison.Ordinal) && nifty.Tracks(identity))
+            {
+                try
+                {
+                    var index = identity == NiftyDecisionFeed.CashKey;
+                    var data = Message(Message(Message(entry, 2), 2), index ? 2 : 1);
+                    if (data.IsEmpty) continue;
+                    var at = DateTimeOffset.FromUnixTimeMilliseconds(published);
+                    ReadNifty(data, index, identity, at, received, nifty);
+                    if (!index && seen != null) seen[identity] = received;
+                }
+                catch (Exception error) when (error is InvalidDataException or OverflowException or ArgumentOutOfRangeException)
+                {
+                    // Ignore malformed optional native bars; regular ingestion is independent.
+                }
+                continue;
+            }
             if (continuation != null && identity.StartsWith("BSE_FO|", StringComparison.Ordinal) && continuation.Tracks(identity))
             {
                 try
@@ -101,6 +118,29 @@ internal static partial class UpstoxIndexStreamCodec
         feed.Print(key, at, received, new(last, epoch, Price(book, 2), Number(book, 1),
             Price(book, 4), Number(book, 3), Number(market, 6), oi, null)
             { Source = "Upstox", ObservedAtUtc = received });
+    }
+
+    private static void ReadNifty(ReadOnlySpan<byte> data, bool index, string key, DateTimeOffset published,
+        DateTimeOffset received, NiftyDecisionFeed feed)
+    {
+        var rows = new Reader(Message(data, index ? 2 : 4));
+        while (rows.Next(out var field, out var wire))
+        {
+            if (field != 1 || wire != 2) { rows.Skip(wire); continue; }
+            var bar = rows.Bytes();
+            if (!Message(bar, 1).SequenceEqual("I1"u8)) continue;
+            if (Price(bar, 2) is { } open && Price(bar, 3) is { } high &&
+                Price(bar, 4) is { } low && Price(bar, 5) is { } close)
+                feed.ObserveBar(key, DateTimeOffset.FromUnixTimeMilliseconds(Number(bar, 7)),
+                    published, open, high, low, close, Number(bar, 6));
+        }
+        // Indices need not have a last-trade timestamp. Use the exchange feed's
+        // publication clock on a live index frame, never the local receipt time.
+        if (!index) return;
+        var ltpc = Message(data, 1);
+        var stamp = Number(ltpc, 2);
+        if (Price(ltpc, 1) is { } price && stamp <= published.ToUnixTimeMilliseconds())
+            feed.ObserveSpot(stamp == 0 ? published : DateTimeOffset.FromUnixTimeMilliseconds(stamp), received, price);
     }
 
     private static void ReadClosedFuture(ReadOnlySpan<byte> market, string symbol, DateTimeOffset published,

@@ -1,6 +1,15 @@
-# Current handover — 21 December 2026
+# Current handover — 22 December 2026
 
-Release scope: Nifty EMA timing, Nifty protection synchronization and Sensex watcher/close recovery. Publish together to main; dispatch only the [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) package for the exact commit. [Azure workflow](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) verifies the release; dispatch does not establish production readiness.
+## Nifty decision latency — local only, not deployed
+
+- Checks: 2,038 passed (40 optional skips), five relevant PostgreSQL tests passed separately on the same build, entry-path and diff checks passed. Simulated messages at +195 ms and +205 ms are fixture times, not latency measurements. Database case covered Groww unavailable → Upstox warm and confirmed → one Nifty decision before backfill → no duplicate after historical import; Sensex stayed on Groww.
+
+- Read-only morning sample 09:18–10:48 IST: 63 Groww minutes (median close-to-decision ~1.5 s), followed by 28 Upstox minutes (~31.1 s). Seven DataStale status transitions are not seven lost trades. Yesterday's protection and strategy timing work did not make the Nifty entry worker event-driven.
+- The existing serial worker can now wake at the second close commit or validated Upstox cash + dated future pair. Keep the periodic fallback. Nifty native checks begin 50–150 ms after close on a responsive host; the first successful Groww poll is aligned around the boundary. No unbounded retries, broker changes, stop, sizing, strategy threshold or live-switch edits.
+- Upstox full feed: require two matching post-close publications per leg, nonzero future volume, unbroken same-provider handoff and fresh spot (<1 s for stream use). No guessed candles, no writes over stored history. Disconnect/contradictory frames invalidate pending stream inputs; a broker history miss can still delay evaluation. Only a warmed backup with a fresh pair can take over a stale primary via this path, never to switch an open trade. No third provider integrated.
+- Local evidence only. Measure closeToEvaluationMs, closeToSignalMs, closeToFinalCheckMs, spotProvider, streamSpot, streamMinute and stalePrimaryFailover in cycle inputs after an authorized release. Report per-provider percentiles and misses separately. Do not infer live speed, trades or profits from synthetic timing.
+
+## Previous release — 21 December 2026
 
 ## Sensex watch continuity and delayed close
 

@@ -1,0 +1,12 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "nifty"
+  ],
+  "reason": "Change input timing for the existing Nifty entry lane. Earlier native minute reads, post-commit and streamed pair wake-ups, fresh upstream spot, verified stale-primary failover. Do not merge provider histories. No Nifty strategy removed. The time at which data and current price are sampled can change the decision. No change to thresholds, stops, exit rules, order broker or sizing. No P&L or live latency inference.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.NiftyDecisionFeed.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.cs"
+  ]
+}

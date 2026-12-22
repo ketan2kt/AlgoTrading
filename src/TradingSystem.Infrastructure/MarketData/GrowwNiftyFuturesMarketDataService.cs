@@ -17,7 +17,7 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
     IOptions<LiveNiftyOptions> options,
     FuturesFeedHealthMonitor feedHealth,
     TimeProvider timeProvider,
-    ILogger<GrowwNiftyFuturesMarketDataService> logger) : BackgroundService
+    ILogger<GrowwNiftyFuturesMarketDataService> logger, NiftyDecisionFeed? decisionFeed = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     // The shared per-index minute worker refreshes candles independently.
@@ -68,6 +68,7 @@ internal sealed partial class GrowwNiftyFuturesMarketDataService(
                 value.ExpiryDate >= session && value.IsActive)
             .OrderBy(value => value.ExpiryDate).ThenBy(value => value.TradingSymbol)
             .FirstOrDefaultAsync(cancellationToken);
+        decisionFeed?.Track(future);
         if (future?.GrowwSymbol is null) return;
 
         var quote = await gateway.GetQuoteAsync(new("NSE", "FNO", future.TradingSymbol),

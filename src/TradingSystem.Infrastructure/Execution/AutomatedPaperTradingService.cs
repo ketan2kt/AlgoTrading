@@ -32,7 +32,8 @@ internal sealed partial class AutomatedPaperTradingService(
     TradingEngineEvidenceRecorder evidenceRecorder,
     ILogger<AutomatedPaperTradingService> logger,
     PaperDataSource? paperDataSource = null, PositionLifecycleGate? lifecycle = null,
-    ProtectionQuoteCache? protectionQuotes = null, PeerTurnVolumeCache? peerVolumes = null) : BackgroundService
+    ProtectionQuoteCache? protectionQuotes = null, PeerTurnVolumeCache? peerVolumes = null,
+    NiftyDecisionFeed? decisionFeed = null) : BackgroundService
 {
     private readonly PositionLifecycleGate lifecycleGate = lifecycle ?? new();
     private string DataSource => paperDataSource?.Source ?? "Groww";
@@ -82,6 +83,8 @@ internal sealed partial class AutomatedPaperTradingService(
     {
         using var cadence = new PeriodicTimer(TimeSpan.FromSeconds(options.Value.EvaluationIntervalSeconds), timeProvider);
         DateTimeOffset? lastSlowLog = null;
+        Task<bool>? heartbeat = null;
+        Task<bool>? signalReady = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             var timer = Stopwatch.StartNew();
@@ -120,7 +123,22 @@ internal sealed partial class AutomatedPaperTradingService(
                 LogEvaluationLatency(logger, slowest.Name, evaluationMs, elapsedMs - evaluationMs);
                 evidenceRecorder.RecordSlowCycle("nifty", slowest.Name, elapsedMs, now, (long)slowest.Elapsed.TotalMilliseconds);
             }
-            if (!await cadence.WaitForNextTickAsync(stoppingToken)) return;
+            // Keep one outstanding wait per source. No parallel trading cycles,
+            // no extra DB polling and no resetting the management heartbeat.
+            heartbeat ??= cadence.WaitForNextTickAsync(stoppingToken).AsTask();
+            if (decisionFeed != null)
+            {
+                signalReady ??= decisionFeed.WaitAsync(stoppingToken).AsTask();
+                await Task.WhenAny(heartbeat, signalReady);
+                if (signalReady.IsCompleted)
+                {
+                    if (!await signalReady) return;
+                    signalReady = null;
+                }
+                if (!heartbeat.IsCompleted) continue;
+            }
+            if (!await heartbeat) return;
+            heartbeat = null;
         }
     }
 
@@ -219,13 +237,38 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        var selectedSource = DataSource;
         var latest = await db.MarketObservations.AsNoTracking()
-            .Where(value => value.InstrumentId == instrument.Id && value.Source == DataSource)
-            .OrderByDescending(value => value.SourceTimestampUtc).FirstOrDefaultAsync(cancellationToken);
+            .Where(value => value.InstrumentId == instrument.Id && value.Source == selectedSource)
+            .OrderByDescending(value => value.SourceTimestampUtc)
+            .Select(o => new NiftyDecisionFeed.Spot(o.SourceTimestampUtc, o.ReceivedAtUtc, o.Price))
+            .FirstOrDefaultAsync(cancellationToken);
         now = timeProvider.GetUtcNow();
         indiaNow = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
-        var fresh = latest is not null && now - latest.ReceivedAtUtc <=
-            TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
+        var maxAge = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
+        // A stale primary can still be returning HTTP 200. Only promote an
+        // independently warmed backup with BOTH confirmed native closes. Do
+        // not switch a position's management feed or change the order broker.
+        if (selectedSource == "Groww" && tradeState.OpenPositions.Count == 0 &&
+            (latest == null || now - latest.ReceivedAtUtc > maxAge) && !killSwitchActive &&
+            paperDataSource != null && decisionFeed?.BackupReady(now) == true)
+        {
+            await paperDataSource.UseBackupAsync(cancellationToken);
+            selectedSource = DataSource;
+            now = timeProvider.GetUtcNow();
+            indiaNow = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
+            latest = null;
+            cycleInputs["stalePrimaryFailover"] = true;
+        }
+        var streamedSpot = selectedSource == "Upstox" && tradeState.OpenPositions.Count == 0 ? decisionFeed?.ReadSpot(now,
+            latest == null || now - latest.ReceivedAtUtc > maxAge) : null;
+        if (streamedSpot != null && (latest == null || streamedSpot.SourceTimestampUtc > latest.SourceTimestampUtc))
+        {
+            latest = streamedSpot;
+            cycleInputs["streamSpot"] = true;
+        }
+        var fresh = latest is not null && latest.ReceivedAtUtc <= now && now - latest.ReceivedAtUtc <= maxAge;
+        cycleInputs["spotProvider"] = selectedSource;
         cycleInputs["spotSourceAtUtc"] = latest?.SourceTimestampUtc;
         cycleInputs["spotReceivedAtUtc"] = latest?.ReceivedAtUtc;
         cycleInputs["maximumQuoteAgeSeconds"] = marketOptions.Value.MaximumAgeSeconds;
@@ -332,7 +375,7 @@ internal sealed partial class AutomatedPaperTradingService(
 
         if (!fresh)
         {
-            state.Record("DataStale", false, "Fresh Groww market data is required for new entries.",
+            state.Record("DataStale", false, $"Fresh {selectedSource} market data is required for new entries.",
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
@@ -382,7 +425,7 @@ internal sealed partial class AutomatedPaperTradingService(
         // One DB snapshot and the same provider as the accepted spot observation.
         // A future imported while the spot query was in flight must not be paired
         // with an older spot snapshot (or a different provider after failover).
-        var source = latest!.Source;
+        var source = selectedSource;
         var latestClosedOpen=now.AddSeconds(-marketOptions.Value.CandleIntervalSeconds);
         var rows = await db.Candles.AsNoTracking().Where(value =>
                 (value.InstrumentId == instrument.Id || value.InstrumentId == confirmationFuture.Id) &&
@@ -392,6 +435,11 @@ internal sealed partial class AutomatedPaperTradingService(
             .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
         var candles = rows.Where(c => c.InstrumentId == instrument.Id).ToList();
         var confirmationCandles = rows.Where(c => c.InstrumentId == confirmationFuture.Id).ToList();
+        long? streamVersion = null;
+        if (source == "Upstox" && marketOptions.Value.CandleIntervalSeconds == 60 &&
+            NiftyClosedMinuteRefresh.CloseAt(now) == NiftyClosedMinuteRefresh.CloseAt(timeProvider.GetUtcNow()))
+            streamVersion = decisionFeed?.Complete(instrument.Id, confirmationFuture.Id, candles, confirmationCandles);
+        if (streamVersion.HasValue) cycleInputs["streamMinute"] = true;
         cycleInputs["spotCandleCount"] = candles.Count;
         cycleInputs["minimumSpotCandles"] = options.Value.MinimumSignalCandles;
         if (candles.Count < options.Value.MinimumSignalCandles)
@@ -413,6 +461,16 @@ internal sealed partial class AutomatedPaperTradingService(
 
         var latestCandle = candles[^1];
         cycleInputs["lastSpotCandleAtUtc"] = latestCandle.OpenTimeUtc;
+        // A close-aligned cash observation can win the race with native futures.
+        // Don't consume the once-per-minute cursor on that incomplete snapshot.
+        if (decisionFeed != null && latestCandle.IntervalSeconds == 60 &&
+            confirmationCandles[^1].OpenTimeUtc < latestCandle.OpenTimeUtc &&
+            timeProvider.GetUtcNow() < latestCandle.OpenTimeUtc.AddMinutes(1).AddSeconds(1))
+        {
+            state.Record("Scanning", true, "Awaiting the matching Nifty futures close.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return;
+        }
         if (lastEvaluatedCandleUtc == latestCandle.OpenTimeUtc)
         {
             state.Record("Scanning", true, "Latest completed candle evaluated; waiting for the next candle.",
@@ -421,6 +479,7 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
         var candleDecisionTime = latestCandle.OpenTimeUtc.AddSeconds(latestCandle.IntervalSeconds);
+        cycleInputs["closeToEvaluationMs"] = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
         if (recoverySignals.Any(value => value.MarketDataTimestampUtc == candleDecisionTime))
         {
             state.Record("Scanning", true,
@@ -598,6 +657,7 @@ internal sealed partial class AutomatedPaperTradingService(
             NiftyForecastPolicy.CoolingDown(tradeState.LastAdditionalExit, candleDecisionTime)))
             strategyEvaluation = new(null, ["Nifty forecast spacing or total session limit."]);
         var signal = strategyEvaluation.Signal;
+        cycleInputs["closeToSignalMs"] = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);
         // Observation-only challenger. It records a persistent multi-candle thesis but
@@ -1098,7 +1158,10 @@ internal sealed partial class AutomatedPaperTradingService(
         var finalCheckedAt = timeProvider.GetUtcNow();
         var finalTiming = NiftyFinalEntryTimingPolicy.Evaluate(candleDecisionTime,
             finalCheckedAt, latestCandle.IntervalSeconds, finalBars, signal.Direction);
-        var finalSourceChanged = DataSource != latestCandle.Source;
+        bool InputsChanged() => DataSource != latestCandle.Source ||
+            streamVersion.HasValue && decisionFeed?.Current(streamVersion.Value) != true ||
+            latest?.Version is { } quoteVersion && decisionFeed?.Current(quoteVersion) != true;
+        var finalSourceChanged = InputsChanged();
         cycleInputs["finalEntryTiming"] = new
         {
             NiftyFinalEntryTimingPolicy.Version, decisionAtUtc = candleDecisionTime,
@@ -1106,9 +1169,8 @@ internal sealed partial class AutomatedPaperTradingService(
             source = latestCandle.Source, sourceChanged = finalSourceChanged, decision = finalTiming
         };
         var submitAt = timeProvider.GetUtcNow();
-        // The journal write above can yield during broker failover. Never
-        // submit on the previous provider after that wait.
-        if (!finalSourceChanged && DataSource != latestCandle.Source)
+        cycleInputs["closeToFinalCheckMs"] = (long)(submitAt - candleDecisionTime).TotalMilliseconds;
+        if (!finalSourceChanged && InputsChanged())
         {
             finalSourceChanged = true;
         }
@@ -1125,7 +1187,7 @@ internal sealed partial class AutomatedPaperTradingService(
         {
             if (finalSourceChanged) lastEvaluatedCandleUtc = null;
             var reasons = finalSourceChanged
-                ? new[] { "Paper provider changed before submission; refresh the entry inputs." }
+                ? new[] { "Paper provider or stream changed before submission; refresh the entry inputs." }
                 : receiptExpired ? new[] {"The option quote expired before submission."}
                 : !opportunityHeld ? new[] {submitAt > signal.Opportunity!.ExpiresAtUtc
                     ? "The original entry opportunity expired before submission."

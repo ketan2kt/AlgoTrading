@@ -4,7 +4,7 @@ using TradingSystem.Application.MarketData;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-// LTPC and display-only futures subsets of the official V3 schema:
+// LTPC and native index/futures/option subsets of the official V3 schema:
 // https://assets.upstox.com/feed/market-data-feed/v3/MarketDataFeed.proto
 // FeedResponse(type1, feeds2, currentTs3), map(key1,value2), Feed(ltpc1), LTPC(ltp1,ltt2).
 internal static partial class UpstoxIndexStreamCodec
@@ -68,11 +68,11 @@ internal static partial class UpstoxIndexStreamCodec
         while (value.Next(out var field, out var wire))
             if (field == 1 && wire == 2) ltpc = value.Bytes(); else value.Skip(wire);
         // Full mode also embeds LTPC; never use the book timestamp for a trade.
-        if (ltpc.IsEmpty && held?.ContainsKey(key) == true)
+        if (ltpc.IsEmpty && (held?.ContainsKey(key) == true || held == null && Markets.ContainsKey(key)))
         {
             try
             {
-                var nested = Message(Message(Message(feed, 2), 1), 1);
+                var nested = Message(Message(Message(feed, 2), held == null ? 2 : 1), 1);
                 return (key, (double)(Price(nested, 1) ?? 0), Number(nested, 2));
             }
             catch (Exception ex) when (ex is InvalidDataException or OverflowException) { return (key, 0, 0); }

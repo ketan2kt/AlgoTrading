@@ -35,7 +35,8 @@ internal sealed class IndexStreamRetryException(TimeSpan delay) : Exception("Ind
 internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUpstoxIndexSocketFactory sockets,
     TimeProvider clock, WorkspaceOptionStreamCache? optionQuotes = null,
     UpstoxPaperDataClient? catalog = null, SensexMinuteCache? minutes = null,
-    PeerTurnVolumeCache? leaders = null, SensexContinuationFeed? continuation = null) : IUpstoxIndexStreamTransport
+    PeerTurnVolumeCache? leaders = null, SensexContinuationFeed? continuation = null,
+    NiftyDecisionFeed? nifty = null) : IUpstoxIndexStreamTransport
 {
     internal const string ClientName = "UpstoxIndexDisplayStreamAuth";
     internal static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(8);
@@ -61,8 +62,15 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
         // archives, browser payloads or settings; each reconnect authorizes anew.
         using var socket = await sockets.ConnectAsync(address, connect.Token);
         var subscription = JsonSerializer.SerializeToUtf8Bytes(new { guid = Guid.NewGuid().ToString("N"), method = "sub",
-            data = new { mode = "ltpc", instrumentKeys = UpstoxIndexStreamCodec.Markets.Keys.ToArray() } });
+            data = new { mode = "ltpc", instrumentKeys = UpstoxIndexStreamCodec.Markets.Keys
+                .Where(k => nifty == null || k != NiftyDecisionFeed.CashKey).ToArray() } });
         await SendSubscriptionAsync(socket, subscription, connect.Token);
+        if (nifty != null)
+            await SendSubscriptionAsync(socket, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                guid = Guid.NewGuid().ToString("N"), method = "sub",
+                data = new { mode = "full", instrumentKeys = new[] { NiftyDecisionFeed.CashKey } }
+            }), connect.Token);
         using var subscriptionsStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var seen = new ConcurrentDictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         foreach (var key in UpstoxIndexStreamCodec.Markets.Keys) seen[key] = clock.GetUtcNow();
@@ -116,15 +124,15 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                     }
                 }
             }
-            if (leaders != null || !full.IsEmpty || continuation != null)
-                UpstoxIndexStreamCodec.ObserveMinutes(buffer.AsSpan(0, used), now, full, minutes, seen, leaders, continuation);
+            if (leaders != null || !full.IsEmpty || continuation != null || nifty != null)
+                UpstoxIndexStreamCodec.ObserveMinutes(buffer.AsSpan(0, used), now, full, minutes, seen, leaders, continuation, nifty);
         }
         }
         finally
         {
             subscriptionsStop.Cancel();
             try { await subscriptions; } catch (OperationCanceledException) when (subscriptionsStop.IsCancellationRequested) { }
-            finally { minutes?.Reset(); continuation?.Disconnect(); }
+            finally { minutes?.Reset(); continuation?.Disconnect(); nifty?.Bind(null); }
         }
     }
 
@@ -134,6 +142,7 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
         var current = new HashSet<string>(StringComparer.Ordinal);
         var optionsFull = new HashSet<string>(StringComparer.Ordinal);
         var retried = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        string? niftyFuture = null;
         while (!token.IsCancellationRequested)
         {
             var held = optionQuotes?.Active();
@@ -186,6 +195,28 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
                 }
             }
             var now = clock.GetUtcNow();
+            if (nifty != null && catalog != null)
+            {
+                var nextFuture = nifty.Subscription(catalog);
+                if (niftyFuture != nextFuture || niftyFuture != null &&
+                    (!nifty.Tracks(niftyFuture) || !seen.TryGetValue(niftyFuture, out var lastBar) ||
+                     now - lastBar >= SilenceLimit))
+                {
+                    nifty.Bind(null);
+                    if (niftyFuture != null)
+                    {
+                        await Send("unsub", [niftyFuture], "full");
+                        seen.TryRemove(niftyFuture, out _);
+                    }
+                    niftyFuture = nextFuture;
+                    if (niftyFuture != null)
+                    {
+                        nifty.Bind(niftyFuture);
+                        seen[niftyFuture] = now;
+                        await Send("sub", [niftyFuture], "full");
+                    }
+                }
+            }
             if (leaders != null)
             {
                 var quiet = PeerTurnVolumeCache.Keys.Where(key =>
@@ -205,8 +236,13 @@ internal sealed class UpstoxIndexStreamTransport(IHttpClientFactory clients, IUp
             {
                 // Refresh only the quiet instruments, not the shared connection.
                 // A naturally quiet contract is never assigned a new price/time.
-                await Send("unsub", due);
-                await Send("sub", due);
+                foreach (var group in due.GroupBy(k => nifty != null && k == NiftyDecisionFeed.CashKey ? "full" : "ltpc"))
+                {
+                    var keys = group.ToArray();
+                    if (group.Key == "full") nifty?.Bind(niftyFuture);
+                    await Send("unsub", keys, group.Key);
+                    await Send("sub", keys, group.Key);
+                }
                 foreach (var key in due) retried[key] = clock.GetUtcNow();
             }
             await Task.Delay(TimeSpan.FromSeconds(1), clock, token);

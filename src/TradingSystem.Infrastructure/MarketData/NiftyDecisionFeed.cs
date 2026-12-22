@@ -1,0 +1,229 @@
+using System.Globalization;
+using System.Threading.Channels;
+using TradingSystem.Domain.Trading;
+
+namespace TradingSystem.Infrastructure.MarketData;
+
+// One consumer, the existing serial Nifty lane. Only completed native minutes
+// can supply OHLC. A price event alone cannot create or revise a candle.
+internal sealed class NiftyDecisionFeed(TimeProvider clock, PaperDataSource? routing = null)
+{
+    internal static readonly string CashKey = UpstoxReplayBackupCapture.IndexKey("NIFTY")!;
+    private readonly Lock sync = new();
+    private readonly Channel<bool> ready = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+    {
+        SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite
+    });
+    private Instrument? future;
+    private string? futureKey;
+    private Guid futureId;
+    private Spot? spot;
+    private Bar? cashBar, futureBar;
+    private DateTimeOffset notified, storedClose, waitingForSpot;
+    private string? storedProvider;
+    private DateTimeOffset growwCash, growwFuture;
+    private long generation;
+
+    internal sealed record Spot(DateTimeOffset SourceTimestampUtc, DateTimeOffset ReceivedAtUtc, decimal Price)
+    {
+        internal long? Version { get; init; }
+    }
+    internal sealed record Bar(DateTimeOffset Start, DateTimeOffset Published, decimal Open,
+        decimal High, decimal Low, decimal Close, long Volume, bool Confirmed = false, bool Conflict = false)
+    {
+        internal bool Matches(Candle value, bool checkVolume) => value.IntervalSeconds == 60 &&
+            value.Source == "Upstox" && value.OpenTimeUtc == Start && value.IsValid &&
+            value.Open == Open && value.High == High && value.Low == Low && value.Close == Close &&
+            (!checkVolume || value.Volume == Volume);
+
+        internal Candle AsCandle(Guid id) =>
+            new(Guid.NewGuid(), id, Start, 60, Open, High, Low, Close, Volume, "Upstox");
+    }
+
+    internal void Track(Instrument? selected)
+    {
+        lock (sync)
+        {
+            if (future?.Id != selected?.Id || future?.ExchangeToken != selected?.ExchangeToken) ResetCore();
+            future = selected;
+        }
+    }
+
+    internal string? Subscription(UpstoxPaperDataClient catalog)
+    {
+        Instrument? candidate;
+        lock (sync) candidate = future;
+        var today = DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromMinutes(330)).Date);
+        if (candidate is not { IsActive: true, Exchange: "NSE", Type: InstrumentType.Future, LotSize: > 0 }
+            || candidate.ExpiryDate is not { } date || date < today ||
+            candidate.TradingSymbol != "NIFTY" + date.ToString("yyMMM", CultureInfo.InvariantCulture).ToUpperInvariant() + "FUT")
+            return null;
+        return catalog.CachedDerivativeKey(candidate);
+    }
+
+    internal void Bind(string? key)
+    {
+        lock (sync)
+        {
+            ResetCore();
+            if (future is not null && key == "NSE_FO|" + future.ExchangeToken)
+            {
+                futureKey = key;
+                futureId = future.Id;
+            }
+        }
+    }
+
+    private void ResetCore()
+    {
+        generation++;
+        futureKey = null;
+        futureId = Guid.Empty;
+        notified = default;
+        spot = null;
+        cashBar = futureBar = null;
+    }
+
+    internal bool Tracks(string key)
+    {
+        lock (sync) return key == CashKey || key == futureKey;
+    }
+
+    private static bool Usable(Spot? price, DateTimeOffset now) =>
+        price != null && price.ReceivedAtUtc <= now && price.SourceTimestampUtc <= price.ReceivedAtUtc &&
+        now - price.SourceTimestampUtc < TimeSpan.FromSeconds(1);
+
+    internal void ObserveSpot(DateTimeOffset stamp, DateTimeOffset received, decimal price)
+    {
+        lock (sync)
+        {
+            var next = new Spot(stamp, received, price) { Version = generation };
+            if (price <= 0 || !Usable(next, clock.GetUtcNow()) || spot?.SourceTimestampUtc >= stamp) return;
+            spot = next;
+            CheckReady();
+        }
+    }
+
+    internal void ObserveBar(string key, DateTimeOffset start, DateTimeOffset published,
+        decimal open, decimal high, decimal low, decimal close, long volume)
+    {
+        var now = clock.GetUtcNow();
+        var end = start.AddMinutes(1);
+        var local = start.ToOffset(TimeSpan.FromMinutes(330));
+        if (local.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
+            local.TimeOfDay < new TimeSpan(9, 15, 0) || local.TimeOfDay >= new TimeSpan(15, 30, 0) ||
+            start.Ticks % TimeSpan.TicksPerMinute != 0 || published < end || published > now ||
+            now - published > TimeSpan.FromSeconds(4) || now - end > SensexMinuteCache.Deadline ||
+            low <= 0 || low > Math.Min(open, close) || high < Math.Max(open, close) ||
+            volume < 0 || key != CashKey && volume == 0) return;
+        lock (sync)
+        {
+            if (key != CashKey && key != futureKey) return;
+            ref var bar = ref (key == CashKey ? ref cashBar : ref futureBar);
+            var next = new Bar(start, published, open, high, low, close, key == CashKey ? 0 : volume);
+            if (bar == null || start > bar.Start) bar = next;
+            else if (bar.Start == start && !bar.Conflict)
+            {
+                if ((bar with { Published = published, Confirmed = false }) != next)
+                {
+                    bar = bar with { Conflict = true };
+                    generation++;
+                }
+                else if (published > bar.Published) bar = next with { Confirmed = true };
+            }
+            CheckReady();
+        }
+    }
+
+
+    private bool ClosedPair(DateTimeOffset now) =>
+        cashBar is { Confirmed: true, Conflict: false } && futureBar is { Confirmed: true, Conflict: false } &&
+        cashBar.Start == futureBar.Start && cashBar.Start.AddMinutes(1) == NiftyClosedMinuteRefresh.CloseAt(now) &&
+        now - cashBar.Start.AddMinutes(1) <= SensexMinuteCache.Deadline;
+
+    private void CheckReady()
+    {
+        var now = clock.GetUtcNow();
+        var end = NiftyClosedMinuteRefresh.CloseAt(now);
+        if (routing?.Source is "Groww" && !routing.IsReady("NIFTY", "Upstox") ||
+            !Usable(spot, now) || spot!.SourceTimestampUtc < end) return;
+        if (waitingForSpot == end)
+        {
+            waitingForSpot = default;
+            ready.Writer.TryWrite(true);
+        }
+        if (notified >= end || !ClosedPair(now)) return;
+        notified = end;
+        ready.Writer.TryWrite(true);
+    }
+
+    internal Spot? ReadSpot(DateTimeOffset now, bool awaitRecovery = false)
+    {
+        lock (sync)
+        {
+            if (Usable(spot, now)) return spot;
+            if (awaitRecovery) waitingForSpot = NiftyClosedMinuteRefresh.CloseAt(now);
+            return null;
+        }
+    }
+
+    internal bool BackupReady(DateTimeOffset now)
+    {
+        lock (sync)
+            return routing is { Source: "Groww" } && routing.IsReady("NIFTY", "Upstox") &&
+                ClosedPair(now) && Usable(spot, now) && spot!.SourceTimestampUtc >= cashBar!.Start.AddMinutes(1);
+    }
+
+    // Overlay only a missing, fully closed pair in the current decision's detached
+    // lists. Backfill remains authoritative and can never be overwritten here.
+    internal long? Complete(Guid indexId, Guid selectedFuture, List<Candle> cash, List<Candle> futures)
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            if (futureId != selectedFuture || futureKey == null || !ClosedPair(now) || !Usable(spot, now) ||
+                spot!.SourceTimestampUtc < cashBar!.Start.AddMinutes(1)) return null;
+            var latest = cashBar.Start;
+            bool Valid(List<Candle> rows, Guid id, Bar expected, bool volume) =>
+                rows.Count > 0 && rows[^1].InstrumentId == id && rows[^1].Source == "Upstox" &&
+                rows[^1].IntervalSeconds == 60 && rows[^1].IsValid &&
+                (rows[^1].OpenTimeUtc == latest.AddMinutes(-1) || expected.Matches(rows[^1], volume));
+            if (!Valid(cash, indexId, cashBar, false) || !Valid(futures, selectedFuture, futureBar!, true) ||
+                cash[^1].OpenTimeUtc == latest && futures[^1].OpenTimeUtc == latest) return null;
+            if (cash[^1].OpenTimeUtc < latest) cash.Add(cashBar.AsCandle(indexId));
+            if (futures[^1].OpenTimeUtc < latest) futures.Add(futureBar!.AsCandle(selectedFuture));
+            return generation;
+        }
+    }
+
+    internal bool Current(long version)
+    {
+        lock (sync) return generation == version;
+    }
+
+    internal void GrowwClosed(bool cash, DateTimeOffset close)
+    {
+        lock (sync)
+        {
+            if (close != NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow())) return;
+            if (cash) growwCash = close;
+            else growwFuture = close;
+            if (growwCash == close && growwFuture == close) Stored("Groww", close);
+        }
+    }
+
+    internal void Stored(string source, DateTimeOffset close)
+    {
+        lock (sync)
+        {
+            if (routing != null && routing.Source != source ||
+                close != NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow()) ||
+                storedClose == close && storedProvider == source) return;
+            storedClose = close;
+            storedProvider = source;
+            ready.Writer.TryWrite(true);
+        }
+    }
+
+    internal ValueTask<bool> WaitAsync(CancellationToken token) => ready.Reader.ReadAsync(token);
+}

@@ -22,7 +22,7 @@ internal sealed partial class GrowwNiftyLiveMarketDataService(
     IGrowwAccessTokenProvider accessTokenProvider,
     IOptions<LiveNiftyOptions> options,
     TimeProvider timeProvider,
-    ILogger<GrowwNiftyLiveMarketDataService> logger) : BackgroundService
+    ILogger<GrowwNiftyLiveMarketDataService> logger, NiftyDecisionFeed? nifty = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
@@ -70,6 +70,7 @@ internal sealed partial class GrowwNiftyLiveMarketDataService(
                     try
                     {
                         await PollAsync(pollTimeout.Token);
+                        delay = NiftyClosedMinuteRefresh.AlignQuoteDelay(timeProvider.GetUtcNow(), delay);
                     }
                     catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested &&
                                                               pollTimeout.IsCancellationRequested)
@@ -95,7 +96,7 @@ internal sealed partial class GrowwNiftyLiveMarketDataService(
                 delay = TimeSpan.FromSeconds(Math.Max(5, options.Value.PollIntervalSeconds));
             }
             refreshQueue.Request("nifty");
-            await Task.Delay(delay, stoppingToken);
+            await Task.Delay(delay, timeProvider, stoppingToken);
         }
     }
 
@@ -169,6 +170,8 @@ internal sealed partial class GrowwNiftyLiveMarketDataService(
         var processor = scope.ServiceProvider.GetRequiredService<MarketDataProcessor>();
         var result = await processor.ProcessAsync(observation, cancellationToken,
             aggregateCandles: quote.Source == "Groww");
+        if (result.CompletedCandle is { Source: "Groww", IntervalSeconds: 60 } closed)
+            nifty?.GrowwClosed(true, closed.OpenTimeUtc.AddMinutes(1));
         if (result.Validation.Accepted || quote.Source == "Upstox" && result.Validation.Reason == MarketDataRejectionReason.Duplicate)
         {
             feedState.RecordSuccess(observation.SourceTimestampUtc, observation.ReceivedAtUtc);

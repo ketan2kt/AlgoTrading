@@ -14,7 +14,8 @@ namespace TradingSystem.Infrastructure.MarketData;
 // keep running, and switching never resets the paper position/risk ledger.
 internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient backup,
     IGrowwReadOnlyGateway primary, PaperDataSource source, IServiceScopeFactory scopes,
-    GrowwQuoteNormalizer normalizer, TimeProvider clock, ILogger<PaperDataContinuityService> logger) : BackgroundService
+    GrowwQuoteNormalizer normalizer, TimeProvider clock, ILogger<PaperDataContinuityService> logger,
+    NiftyDecisionFeed? nifty = null) : BackgroundService
 {
     private static readonly string[] Markets = ["NIFTY", "SENSEX"];
     private readonly NativeHistoryWindow historyWindow = new();
@@ -93,6 +94,8 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
             throw new InvalidDataException("Paper index/futures identity is unavailable.");
         var session = new DateTimeOffset(local.Date.AddHours(9).AddMinutes(15), local.Offset).ToUniversalTime();
         var provider = useBackup ? "Upstox" : "Groww";
+        var close = NiftyClosedMinuteRefresh.CloseAt(now);
+        var currentPair = market == "NIFTY" && nifty != null;
         foreach (var instrument in new[] { index, future })
         {
             var segment = instrument.Type == InstrumentType.Index ? "CASH" : "FNO";
@@ -104,6 +107,9 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
                 throw new InvalidDataException("Unexpected paper history provider or interval.");
             await new GrowwHistoricalCandleImporter(db).ImportAsync(instrument, history, now, token);
             historyWindow.Saved(market, provider, segment, instrument.Id, session, now, start, history);
+            currentPair = currentPair && history.Source == provider && history.IntervalInMinutes == 1 &&
+                history.Candles.Any(x => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == close.AddMinutes(-1));
+            if (currentPair && instrument == future) nifty!.Stored(provider, close);
             if (local.TimeOfDay >= new TimeSpan(9, 17, 0) && !history.Candles.Any(x =>
                 GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) is var at &&
                 at.AddMinutes(1) <= now && now - at.AddMinutes(1) <= TimeSpan.FromSeconds(90)))

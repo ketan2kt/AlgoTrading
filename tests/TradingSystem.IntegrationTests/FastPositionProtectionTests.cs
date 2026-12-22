@@ -8,6 +8,8 @@ using Testcontainers.PostgreSql;
 using TradingSystem.Application.Auditing;
 using TradingSystem.Application.Broker;
 using TradingSystem.Application.Execution;
+using TradingSystem.Application.Regime;
+using TradingSystem.Application.Strategies;
 using TradingSystem.Domain;
 using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure.Broker;
@@ -351,6 +353,12 @@ public sealed partial class FastPositionProtectionTests
             var connection = new Npgsql.NpgsqlConnectionStringBuilder(local) { Database = "protection_" + Guid.NewGuid().ToString("N") };
             f.Services = new ServiceCollection().AddSingleton<TimeProvider>(f.Clock).AddSingleton(f.Quotes)
                 .AddSingleton<SensexContinuationFeed>().AddSingleton<PeerTurnVolumeCache>()
+                .AddSingleton<PaperDataSource>().AddSingleton<NiftyDecisionFeed>()
+                .AddSingleton(new MarketRegimeEngine(new MarketRegimeOptions()))
+                .AddSingleton<MarketRegimeMonitor>()
+                .AddScoped<IMarketRegimePersistence, EfMarketRegimePersistence>()
+                .AddScoped<MarketRegimeService>()
+                .AddSingleton<ITradingStrategy>(IndexStrategyPortfolio.Create(new(), new()))
                 .AddSingleton<IGrowwReadOnlyGateway>(new NoNetwork(fetch))
                 .AddSingleton<ITradingLotConfigurationService>(f.Lots)
                 .AddSingleton(Options.Create(new LiveNiftyOptions()))
@@ -362,7 +370,9 @@ public sealed partial class FastPositionProtectionTests
             f.Markets = new(scopes, new NoNetwork(history: history), options, Options.Create(new MarketDataOptions()), f.Clock, f.wake, f.Evidence, NullLogger<MultiMarketPaperTradingService>.Instance, f.Quotes);
             f.broker = new(new(), f.Journal, f.Clock);
             f.Nifty = new(scopes, f.broker, f.broker, new(f.Clock), options, Options.Create(new MarketDataOptions()), f.Clock,
-                f.Evidence, NullLogger<AutomatedPaperTradingService>.Instance, protectionQuotes: f.Quotes);
+                f.Evidence, NullLogger<AutomatedPaperTradingService>.Instance, protectionQuotes: f.Quotes,
+                paperDataSource: f.Services.GetRequiredService<PaperDataSource>(),
+                decisionFeed: f.Services.GetRequiredService<NiftyDecisionFeed>());
             await using var scope = f.Services.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<TradingDbContext>().Database.EnsureCreatedAsync();
             return f;

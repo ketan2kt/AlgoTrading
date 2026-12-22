@@ -23,7 +23,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     IOptions<LiveNiftyOptions> options,
     TimeProvider timeProvider,
     ILogger<GrowwSensexFuturesMarketDataService> logger, NativeMinuteTimings timings,
-    SensexMinuteCache? minutes = null) : BackgroundService
+    SensexMinuteCache? minutes = null, NiftyDecisionFeed? nifty = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
@@ -82,9 +82,12 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     // The timer only checks the in-memory gate; no per-second database or broker polling.
     private async Task RunMinutesAsync(TradingMarketDefinition market, CancellationToken token)
     {
-        var gate = new NiftyClosedMinuteRefresh(retrySeconds: 4);
+        var fast = market == TradingMarketCatalog.Nifty && nifty != null;
+        var gate = new NiftyClosedMinuteRefresh(retrySeconds: 4, firstAttemptMs: fast ? 50 : 1000);
         var bootstrapped = new Dictionary<string, DateOnly>(StringComparer.Ordinal);
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), timeProvider);
+        // The shorter tick inspects the in-memory gate only. Keep the existing
+        // two native history attempts per provider and minute.
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(fast ? 100 : 1000), timeProvider);
         while (await timer.WaitForNextTickAsync(token))
         {
             var now = timeProvider.GetUtcNow();
@@ -129,6 +132,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                     && PaperDataSource.Of(gateway, market.Code) == provider)
                 {
                     gate.Confirm();
+                    if (fast) nifty!.Stored(provider, NiftyClosedMinuteRefresh.CloseAt(now));
                     if (bootstrap) bootstrapped[provider] = day;
                 }
             }
@@ -229,6 +233,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         // Nifty still requires the matched pair.
         await importer.ImportAsync(future, history, now, token);
         var active = Current(history);
+        if (active && provider == "Groww" && market == TradingMarketCatalog.Nifty)
+            nifty?.GrowwClosed(false, expected.AddMinutes(1));
         if (indexHistory != null || !active)
             timings.Record(market.Code, provider, now, spot: false, saved: true, current: active);
         if (indexHistory == null)

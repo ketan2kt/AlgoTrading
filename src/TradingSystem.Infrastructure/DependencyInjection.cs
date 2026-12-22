@@ -199,6 +199,7 @@ public static class DependencyInjection
         services.AddSingleton<SensexContinuationFeed>();
         services.AddSingleton<NativeMinuteTimings>();
         services.AddSingleton<SensexMinuteCache>();
+        services.AddSingleton<NiftyDecisionFeed>();
         services.AddSingleton<WorkspaceIndexQuoteCache>();
         services.AddSingleton<IWorkspaceIndexQuoteSink>(p => p.GetRequiredService<WorkspaceIndexQuoteCache>());
         services.AddHostedService<WorkspaceIndexQuoteWorker>();
