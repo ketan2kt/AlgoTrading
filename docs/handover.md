@@ -1,6 +1,16 @@
 # Current handover — 22 December 2026
 
+## 22 December — entry continuity across provider changes
+
+- Verified: both selected loopback PostgreSQL tests passed (16 Sensex scenarios plus Nifty close/duplicate coverage); 201 focused contract checks passed including Nifty CE/PE guards. Broader backend run passed architecture, unit, normal integration and 702/703 contracts; the failing early-timer test used a real elapsed-time budget with simulated wall time. Both clocks now simulated in that test and the affected suite passed. 40 optional DB tests skipped in the broader run; only the two relevant ones rerun with PostgreSQL. Technical and entry-path review passed.
+
+- 22 Dec, Sensex: 13:30 IST 82500 PE on Groww switched to Upstox at the following close; 13:32 82400 CE reached the 13:33 entry check, hit PAPER_SOURCE_CHANGED at 13:33:15, then found no setup on Upstox at 13:33:34. No claim either trade would have filled or made money.
+- Keep a completed option confirmation across cash/peer changes only for the original contract, expiry, next minute and option subscription. For a pre-submit switch, re-read the new route in a fresh scope, require the same plan and a current executable book, and reapply admission/risk limits. No cross-provider partial dip; no extension of the two-second freshness or original minute. Inspect RecoveryFeedRecheck / RecoveryExpired and feedRecheck on SensexSelection.
+- Nifty has no equivalent two-minute watcher. Its pre-quote durable signal could suppress the retry. One bounded pre-submit recheck can exclude only its own interrupted signal, never a prior session decision or broker submission. Require the same strategy, contract, direction, original window and price area. No thresholds, stops, sizing, exits, broker or live settings changed. Release authorized for both fixes after CI; verify next session, not inferred from local tests.
+
 ## 22 December — live delivery review
+
+- Release 5fe2183: [CI 51029286248](https://github.com/ketan2kt/AlgoTrading/actions/runs/51029286248) passed all jobs with PostgreSQL enabled. [Deployment 51030175516](https://github.com/ketan2kt/AlgoTrading/actions/runs/51030175516) dispatched once, completion unverified. Device heartbeat scheduled for 23 Dec only, 09:35–15:35 IST hourly. Confirm active build, review every eligible minute and address confirmed latency defects locally. No further deployment authorized.
 
 - Close verified read-only: 30/30 delivery samples from 15:00 to 15:29 IST had Nifty and Sensex cash receipts from both brokers, no cash stream resets. Groww Nifty ready 0/30, futures pair 0/30 in those snapshots. No 15:30:01 sample on this release because logging ended at 15:30. At 15:30:32 readiness was HTTP 200, same process/build, normal mode. At 15:30:57–58 the individual daily reports both showed the final 15:29 IST underlying candle (09:59 UTC). Post-cutoff feed continuity is not evidence of entry latency.
 

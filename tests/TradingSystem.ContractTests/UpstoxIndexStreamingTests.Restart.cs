@@ -130,6 +130,10 @@ public sealed partial class UpstoxIndexStreamingTests
     private sealed class EarlyWakeClock : Clock
     {
         internal int Waits;
+        // Use the same simulated time for the 100ms budget and wall clock.
+        // A busy test runner can otherwise consume the budget in a fake 1ms wait.
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Now.UtcTicks;
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             if (++Waits > 1) Now += dueTime;

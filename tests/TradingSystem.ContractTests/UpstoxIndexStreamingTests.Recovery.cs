@@ -12,6 +12,76 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     private static readonly DateOnly Day = new(2026, 12, 18);
+
+    [Theory]
+    [InlineData(Direction.Buy)]
+    [InlineData(Direction.Sell)]
+    public async Task NiftyRouteRetryOnlyAcceptsTheSameUnexpiredContractOnce(Direction side)
+    {
+        var end = IndexEntrySession.Start(Day).AddMinutes(255);
+        var clock = new Clock { Now = end.AddMilliseconds(900) };
+        var contract = Guid.NewGuid();
+        var signal = new StrategySignal(Guid.NewGuid(), "example", "1", Guid.NewGuid(), side,
+            SignalEntryType.Market, 200, 180, 220, 1, .8m, default, [], [], end, end.AddSeconds(10));
+        var retry = new EntryFeedRecheck<AutomatedPaperTradingService.NiftyRecheck>(clock);
+        var attempts = 0;
+        await retry.RunAsync(() =>
+        {
+            if (++attempts == 1)
+            {
+                Assert.True(retry.Request(end, new(signal, contract)));
+                Assert.False(retry.Request(end, new()));
+            }
+            else
+            {
+                Assert.False(retry.Request(end, new()));
+                Assert.True(retry.Accepts(end));
+                Assert.False(retry.Accepts(end.AddMinutes(-1)));
+                var captured = Assert.IsType<AutomatedPaperTradingService.NiftyRecheck>(retry.Retry);
+                Signal Saved(Guid id) => new(id, Guid.NewGuid(), signal.InstrumentId, side, 200, 180, 220,
+                    .8m, end, signal.ExpiresAtUtc, id.ToString(), "{}");
+                var interrupted = Saved(signal.SignalId);
+                Assert.True(AutomatedPaperTradingService.NiftyRecheck.AlreadyDecided([interrupted], end, null));
+                Assert.False(AutomatedPaperTradingService.NiftyRecheck.AlreadyDecided([interrupted], end, captured));
+                Assert.True(AutomatedPaperTradingService.NiftyRecheck.AlreadyDecided(
+                    [interrupted, Saved(Guid.NewGuid())], end, captured));
+                var fresh = signal with { SignalId = Guid.NewGuid() };
+                Assert.True(captured.Matches(fresh, contract, clock.Now));
+                Assert.False(captured.Matches(fresh, Guid.NewGuid(), clock.Now));
+                Assert.False(captured.Matches(fresh with { Direction = side == Direction.Buy ?
+                    Direction.Sell : Direction.Buy }, contract, clock.Now));
+                Assert.False(captured.Matches(fresh, contract, signal.ExpiresAtUtc));
+                Assert.False(captured.Matches(fresh with { StrategyId = "another" }, contract, clock.Now));
+                clock.Now = end.AddMinutes(1);
+                Assert.False(retry.Accepts(end));
+            }
+            return Task.CompletedTask;
+        });
+        Assert.Equal(2, attempts);
+    }
+
+    [Fact]
+    public async Task RouteRetryCannotCrossMinuteOrRunAfterSubmissionFailure()
+    {
+        var close = IndexEntrySession.Start(Day).AddMinutes(258);
+        var clock = new Clock { Now = close.AddSeconds(15) };
+        var retry = new EntryFeedRecheck<string>(clock);
+        var calls = 0;
+        await retry.RunAsync(() =>
+        {
+            calls++;
+            Assert.True(retry.Request(close, "Groww"));
+            clock.Now = close.AddMinutes(1);
+            return Task.CompletedTask;
+        });
+        Assert.Equal(1, calls);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new EntryFeedRecheck<string>(clock).RunAsync(() =>
+        {
+            calls++;
+            throw new InvalidOperationException("No retry after a submission failure");
+        }));
+        Assert.Equal(2, calls);
+    }
     private static readonly string[] Symbols = "icicibank hdfcbank sbin reliance axisbank tcs infy bhartiartl lt kotakbank".Split(' ');
 
     private sealed class WatchClock : Clock

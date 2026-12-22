@@ -55,10 +55,17 @@ public sealed partial class FastPositionProtectionTests
     [DockerFact]
     public async Task SensexRecoveryCreatesOnlyTheReboundedContractInTheRegularLedger()
     {
-        foreach (var (side, includePrevious, replace, delayed) in new[]
-            { (1, true, false, false), (-1, true, false, false), (1, false, false, false),
-              (-1, true, true, false), (1, true, false, true), (-1, true, false, true) })
+        foreach (var (side, scenario) in new[]
+            { (1, "regular"), (-1, "regular"), (1, "noPrior"), (-1, "replace"),
+              (1, "late"), (-1, "late"), (-1, "between"), (1, "between"),
+              (1, "quote"), (-1, "quote"), (1, "final"), (-1, "final"), (1, "peer"),
+              (-1, "disconnect"), (1, "expired"), (-1, "missingContext") })
         {
+            var includePrevious = scenario != "noPrior";
+            var replace = scenario == "replace";
+            var delayed = scenario == "late";
+            var switchFeeds = scenario is "between" or "final" or "peer" or "disconnect" or "expired"
+                or "quote" or "missingContext";
             var day = new DateOnly(2026,12,18);
             var open = IndexEntrySession.Start(day);
             var now = open.AddMinutes(30);
@@ -77,6 +84,7 @@ public sealed partial class FastPositionProtectionTests
                     new("2026-12-18T09:45:00", 90000, 90001, 89999, 90000, 0, null)], idx, 1));
             }
             await using var f = await Fixture.CreateAsync(history: Repair);
+            var route = f.Services.GetRequiredService<PaperDataSource>();
             await using var scope = f.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
             var feed = scope.ServiceProvider.GetRequiredService<SensexContinuationFeed>();
@@ -142,6 +150,20 @@ public sealed partial class FastPositionProtectionTests
                 db.Candles.Add(new(Guid.NewGuid(), cash.Id, now, 60, index-5*side, index+17, index-17, index, 0, "Groww"));
                 db.Candles.Add(new(Guid.NewGuid(), peer.Id, now, 60, index/3, index/3+1, index/3-1, index/3, 0, "Groww"));
                 await db.SaveChangesAsync();
+                if (switchFeeds)
+                {
+                    foreach (var row in await db.Candles.AsNoTracking().ToListAsync())
+                    {
+                        if (scenario == "missingContext" && row.OpenTimeUtc < open) continue;
+                        db.Candles.Add(new(Guid.NewGuid(), row.InstrumentId, row.OpenTimeUtc, 60,
+                            row.Open, row.High, row.Low, row.Close, row.Volume, "Upstox"));
+                    }
+                    await db.SaveChangesAsync();
+                    if (scenario is "between" or "disconnect")
+                        await route.UseBackupAsync("sensex", deadline.Token);
+                    if (scenario == "peer") await route.UseBackupAsync("nifty", deadline.Token);
+                    if (scenario == "disconnect") feed.Disconnect();
+                }
                 f.Clock.Now = now.AddMinutes(1);
                 foreach (var key in PeerTurnVolumeCache.Keys)
                     Assert.True(leaders.Observe(key, now, 1000, f.Clock.Now, index/3));
@@ -151,30 +173,53 @@ public sealed partial class FastPositionProtectionTests
                 if (replace) feed.Track(bindings.Where(b => b.Key != target.Key));
                 feed.Track(bindings.Select(b => b with { }));
                 feed.Bar(target.Key, now, now.AddSeconds(59), new(1600,1610,1590,1600,1400,12000));
+                Task? checking = null;
+                if (scenario is "quote" or "missingContext")
+                {
+                    // The old route has accepted the entry minute. Switch cash
+                    // providers before the independent option socket rebounds.
+                    checking = f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                    while (!await db.MarketStrategyAudits.AnyAsync(a => a.CandleTimeUtc == now &&
+                        a.Outcome.StartsWith("OptionOpenInterest"), deadline.Token))
+                        await Task.Delay(20, deadline.Token);
+                    await route.UseBackupAsync("sensex", deadline.Token);
+                }
                 foreach (var (ms, price) in new[] { (100,1600m), (700,1594m), (1200,1597m) })
                 {
                     var at = f.Clock.Now = now.AddMinutes(1).AddMilliseconds(ms + (delayed ? 21000 : 0));
                     feed.Print(target.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
                         price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
                 }
+                if (checking != null) await checking;
             }
-            for (var i = 0; i < 2; i++)
+            if (scenario is "final" or "expired")
+            {
+                f.Lots.BlockedCall = 3; // Signal, entry, then final lot/risk revalidation.
+                var pending = f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
+                await f.Lots.Started.Task.WaitAsync(deadline.Token);
+                await route.UseBackupAsync("sensex", deadline.Token);
+                if (scenario == "expired") f.Clock.Now = now.AddMinutes(2);
+                f.Lots.Release.SetResult();
+                await pending;
+            }
+            for (var i = 0; i < 2 && scenario != "expired"; i++)
                 await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
             var positions = await db.MarketPaperPositions.AsNoTracking().ToListAsync();
             var outcomes = await db.MarketStrategyAudits.Select(a => a.Outcome).ToListAsync();
-            if (replace)
+            if (replace || scenario is "expired" or "disconnect")
             {
                 Assert.Empty(positions);
                 Assert.DoesNotContain("PaperPositionOpened", outcomes);
                 continue;
             }
-            if (!includePrevious)
+            if (!includePrevious || scenario == "missingContext")
             {
                 Assert.Empty(positions);
                 Assert.Contains("MarketLocationRejected", outcomes);
                 continue;
             }
-            Assert.True(positions.Count > 0, string.Join(", ", outcomes));
+            Assert.True(positions.Count > 0, $"{scenario} {side}: " + string.Join(", ", outcomes));
+            if (scenario is "final" or "quote") Assert.Single(outcomes, o => o == "RecoveryFeedRecheck");
             var p = Assert.Single(positions);
             Assert.Equal(SensexContinuationEngine.Strategy, p.Strategy);
             Assert.Equal(target.Instrument.Id, p.ExecutionInstrumentId);

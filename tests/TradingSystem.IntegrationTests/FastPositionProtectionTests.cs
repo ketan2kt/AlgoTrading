@@ -311,8 +311,10 @@ public sealed partial class FastPositionProtectionTests
     }
     private sealed class Audit : IAuditWriter { public Task WriteAsync(AuditEntry entry, CancellationToken token) => Task.CompletedTask; }
     private sealed class NoNetwork(Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>>? fetch = null,
-        Func<GrowwHistoricalCandleRequest, CancellationToken, Task<GrowwHistoricalCandles>>? history = null) : IGrowwReadOnlyGateway
+        Func<GrowwHistoricalCandleRequest, CancellationToken, Task<GrowwHistoricalCandles>>? history = null,
+        PaperDataSource? route = null) : IGrowwReadOnlyGateway, IPaperMarketRoute
     {
+        public string GetSource(string market) => route?.GetSource(market) ?? "Groww";
         public Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token) =>
             fetch?.Invoke(request, token) ?? throw new InvalidOperationException("Protection must use warm observations, not wait for HTTP.");
         public Task<GrowwUserProfile> GetUserProfileAsync(CancellationToken token) => throw new NotSupportedException();
@@ -367,7 +369,9 @@ public sealed partial class FastPositionProtectionTests
             f.Evidence = new(scopes, f.Clock, NullLogger<TradingEngineEvidenceRecorder>.Instance, new AnalysisEvidenceSpool(f.root));
             f.wake = new();
             var options = Options.Create(new AutomatedPaperTradingOptions { Enabled = true });
-            f.Markets = new(scopes, new NoNetwork(history: history), options, Options.Create(new MarketDataOptions()), f.Clock, f.wake, f.Evidence, NullLogger<MultiMarketPaperTradingService>.Instance, f.Quotes);
+            f.Markets = new(scopes, new NoNetwork(history: history, route: f.Services.GetRequiredService<PaperDataSource>()),
+                options, Options.Create(new MarketDataOptions()), f.Clock, f.wake, f.Evidence,
+                NullLogger<MultiMarketPaperTradingService>.Instance, f.Quotes);
             f.broker = new(new(), f.Journal, f.Clock);
             f.Nifty = new(scopes, f.broker, f.broker, new(f.Clock), options, Options.Create(new MarketDataOptions()), f.Clock,
                 f.Evidence, NullLogger<AutomatedPaperTradingService>.Instance, protectionQuotes: f.Quotes,

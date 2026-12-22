@@ -42,6 +42,11 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
     public int? AwaitingStrike => confirmed?.Choice?.Strike;
     public int? AwaitingKey => AwaitingStrike * confirmed?.Setup.Side;
 
+    // A completed option rebound is independent of the cash route. Preserve only
+    // the immutable confirmation, never the partially observed dip or its quotes.
+    public SensexContinuationEngine? CopyConfirmation() => confirmed is null ? null :
+        new(forecast, session) { last = last, confirmed = confirmed };
+
     private static bool Usable(SessionData d,int r) =>
         r>=16 && r<345 && d.DaysToExpiry is >=1 and <=9 && d.Cash.Length>=r &&
         d.Nifty.Length>=r && d.Nifty[r-1]>0 && d.Chain.Count>0 &&

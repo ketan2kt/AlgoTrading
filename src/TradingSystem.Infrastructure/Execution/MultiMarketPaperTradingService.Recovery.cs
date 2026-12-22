@@ -27,6 +27,7 @@ internal sealed partial class MultiMarketPaperTradingService
         public int? LeadersMs { get; set; }
         public int SnapshotMs { get; set; }
         public int Waits { get; set; }
+        public bool RouteChanged { get; set; }
     }
     private InputTiming? inputTiming;
 
@@ -96,6 +97,7 @@ internal sealed partial class MultiMarketPaperTradingService
     internal sealed record RecoveryWatch(SensexContinuationFeed Feed, SensexContinuationFeed.Panel Panel,
         SensexContinuationFeed.Binding Binding, SensexContinuationEngine Engine, EntryPlan Plan)
     {
+        internal SensexContinuationEngine? Confirmation { get; init; }
         internal long? IndexVersion { get; init; }
         internal long? PeerVersion { get; init; }
         internal Instrument Contract => Binding.Instrument;
@@ -206,24 +208,33 @@ internal sealed partial class MultiMarketPaperTradingService
             }
             else await Task.Delay(delay, timeProvider, token);
         } while (true);
-        if (streamGeneration is { } generation && decisionFeed?.For(source).CurrentSensex(generation) != true ||
-            streamReference is { } version && decisionFeed?.For(peer).CurrentReference(version) != true ||
-            PaperDataSource.Of(gateway, "sensex") != source)
+        inputTiming.RouteChanged = PaperDataSource.Of(gateway, "sensex") != source ||
+            PaperDataSource.Of(gateway, "nifty") != peer;
+        if (inputTiming.RouteChanged ||
+            streamGeneration is { } generation && decisionFeed?.For(source).CurrentSensex(generation) != true ||
+            streamReference is { } version && decisionFeed?.For(peer).CurrentReference(version) != true)
             return Skip("Index feed changed while collecting the closing minute.");
-        if (closes[^1] <= 0 || PaperDataSource.Of(gateway, "nifty") != peer)
+        if (closes[^1] <= 0)
             return Skip("The matching closed Nifty reference candle is unavailable.");
         if (stocks.Values.All(a => a[^1] <= 0)) return Skip("No closed constituent prices for this minute.");
         if (panel == null || !panel.Prices.Values.Any(a => a[^1].Liquid))
             return Skip("No verified Sensex option strip with a liquid closed minute.");
 
         var key = (day, panel.Expiry, source, peer, panel.Generation);
-        if (recoveryEngine == null || recoverySession != key)
+        // A change of cash or peer provider is not an option reconnect. Carry
+        // only an already observed confirmation into the next closed minute.
+        // BeginMinute enforces adjacency, expiry, strike, tick and option volume.
+        if (recoverySession != key)
         {
+            recoveryEngine = recoverySession is { } old && old.Day == day &&
+                old.Expiry == panel.Expiry && old.Generation == panel.Generation
+                ? recoveryEngine?.CopyConfirmation() : null;
             recoverySession = key;
-            recoveryEngine = new(model, day);
-            confirmedContract = null;
+            if (recoveryEngine == null) confirmedContract = null;
         }
+        recoveryEngine ??= new(model, day);
         var data = new SessionData(day, panel.Expiry.DayNumber - day.DayNumber, cash, closes, stocks, panel.Prices);
+        var confirmation = recoveryEngine.CopyConfirmation();
         var plan = recoveryEngine.BeginMinute(data, r, false, .05m);
         if (plan is null) return Skip("No qualifying CE or PE option recovery setup on the closed data.");
         if (!panel.Contracts.TryGetValue(plan.Strike * plan.Setup.Side, out var binding) ||
@@ -239,9 +250,13 @@ internal sealed partial class MultiMarketPaperTradingService
         }
         confirmedContract = null;
         var watch = new RecoveryWatch(feed, panel, binding, recoveryEngine, plan)
-            { IndexVersion = streamGeneration, PeerVersion = streamReference };
+            { IndexVersion = streamGeneration, PeerVersion = streamReference, Confirmation = confirmation };
         return (watch.Select(confidence), watch);
     }
+
+    private bool RecoveryRouteChanged() => recoverySession is not { } session ||
+        session.Source != PaperDataSource.Of(gateway, "sensex") ||
+        session.Peer != PaperDataSource.Of(gateway, "nifty");
 
     private async Task<bool> CanCommitRecoveryAsync(TradingDbContext db, RecoveryWatch watch,
         SensexContinuationFeed.Fill fill, int configuredLots, IServiceProvider services, CancellationToken token)

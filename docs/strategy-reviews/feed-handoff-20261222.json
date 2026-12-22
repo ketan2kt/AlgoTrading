@@ -1,0 +1,10 @@
+{
+  "kind": "strategy",
+  "affected": ["nifty", "sensex"],
+  "reason": "Retain only completed Sensex option confirmation across a change in cash or reference provider. Revalidate the identical plan, binding, option stream and price with one bounded same-minute pre-submit retry. Re-evaluate Nifty on a fresh route before submission, never bypassing an unrelated durable decision. More valid checks may complete; no strategy path removed and no profitability claim. Entry criteria, exits, risk, size and live controls unchanged.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs"
+  ]
+}

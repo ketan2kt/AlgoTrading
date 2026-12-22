@@ -7,7 +7,7 @@ namespace TradingSystem.Infrastructure.MarketData;
 // Paper engines and pre-entry live quote verification use this data adapter.
 // Recorder, account/profile queries and broker order execution remain separate.
 internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
-    UpstoxPaperDataClient backup, PaperDataSource state, TimeProvider clock) : IGrowwReadOnlyGateway
+    UpstoxPaperDataClient backup, PaperDataSource state, TimeProvider clock) : IGrowwReadOnlyGateway, IPaperMarketRoute
 {
     public string Source => state.Source;
     public string GetSource(string market) => state.GetSource(market);

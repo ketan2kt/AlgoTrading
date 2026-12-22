@@ -207,7 +207,16 @@ internal sealed partial class MultiMarketPaperTradingService(
         if (healthy) degradedManagement.TryRemove(market.Code, out _);
     }
 
-    internal async Task RunMarketAsync(TradingMarketDefinition market, CancellationToken cancellationToken)
+    private sealed record SensexRecheck(RecoveryWatch? Watch, SensexContinuationFeed.Fill? Fill);
+
+    internal Task RunMarketAsync(TradingMarketDefinition market, CancellationToken cancellationToken)
+    {
+        var handoff = new EntryFeedRecheck<SensexRecheck>(timeProvider);
+        return handoff.RunAsync(() => EvaluateMarketAsync(market, handoff, cancellationToken));
+    }
+
+    private async Task EvaluateMarketAsync(TradingMarketDefinition market, EntryFeedRecheck<SensexRecheck> handoff,
+        CancellationToken cancellationToken)
     {
         entryTimings.GetOrAdd(market.Code, static _ => new EngineCycleTiming(TimeProvider.System))
             .Enter("ConfigurationAndInstrument");
@@ -293,6 +302,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             if (recovered is not null) candles.Add(recovered);
         }
         var latest = candles[^1];
+        if (!handoff.Accepts(latest.OpenTimeUtc.AddSeconds(interval))) return;
         if (lastEvaluated.GetValueOrDefault(market.Code) == latest.OpenTimeUtc)
         {
             await evidenceRecorder.RecordAsync(market.Code, "regular", "CompletedCandles", "WaitingForNextCandle",
@@ -414,7 +424,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             async Task<Candle[]> PreviousSessionsAsync()
             {
                 var candidates=await db.Candles.AsNoTracking().Where(c=>c.InstrumentId==underlying.Id &&
-                        c.IntervalSeconds==interval && c.Source==PaperDataSource.Of(gateway,market.Code) && c.OpenTimeUtc<sessionStartUtc)
+                        c.IntervalSeconds==interval && c.Source==candleSource && c.OpenTimeUtc<sessionStartUtc)
                     .OrderByDescending(c=>c.OpenTimeUtc).Take(2500).ToArrayAsync(cancellationToken);
                 return candidates.GroupBy(c=>DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(c.OpenTimeUtc,IndiaTimeZone).Date))
                     .OrderByDescending(g=>g.Key).Take(5).SelectMany(g=>g).OrderBy(c=>c.OpenTimeUtc).ToArray();
@@ -424,11 +434,26 @@ internal sealed partial class MultiMarketPaperTradingService(
             {
                 (selection, recovery) = await SelectRecoveryAsync(db, scope.ServiceProvider, priceBars, today,
                     latest.Source, marketStateV2!.Confidence, hasActivePosition, cancellationToken, streamGeneration);
+                if (inputTiming?.RouteChanged == true && handoff.Request(close, new(null, null)))
+                {
+                    lastEvaluated.TryRemove(market.Code, out _);
+                    return;
+                }
+                if (handoff.Retry?.Watch is { } previous && (recovery == null ||
+                    !ReferenceEquals(previous.Binding, recovery.Binding) ||
+                    previous.Panel.Generation != recovery.Panel.Generation || previous.Plan != recovery.Plan))
+                {
+                    recoveryEngine?.Cancel();
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryExpired",
+                        decision.Confidence, ["The new feed did not validate the same contract and entry plan."], cancellationToken);
+                    return;
+                }
                 var selectedAt = timeProvider.GetUtcNow();
                 await evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection", "SelectionCompleted",
                     $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}", selectedAt,
                     new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
-                        streamMinute = streamGeneration.HasValue, source = candleSource, streamReference, inputTiming }, cancellationToken);
+                        streamMinute = streamGeneration.HasValue, source = candleSource, streamReference, inputTiming,
+                        feedRecheck = handoff.Retry != null }, cancellationToken);
                 // Only a selected direction needs the pre-quote gate's prior sessions.
                 if (!hasActivePosition && selection.Candidate.Direction != null)
                     opportunityPrevious = await PreviousSessionsAsync();
@@ -803,8 +828,19 @@ internal sealed partial class MultiMarketPaperTradingService(
             entryTimings[market.Code].Enter("OptionDipRecovery");
             await premiumTask;
             var trace = new SensexContinuationFeed.WatchTrace();
-            recoveryFill = await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
-                recovery.Engine, recovery.Plan, cancellationToken, trace);
+            // This offer is from the independent option socket, not either cash
+            // route. Never refresh its timestamp or infer a fill on a new book.
+            if (handoff.Retry?.Fill is { } offer && recovery.Feed.Current(recovery.Panel,
+                recovery.Binding, recovery.Plan, offer, timeProvider.GetUtcNow()))
+            {
+                recovery.Engine.Cancel();
+                recoveryFill = offer;
+            }
+            else
+            {
+                recoveryFill = await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
+                    recovery.Engine, recovery.Plan, cancellationToken, trace);
+            }
             entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
             entryTimings[market.Code].Enter("OptionRecoveryValidation");
             if (recoveryFill == null)
@@ -825,7 +861,27 @@ internal sealed partial class MultiMarketPaperTradingService(
         var premiumResponse = await premiumTask;
         var quote = entryQuote.Quote;
         var quoteReceivedAt = entryQuote.ReceivedAtUtc;
-        if (PaperDataSource.Of(gateway, market.Code) != latest.Source)
+        async Task RecheckRouteAsync(RecoveryWatch watch, SensexContinuationFeed.Fill fill)
+        {
+            var retry = watch.Confirmation != null && watch.Panel.Generation == fill.Generation &&
+                handoff.Request(watch.Plan.Start, new(watch, fill));
+            if (retry)
+            {
+                recoveryEngine = watch.Confirmation;
+                confirmedContract = watch.Binding;
+                lastEvaluated.TryRemove(market.Code, out _);
+            }
+            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                retry ? "RecoveryFeedRecheck" : "RecoveryExpired", decision.Confidence,
+                [retry ? "Cash route changed; rechecking the same option confirmation on fresh inputs." :
+                    "No further same-minute recheck permitted after route change."], cancellationToken);
+        }
+        if (recovery != null && recoveryFill != null && RecoveryRouteChanged())
+        {
+            await RecheckRouteAsync(recovery, recoveryFill);
+            return;
+        }
+        if (recovery == null && PaperDataSource.Of(gateway, market.Code) != latest.Source)
         {
             lastEvaluated.TryRemove(market.Code, out _);
             throw new GrowwApiException("Paper provider changed; refresh the setup from the new candle stream.", "PAPER_SOURCE_CHANGED");
@@ -973,6 +1029,11 @@ internal sealed partial class MultiMarketPaperTradingService(
             !await CanCommitRecoveryAsync(db, recovery, recoveryFill, lotConfiguration.SensexLots,
                 scope.ServiceProvider, cancellationToken)))
         {
+            if (recoveryFill != null && RecoveryRouteChanged())
+            {
+                await RecheckRouteAsync(recovery, recoveryFill);
+                return;
+            }
             await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryExpired",
                 decision.Confidence, ["Quote, session, position, provider or risk state changed before entry."], cancellationToken);
             return;

@@ -156,10 +156,30 @@ internal sealed partial class AutomatedPaperTradingService(
             new { inputs = cycleInputs, automation = snapshot }, cancellationToken);
     }
 
-    private async Task RunCycleAsync(CancellationToken cancellationToken)
+    internal sealed record NiftyRecheck(StrategySignal? Signal = null, Guid? Contract = null)
+    {
+        internal static bool AlreadyDecided(IReadOnlyList<Signal> saved, DateTimeOffset close,
+            NiftyRecheck? interrupted) => saved.Any(value => value.MarketDataTimestampUtc == close &&
+                value.Id != interrupted?.Signal?.SignalId);
+
+        internal bool Matches(StrategySignal next, Guid contract, DateTimeOffset at) =>
+            Signal == null || Contract == contract && Signal.InstrumentId == next.InstrumentId &&
+            Signal.MarketDataTimestampUtc == next.MarketDataTimestampUtc && Signal.Direction == next.Direction &&
+            Signal.StrategyId == next.StrategyId && Signal.StrategyVersion == next.StrategyVersion &&
+            at < Signal.ExpiresAtUtc && (Signal.Opportunity == null || at <= Signal.Opportunity.ExpiresAtUtc);
+    }
+
+    private Task RunCycleAsync(CancellationToken cancellationToken)
+    {
+        var handoff = new EntryFeedRecheck<NiftyRecheck>(timeProvider);
+        return handoff.RunAsync(() => EvaluateCycleAsync(handoff, cancellationToken));
+    }
+
+    private async Task EvaluateCycleAsync(EntryFeedRecheck<NiftyRecheck> handoff, CancellationToken cancellationToken)
     {
         cycleTiming.Enter("LoadConfigurationAndInstrument");
         cycleInputs = [];
+        if (handoff.Retry != null) cycleInputs["feedRecheck"] = true;
         cycleInputs["configuration"] = new
         {
             EntrySelectivityProfile = NiftyEntryTrialProfile.Version,
@@ -479,6 +499,7 @@ internal sealed partial class AutomatedPaperTradingService(
         }
 
         var latestCandle = candles[^1];
+        if (!handoff.Accepts(latestCandle.OpenTimeUtc.AddSeconds(latestCandle.IntervalSeconds))) return;
         cycleInputs["lastSpotCandleAtUtc"] = latestCandle.OpenTimeUtc;
         // A close-aligned cash observation can win the race with native futures.
         // One second is a latency objective, never permission to consume the
@@ -499,7 +520,9 @@ internal sealed partial class AutomatedPaperTradingService(
         lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
         var candleDecisionTime = latestCandle.OpenTimeUtc.AddSeconds(latestCandle.IntervalSeconds);
         cycleInputs["closeToEvaluationMs"] = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
-        if (recoverySignals.Any(value => value.MarketDataTimestampUtc == candleDecisionTime))
+        // Only the interrupted attempt in this serial call is known to have
+        // stopped before SubmitAsync. Never exempt a durable signal on restart.
+        if (NiftyRecheck.AlreadyDecided(recoverySignals, candleDecisionTime, handoff.Retry))
         {
             state.Record("Scanning", true,
                 "This completed candle already has a durable signal decision; duplicate evaluation was suppressed.",
@@ -612,6 +635,7 @@ internal sealed partial class AutomatedPaperTradingService(
         var strategyEvaluation = NiftyEntryOpportunityPolicy.Evaluate(strategyContext,discovered,
             sessionBars,previousBars,now,alternatives);
         Guid? momentumContract = null;
+        var peerSource = paperDataSource?.GetSource("SENSEX");
         if (tradeState.OpenPositions.Count == 0 && tradeState.TradesToday < 4 &&
             (tradeState.LatestExit is null || tradeState.LatestExit < candleDecisionTime) &&
             strategyContext.CandleIntervalSeconds == 60 && strategyContext.RegimeTradingPermitted &&
@@ -676,6 +700,16 @@ internal sealed partial class AutomatedPaperTradingService(
             NiftyForecastPolicy.CoolingDown(tradeState.LastAdditionalExit, candleDecisionTime)))
             strategyEvaluation = new(null, ["Nifty forecast spacing or total session limit."]);
         var signal = strategyEvaluation.Signal;
+        bool RouteChanged() => DataSource != source ||
+            (momentumContract.HasValue || signal?.StrategyId == NiftyPeerTurnEntryPolicy.Id ||
+                cycleInputs.ContainsKey("niftyForecast")) && paperDataSource?.GetSource("SENSEX") != peerSource;
+        if (RouteChanged())
+        {
+            if (handoff.Request(candleDecisionTime, new())) lastEvaluatedCandleUtc = null;
+            state.Record("Scanning", true, "The index feed changed during Nifty selection; fresh inputs required.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return;
+        }
         cycleInputs["closeToSignalMs"] = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);
@@ -960,6 +994,12 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        if (handoff.Retry?.Matches(signal, selectedOption.InstrumentId, timeProvider.GetUtcNow()) == false)
+        {
+            state.Record("EntryRevalidationRejected", false, "Replacement feed did not confirm the same unexpired Nifty entry.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return;
+        }
         var duplicateActiveContract = ActiveContractEntryPolicy.IsDuplicate(
             tradeState.OpenPositions.Select(open => new ActiveContractExposure(
                 open.Entry.InstrumentId, open.Entry.Direction)),
@@ -1013,10 +1053,14 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
         var quote = receipt.Quote;
-        if (DataSource != latestCandle.Source || quote.Source != latestCandle.Source)
+        if (RouteChanged() || quote.Source != latestCandle.Source)
         {
-            lastEvaluatedCandleUtc = null;
-            throw new GrowwApiException("Paper provider changed; refresh the setup from the new candle stream.", "PAPER_SOURCE_CHANGED");
+            if (RouteChanged() &&
+                handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId)))
+                lastEvaluatedCandleUtc = null;
+            state.Record("EntryRevalidationRejected", false, "Nifty quote and decision must use the same provider.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return;
         }
         var tradingDate = DateOnly.FromDateTime(indiaNow.Date);
         var hasCorrelatedSensexExposure = await (from openPosition in db.MarketPaperPositions.AsNoTracking()
@@ -1177,7 +1221,7 @@ internal sealed partial class AutomatedPaperTradingService(
         var finalCheckedAt = timeProvider.GetUtcNow();
         var finalTiming = NiftyFinalEntryTimingPolicy.Evaluate(candleDecisionTime,
             finalCheckedAt, latestCandle.IntervalSeconds, finalBars, signal.Direction);
-        bool InputsChanged() => DataSource != latestCandle.Source ||
+        bool InputsChanged() => RouteChanged() ||
             streamVersion.HasValue && entryFeed?.Current(streamVersion.Value) != true ||
             latest?.Version is { } quoteVersion && entryFeed?.Current(quoteVersion) != true;
         var finalSourceChanged = InputsChanged();
@@ -1202,9 +1246,19 @@ internal sealed partial class AutomatedPaperTradingService(
                 tradeState.RealisedPnl);
             return;
         }
+        if (handoff.Retry?.Matches(signal, selectedOption.InstrumentId, submitAt) == false ||
+            handoff.Retry?.Signal?.Opportunity is { } original &&
+            !EntryOpportunityPolicy.AllowsExecution(original, submitAt, finalBars.LastOrDefault()?.Close ?? latestCandle.Close, finalBars))
+        {
+            state.Record("EntryRevalidationRejected", false, "Original Nifty entry no longer valid after the feed recheck.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return;
+        }
         if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld || receiptExpired)
         {
-            if (finalSourceChanged) lastEvaluatedCandleUtc = null;
+            if (finalSourceChanged && RouteChanged() && finalTiming.Permitted &&
+                opportunityHeld && !receiptExpired && handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId)))
+                lastEvaluatedCandleUtc = null;
             var reasons = finalSourceChanged
                 ? new[] { "Paper provider or stream changed before submission; refresh the entry inputs." }
                 : receiptExpired ? new[] {"The option quote expired before submission."}

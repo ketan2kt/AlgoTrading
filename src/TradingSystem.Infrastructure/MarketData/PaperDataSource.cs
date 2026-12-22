@@ -8,6 +8,11 @@ using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
+internal interface IPaperMarketRoute
+{
+    string GetSource(string market);
+}
+
 // Persist the preferred candle stream independently for each market. Switching
 // the stream never resets positions, risk state, or the evaluated-candle cursor.
 internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider clock) : IDisposable
@@ -113,7 +118,7 @@ internal sealed class PaperDataSource(IServiceScopeFactory scopes, TimeProvider 
         finally { gate.Release(); }
     }
 
-    internal static string Of(IGrowwReadOnlyGateway gateway, string market = "NIFTY") => gateway is PaperMarketDataGateway paper ? paper.GetSource(market) : "Groww";
+    internal static string Of(IGrowwReadOnlyGateway gateway, string market = "NIFTY") => gateway is IPaperMarketRoute paper ? paper.GetSource(market) : "Groww";
     internal static string Of(IGrowwReadOnlyGateway gateway, Guid instrumentId) => gateway is PaperMarketDataGateway paper ? paper.GetSource(instrumentId) : "Groww";
     private sealed record Routing(string Session, Dictionary<string, string> Sources);
     public void Dispose() => gate.Dispose();
