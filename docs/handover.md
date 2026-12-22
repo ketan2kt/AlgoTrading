@@ -1,11 +1,19 @@
 # Current handover — 22 December 2026
 
+## 22 December — broker stop verification and lifecycle delivery
+
+- Local backend and policy checks passed. Focused PostgreSQL tests with fake brokers passed, including the expanded 21-case lifecycle matrix per market/broker after isolating mock stop lists, both exit wakeups and injected pre-decision write timeouts (including Sensex CE and PE). Of the original 20 adverse stop snapshots all now request verification, with no false alerts on the four healthy controls. Live execution not exercised.
+
+- Nifty and Sensex, Groww and Upstox: verify the working stop independently of holdings. Recheck the exact ID, reference, contract, quantity, state and trigger. Repair only a positively identified, unfilled stop with independently matching exposure; never loosen a stronger trigger. Missing, terminal or ambiguous orders require reconciliation, not a speculative replacement. Preserve parity warnings when protection recovers.
+- Protect positive buy quantities without waiting for a pricing ledger. Bound the price-only read and keep a missing-price hold. Prepare partial and final sales only at the broker send boundary. On lost sale references use a uniquely matched terminal order and matching exposure; absence alone never permits a second sell. Closed paper sources supersede unsent scaling. Already submitted actions still reconcile first.
+- Independent coalesced notifications for each worker after committed lifecycle changes. A failed pre-decision candle can retry once during that minute; preserve prior Sensex confirmation without replaying submitted decisions. No entry criteria, stop, exit formula, sizing, risk limit or live switch changes. No real broker interactions. Unrelated chart-pattern work excluded.
+
 ## 22 December — live entry and restart protection
 
-- Release prepared for main; CI and deployment pending. Tests use simulated broker responses, not actual executions.
+- Published ad94c76 to main. [CI 51118081710](https://github.com/ketan2kt/AlgoTrading/actions/runs/51118081710) passed including PostgreSQL and package verification. [Deployment 51119596893](https://github.com/ketan2kt/AlgoTrading/actions/runs/51119596893) dispatched once. Completion and production behavior unverified. Tests use simulated broker responses, not actual executions.
 - Nifty / Sensex, Groww / Upstox: recover already sent entries before arm checks and discovery holds, process visible fills before waiting for missing acknowledgements, verify order identity and holdings before protecting the actual filled quantity. Retain the separate Groww stop-recovery protocol. Unsent buys remain gated.
 - Reject late buys if paper quantity, stop or lifecycle changed. Check Nifty fill events and market positions; recheck after broker lookups immediately before transmission. Intraday quotes use the market-data age limit (default 5s) and must still be above the existing stop. No strategy, size, risk limit, exit, stop formula or switch changes.
-- Local Release backend passed, as did the five live-entry PostgreSQL cases plus the two feed tests in isolated databases. The two fallback fixtures interfere if given a single shared database; use a fresh database for each. Docker-only Upstox persistence tests require CI. No real orders or production reads.
+- Local Release backend passed, as did the five live-entry PostgreSQL cases plus the two feed tests in isolated databases. The two fallback fixtures interfere if given a single shared database; use a fresh database for each. Temporary cluster stopped and removed. Docker-only Upstox persistence tests ran in CI. No real orders or production reads.
 
 ## 22 December — pair recovery, timing and lot safety
 

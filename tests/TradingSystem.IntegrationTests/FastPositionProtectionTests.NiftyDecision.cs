@@ -13,6 +13,24 @@ namespace TradingSystem.IntegrationTests;
 
 public sealed partial class FastPositionProtectionTests
 {
+    private sealed class FailAuditOnce : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        internal string? Outcome { get; set; }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Outcome != null && eventData.Context!.ChangeTracker.Entries<MarketStrategyAudit>()
+                    .Any(e => e.State == EntityState.Added && e.Entity.Outcome == Outcome))
+            {
+                Outcome = null;
+                throw new TimeoutException("One pre-decision write failed.");
+            }
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
+
     [DockerFact]
     public async Task NiftyLotsRecoverOnlyTheReadForTheOriginalUnexpiredEntry()
     {
@@ -118,6 +136,10 @@ public sealed partial class FastPositionProtectionTests
         Assert.False(await decisions.AnyAsync());
         Add(index, end.AddDays(-1));
         await db.SaveChangesAsync();
+        f.Fault.Outcome = "DecisionSnapshot:v2";
+        await Assert.ThrowsAsync<TimeoutException>(Cycle);
+        Assert.Null(f.Fault.Outcome);
+        Assert.False(await decisions.AnyAsync());
         await Cycle();
         Assert.Equal(end, (await decisions.SingleAsync()).CandleTimeUtc);
         Assert.False(await db.Candles.AnyAsync(x => x.OpenTimeUtc == open));

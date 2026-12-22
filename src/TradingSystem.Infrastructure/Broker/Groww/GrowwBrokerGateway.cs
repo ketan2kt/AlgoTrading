@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using TradingSystem.Application.Broker;
+using TradingSystem.Infrastructure.Execution;
 using TradingSystem.Application.Diagnostics;
 using TradingSystem.Domain;
 using TradingSystem.Domain.Trading;
@@ -97,11 +98,13 @@ public sealed partial class GrowwBrokerGateway(
                 $"/v1/order/status/reference/{Uri.EscapeDataString(clientReference)}?segment=FNO", null,
                 cancellationToken);
             var local = await ResolveOrderContextAsync(clientReference, cancellationToken);
-            var priced = await ReadPricedFillsAsync(payload.GrowwOrderId, cancellationToken);
+            var priced = payload.FilledQuantity > 0 && local?.Direction == Direction.Buy
+                ? await ExecutionFillPrice.ReadAsync(ct => ReadPricedFillsAsync(payload.GrowwOrderId, ct), cancellationToken)
+                : await ReadPricedFillsAsync(payload.GrowwOrderId, cancellationToken);
             return new BrokerOrderSnapshot(clientReference, Required(payload.GrowwOrderId),
                 local?.InstrumentId ?? Guid.Empty, local?.Direction ?? Direction.Buy,
                 local?.RequestedQuantity ?? payload.FilledQuantity, payload.FilledQuantity,
-                priced.Average, MapState(payload.OrderStatus, payload.FilledQuantity,
+                priced.Quantity == payload.FilledQuantity ? priced.Average : null, MapState(payload.OrderStatus, payload.FilledQuantity,
                     local?.RequestedQuantity ?? payload.FilledQuantity),
                 timeProvider.GetUtcNow()) { PricedQuantity = priced.Quantity };
         }

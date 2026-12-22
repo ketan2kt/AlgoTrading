@@ -9,12 +9,11 @@ namespace TradingSystem.Infrastructure.Execution;
 // Independent bounded worker: an Upstox outage must not block management of Groww positions.
 internal sealed class UpstoxAutomaticLiveExecutionService(IServiceScopeFactory scopes, UpstoxBrokerGateway broker,
     IOptions<LiveExecutionOptions> execution, IOptions<UpstoxExecutionOptions> settings,
-    TimeProvider clock, ILogger<AutomaticLiveExecutionService> logger) : BackgroundService
+    TimeProvider clock, ILogger<AutomaticLiveExecutionService> logger, LiveExecutionWakeSignal signal) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!settings.Value.Enabled || !execution.Value.BuildEnabled) return;
-        using var signal = new LiveExecutionWakeSignal();
         using var worker = new AutomaticLiveExecutionService(scopes, broker, signal, execution, clock, logger);
         await worker.StartAsync(stoppingToken);
         try { await Task.Delay(Timeout.Infinite, stoppingToken); }

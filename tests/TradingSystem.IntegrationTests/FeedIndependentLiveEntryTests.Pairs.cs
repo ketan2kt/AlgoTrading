@@ -106,7 +106,10 @@ public sealed partial class FeedIndependentLiveEntryTests
 
         for (var pass = 0; pass < 3; pass++)
         {
-            broker.Snapshot = new([], broker.Positions.Select(p =>
+            broker.Snapshot = new(orders.Values.Where(o => o.ClientReference.StartsWith("LP", StringComparison.Ordinal) &&
+                !(scenario == "held" && o.BrokerOrderId == "stopPE")).Select(o =>
+                new LiveAccountOrder(o.BrokerOrderId, o.ClientReference, symbols[o.InstrumentId], exchange, "NRML",
+                    Direction.Sell, o.RequestedQuantity, o.FilledQuantity, o.State, now, 20)).ToArray(), broker.Positions.Select(p =>
                 new LiveAccountPosition(symbols[p.InstrumentId], exchange, "NRML", p.Quantity)).ToArray(), now);
             await worker.RunCycleAsync(CancellationToken.None);
         }

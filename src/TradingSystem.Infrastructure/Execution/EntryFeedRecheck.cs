@@ -6,7 +6,12 @@ internal sealed class EntryFeedRecheck<T>(TimeProvider clock) where T : class
 {
     private DateTimeOffset close;
     private T? requested;
+    private Action? undoClaim;
     internal T? Retry { get; private set; }
+
+    // Only rewind an in-memory claim, never a decision, durable signal or order.
+    internal void Claim(Action release) => undoClaim = release;
+    internal void Decided() => undoClaim = null;
 
     internal bool Request(DateTimeOffset minuteClose, T context)
     {
@@ -27,9 +32,33 @@ internal sealed class EntryFeedRecheck<T>(TimeProvider clock) where T : class
 
     internal async Task RunAsync(Func<Task> evaluate)
     {
-        await evaluate();
-        if (requested == null || !Current(close)) return;
-        Retry = requested;
-        await evaluate();
+        try
+        {
+            await evaluate();
+            Decided();
+            if (requested == null || !Current(close)) return;
+            Retry = requested;
+            await evaluate();
+        }
+        catch
+        {
+            undoClaim?.Invoke();
+            throw;
+        }
+    }
+}
+
+// Permit the next normal serial evaluation, once, only for a still-current
+// close. A sustained outage cannot turn into a retry loop.
+internal sealed class CandleClaimRecovery
+{
+    private DateTimeOffset? released;
+
+    internal bool TryRelease(DateTimeOffset close, DateTimeOffset now)
+    {
+        if (now < close || now - close >= TimeSpan.FromMinutes(1) ||
+            released.HasValue && released.Value >= close) return false;
+        released = close;
+        return true;
     }
 }

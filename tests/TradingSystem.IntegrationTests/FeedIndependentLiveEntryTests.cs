@@ -281,6 +281,9 @@ public sealed partial class FeedIndependentLiveEntryTests
         public TradingMode Mode => TradingMode.Live;
         public bool UnknownOutcome;
         public bool LoseStopReply;
+        public bool DelayFillPrice;
+        public List<(string Id, int Quantity, decimal Trigger)> Resizes { get; } = [];
+        public bool FailStopVerification;
         public LiveAccountSnapshot? Snapshot;
         public Func<string, BrokerOrderSnapshot?>? Lookup;
         public List<BrokerPositionSnapshot> Positions { get; } = [];
@@ -303,7 +306,7 @@ public sealed partial class FeedIndependentLiveEntryTests
             OnSubmit?.Invoke(request);
             if (UnknownOutcome) throw new BrokerOrderOutcomeUnknownException(request.ClientReference);
             return Task.FromResult(new BrokerOrderSnapshot(request.ClientReference, "order-" + Orders.Count, request.InstrumentId,
-                request.Direction, request.Quantity, request.Quantity, 100, OrderState.Filled, clock.GetUtcNow()));
+                request.Direction, request.Quantity, request.Quantity, DelayFillPrice ? null : 100, OrderState.Filled, clock.GetUtcNow()));
         }
         public Task<BrokerProtectionSnapshot> CreateProtectionAsync(BrokerProtectionRequest request, CancellationToken token)
         {
@@ -320,8 +323,13 @@ public sealed partial class FeedIndependentLiveEntryTests
             (CancelStop ?? throw new NotSupportedException())(id);
             return Task.CompletedTask;
         }
-        public Task<BrokerProtectionSnapshot> ModifyProtectionAsync(string id, int quantity, decimal stopLoss, CancellationToken token) => throw new NotSupportedException();
+        public Task<BrokerProtectionSnapshot> ModifyProtectionAsync(string id, int quantity, decimal stopLoss, CancellationToken token)
+        {
+            Resizes.Add((id, quantity, stopLoss));
+            return ConfirmProtectionAsync(id, quantity, stopLoss, token);
+        }
         public Task<BrokerProtectionSnapshot> ConfirmProtectionAsync(string id, int quantity, decimal stopLoss, CancellationToken token) =>
+            FailStopVerification ? throw new IOException("Broker confirmation missing") :
             Task.FromResult(new BrokerProtectionSnapshot("", id, "TRIGGER_PENDING", quantity, stopLoss, clock.GetUtcNow()));
         public Task<LiveAccountSnapshot> ReadAccountAsync(CancellationToken token) =>
             Task.FromResult(Snapshot ?? throw new IOException("Snapshot unavailable."));

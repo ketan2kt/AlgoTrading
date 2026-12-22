@@ -123,6 +123,7 @@ internal sealed class EfLiveProtectionMonitor(TradingDbContext db,TimeProvider c
         var ack=latest?.First();
         string finding;
         if(i.ExternalReconciliationPending)finding="External exit needs reconciliation";
+        else if(i.HasProtectionWarning)finding="Working stop unverified; check broker immediately";
         else if(i.Status=="ReconciliationRequired")finding="Reconciliation required";
         else if(i.Status=="ResidualProtected" || i.Status=="ProtectedScaleMismatch")finding="Live remainder differs from paper";
         else if(i.Status!="Protected")finding=i.FilledQuantity==0?"Entry outcome pending":"Protection or exit pending";

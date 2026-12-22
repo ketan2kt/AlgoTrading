@@ -195,6 +195,7 @@ public sealed partial class FastPositionProtectionTests
         var (_, option) = await f.AddMarketAsync("sensex");
         f.Observe(option, 130, 129); // Above target, not a guard entry/partial/target decision.
         await f.Markets.ProtectCommittedStopsAsync("sensex", default);
+        await f.AssertWakesAsync(false);
         f.Clock.Now = f.Clock.Now.AddSeconds(1);
         f.Observe(option, 89, 88);
         await f.Markets.ProtectCommittedStopsAsync("sensex", default);
@@ -206,6 +207,7 @@ public sealed partial class FastPositionProtectionTests
         Assert.Equal(120, closed.Target);
         Assert.Equal(0, closed.PartialExitQuantity);
         Assert.Equal("StopLossHit", closed.Status);
+        await f.AssertWakesAsync(true);
         Assert.Empty(await db.LiveExecutionIntents.ToArrayAsync());
         await f.VerifyNoReplayWritesAsync();
     }
@@ -222,6 +224,7 @@ public sealed partial class FastPositionProtectionTests
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var closed = await db.PaperTradeResults.SingleAsync();
         Assert.Equal(102, closed.ExitPrice);
+        await f.AssertWakesAsync(true);
         Assert.Equal("StopLoss", closed.ExitReason);
         Assert.Equal(650, closed.Quantity);
         Assert.Equal(2, f.Journal.Records.Count(x => x.EventType == "OrderFilled"));
@@ -338,6 +341,7 @@ public sealed partial class FastPositionProtectionTests
         public TradingEngineEvidenceRecorder Evidence { get; private set; } = null!;
         public MultiMarketPaperTradingService Markets { get; private set; } = null!;
         public AutomatedPaperTradingService Nifty { get; private set; } = null!;
+        public FailAuditOnce Fault { get; } = new();
         private PostgreSqlContainer? container;
         private readonly string root = Directory.CreateTempSubdirectory("fast-protection-").FullName;
         private PaperBrokerGateway broker = null!;
@@ -366,7 +370,8 @@ public sealed partial class FastPositionProtectionTests
                 .AddSingleton<IGrowwReadOnlyGateway>(new NoNetwork(fetch))
                 .AddSingleton<ITradingLotConfigurationService>(f.Lots)
                 .AddSingleton(Options.Create(new LiveNiftyOptions()))
-                .AddSingleton<IAuditWriter, Audit>().AddDbContext<TradingDbContext>(x => x.UseNpgsql(connection.ConnectionString)).BuildServiceProvider();
+                .AddSingleton<IAuditWriter, Audit>().AddDbContext<TradingDbContext>(x =>
+                    x.UseNpgsql(connection.ConnectionString).AddInterceptors(f.Fault)).BuildServiceProvider();
             var scopes = f.Services.GetRequiredService<IServiceScopeFactory>();
             f.Evidence = new(scopes, f.Clock, NullLogger<TradingEngineEvidenceRecorder>.Instance, new AnalysisEvidenceSpool(f.root));
             f.wake = new();
@@ -378,7 +383,7 @@ public sealed partial class FastPositionProtectionTests
             f.Nifty = new(scopes, f.broker, f.broker, new(f.Clock), options, Options.Create(new MarketDataOptions()), f.Clock,
                 f.Evidence, NullLogger<AutomatedPaperTradingService>.Instance, protectionQuotes: f.Quotes,
                 paperDataSource: f.Services.GetRequiredService<PaperDataSource>(),
-                decisionFeed: f.Services.GetRequiredService<NiftyDecisionFeed>());
+                decisionFeed: f.Services.GetRequiredService<NiftyDecisionFeed>(), liveWake: f.wake);
             await using var scope = f.Services.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<TradingDbContext>().Database.EnsureCreatedAsync();
             return f;
@@ -393,6 +398,14 @@ public sealed partial class FastPositionProtectionTests
                 if (parts.Length == 3 && parts[0] == "EngineEvidence" && parts[2] == "regular") markets.Add(parts[1]);
             }
             return markets;
+        }
+        public async Task AssertWakesAsync(bool expected)
+        {
+            foreach (var brokerName in new[] { "Groww", "Upstox" })
+            {
+                Assert.Equal(expected, await wake.WaitAsync(TimeSpan.Zero, default, brokerName));
+                Assert.False(await wake.WaitAsync(TimeSpan.Zero, default, brokerName));
+            }
         }
         public async Task VerifyRegularIntegrityAsync()
         {

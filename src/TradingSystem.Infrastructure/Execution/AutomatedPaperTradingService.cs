@@ -33,12 +33,13 @@ internal sealed partial class AutomatedPaperTradingService(
     ILogger<AutomatedPaperTradingService> logger,
     PaperDataSource? paperDataSource = null, PositionLifecycleGate? lifecycle = null,
     ProtectionQuoteCache? protectionQuotes = null, PeerTurnVolumeCache? peerVolumes = null,
-    NiftyDecisionFeed? decisionFeed = null) : BackgroundService
+    NiftyDecisionFeed? decisionFeed = null, LiveExecutionWakeSignal? liveWake = null) : BackgroundService
 {
     private readonly PositionLifecycleGate lifecycleGate = lifecycle ?? new();
     private string DataSource => paperDataSource?.Source ?? "Groww";
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private DateTimeOffset? lastEvaluatedCandleUtc;
+    private readonly CandleClaimRecovery candleRecovery = new();
     private readonly EngineCycleTiming cycleTiming = new(TimeProvider.System);
     private Dictionary<string, object?> cycleInputs = [];
     private readonly Dictionary<Guid, decimal> favourablePriceBySignal = [];
@@ -661,7 +662,15 @@ internal sealed partial class AutomatedPaperTradingService(
         // Incomplete inputs are not decisions. Let the next serial wake retry
         // this close; durable signals above still suppress duplicates.
         if (!CurrentClose()) return;
+        var previousClaim = lastEvaluatedCandleUtc;
         lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
+        if (handoff.Retry == null)
+            handoff.Claim(() =>
+            {
+                if (lastEvaluatedCandleUtc == latestCandle.OpenTimeUtc &&
+                    candleRecovery.TryRelease(candleDecisionTime, timeProvider.GetUtcNow()))
+                    lastEvaluatedCandleUtc = previousClaim;
+            });
         var relativeVolume = features.RelativeFuturesVolume;
         cycleTiming.Enter("StrategyEvaluation");
         cycleInputs["relativeFuturesVolume"] = relativeVolume;
@@ -1067,6 +1076,7 @@ internal sealed partial class AutomatedPaperTradingService(
         if (selectedOption is null)
         {
             if (handoff.Retry?.QuoteClaimed == true) return;
+            handoff.Decided();
             await audit.PersistSignalAsync(signal, cancellationToken);
             await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
                 latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
@@ -1095,6 +1105,7 @@ internal sealed partial class AutomatedPaperTradingService(
             Direction.Buy);
         if (duplicateActiveContract)
         {
+            handoff.Decided();
             await audit.PersistSignalAsync(signal, cancellationToken);
             var reason = $"{selectedOption.TradingSymbol} already has an active long paper position; " +
                          "the existing position will continue to be managed instead of adding duplicate exposure.";
@@ -1125,6 +1136,7 @@ internal sealed partial class AutomatedPaperTradingService(
         var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
         if (handoff.Retry?.QuoteClaimed != true)
         {
+            handoff.Decided();
             NiftyQuoteRecovery.Stage(db, signal, selectedOption.InstrumentId);
             await audit.PersistSignalAsync(signal, cancellationToken);
         }
@@ -1624,6 +1636,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 await broker.SubmitAsync(new(addOnReference, open.Entry.InstrumentId,
                     open.Entry.Direction, optionInstrument.LotSize, price), cancellationToken);
                 var addOn = await paperControl.ProcessNextFillAsync(addOnReference, cancellationToken);
+                if (addOn.FilledQuantity > 0) liveWake?.Notify();
                 ownership.Dispose();
                 if (addOn.FilledQuantity > 0)
                     await TracePaperProtectionAsync(researchDb, open.Signal.SignalId, underlyingInstrumentId,
@@ -1735,6 +1748,7 @@ internal sealed partial class AutomatedPaperTradingService(
             await broker.SubmitAsync(new(partialReference, open.Entry.InstrumentId, partialDirection,
                 partialQuantity, price), cancellationToken);
             var partialFill = await paperControl.ProcessNextFillAsync(partialReference, cancellationToken);
+            if (partialFill.FilledQuantity > 0) liveWake?.Notify();
             ownership.Dispose();
             if (partialFill.FilledQuantity > 0)
                 await TracePaperProtectionAsync(researchDb, open.Signal.SignalId, underlyingInstrumentId,
@@ -1800,6 +1814,7 @@ internal sealed partial class AutomatedPaperTradingService(
             exit = await broker.SubmitAsync(new(exitReference, open.Entry.InstrumentId, exitDirection,
                 open.RemainingQuantity, price), cancellationToken);
         if (exit.State != OrderState.Filled) exit = await paperControl.ProcessNextFillAsync(exitReference, cancellationToken);
+        if (exit.State == OrderState.Filled) liveWake?.Notify();
         var grossPnl = (exit.AverageFillPrice!.Value - entryPrice) *
                        open.RemainingQuantity * multiplier;
         if (open.PartialExit?.AverageFillPrice is { } partialPrice)
@@ -2058,6 +2073,7 @@ internal sealed partial class AutomatedPaperTradingService(
             TradingMarketCatalog.Nifty.Code, underlyingInstrumentId, now, outcome, 0m,
             JsonSerializer.Serialize(new { signalId, effectiveStop, remainingQuantity, observedAtUtc = now })));
         await db.SaveChangesAsync(cancellationToken);
+        liveWake?.Notify();
         return effectiveStop;
     }
 

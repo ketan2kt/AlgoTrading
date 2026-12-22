@@ -31,6 +31,7 @@ internal sealed partial class MultiMarketPaperTradingService(
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private readonly ConcurrentDictionary<string, DateTimeOffset> lastEvaluated = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CandleClaimRecovery sensexCandleRecovery = new();
     private DateTimeOffset? lastStaleSensexCandle;
     private readonly ConcurrentDictionary<Guid, decimal> favourablePriceByPosition = new();
     private readonly ConcurrentDictionary<string, bool> degradedManagement = new();
@@ -355,7 +356,24 @@ internal sealed partial class MultiMarketPaperTradingService(
                 closeToEvaluationMs = (long)(evaluation - latest.OpenTimeUtc.AddSeconds(interval)).TotalMilliseconds,
                 streamMinute = streamGeneration.HasValue, source = candleSource,
                 lots = lotConfiguration.ForMarket(market.Code) }, cancellationToken);
+        var hadClaim = lastEvaluated.TryGetValue(market.Code, out var previousClaim);
         lastEvaluated[market.Code] = latest.OpenTimeUtc;
+        if (market == TradingMarketCatalog.Sensex && handoff.Retry == null)
+        {
+            var savedSession = recoverySession;
+            var savedContract = confirmedContract;
+            var savedEngine = recoveryEngine?.CopyConfirmation() ?? recoveryEngine?.CopyBeforeSignal();
+            handoff.Claim(() =>
+            {
+                if (lastEvaluated.GetValueOrDefault(market.Code) != latest.OpenTimeUtc ||
+                    !sensexCandleRecovery.TryRelease(latest.OpenTimeUtc.AddSeconds(interval), timeProvider.GetUtcNow())) return;
+                recoverySession = savedSession;
+                confirmedContract = savedContract;
+                recoveryEngine = savedEngine;
+                if (hadClaim) lastEvaluated[market.Code] = previousClaim;
+                else lastEvaluated.TryRemove(market.Code, out _);
+            });
+        }
         entryTimings[market.Code].Enter("StrategyAndConfirmation");
 
         var lifecycle = market == TradingMarketCatalog.Sensex
@@ -486,6 +504,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                     marketStateV2!.Confidence, s => SensexEntryOpportunityReadiness.Assess(
                         s, priceBars, previousBars, lifecycle!, sensexReference, interval, now));
             }
+            handoff.Decided();
             entryOpportunity = selection.Opportunity;
             decision = new(selection.Candidate.Direction,
                 selection.Candidate.Confidence, selection.Candidate.Strategy,
@@ -1491,7 +1510,15 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
         if (active.Count > 0)
         {
+            var changed = active.Any(p =>
+            {
+                var entry = db.Entry(p);
+                return entry.Property(x => x.StopLoss).IsModified ||
+                    entry.Property(x => x.RemainingQuantity).IsModified ||
+                    entry.Property(x => x.Status).IsModified;
+            });
             await db.SaveChangesAsync(cancellationToken);
+            if (changed) liveWakeSignal.Notify();
         }
     }
 

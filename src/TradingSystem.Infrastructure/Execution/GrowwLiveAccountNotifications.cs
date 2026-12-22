@@ -42,7 +42,7 @@ internal sealed partial class GrowwLiveAccountNotifications(IServiceScopeFactory
             {
                 // Never log socket JWTs, account subjects or response bodies.
                 AccountNotificationsUnavailable(logger);
-                wake.Notify();
+                wake.NotifyGroww();
                 failures = Math.Min(failures + 1, 5);
                 await Task.Delay(TimeSpan.FromSeconds(Math.Min(60, 5 * (1 << failures))), clock, stoppingToken);
             }
@@ -81,14 +81,14 @@ internal sealed partial class GrowwLiveAccountNotifications(IServiceScopeFactory
             Url = "wss://socket-api.groww.in", Name = "sarthi-live-account",
             AuthOpts = new NatsAuthOpts { Jwt = jwt, Seed = key.GetSeed() }
         });
-        connection.ConnectionDisconnected += (_, _) => { wake.Notify(); lifetime.Cancel(); return ValueTask.CompletedTask; };
-        connection.MessageDropped += (_, _) => { wake.Notify(); lifetime.Cancel(); return ValueTask.CompletedTask; };
+        connection.ConnectionDisconnected += (_, _) => { wake.NotifyGroww(); lifetime.Cancel(); return ValueTask.CompletedTask; };
+        connection.MessageDropped += (_, _) => { wake.NotifyGroww(); lifetime.Cancel(); return ValueTask.CompletedTask; };
         await using var orders = await connection.SubscribeCoreAsync<byte[]>(subjects[0], cancellationToken: lifetime.Token);
         await using var positions = await connection.SubscribeCoreAsync<byte[]>(subjects[1], cancellationToken: lifetime.Token);
         var readers = new[] { ReadAsync(orders, lifetime.Token), ReadAsync(positions, lifetime.Token) };
         try
         {
-            wake.Notify(); // Reconcile all changes missed while disconnected.
+            wake.NotifyGroww(); // Reconcile all changes missed while disconnected.
             while (!lifetime.IsCancellationRequested)
             {
                 var delay = Task.Delay(TimeSpan.FromSeconds(30), clock, lifetime.Token);
@@ -116,7 +116,7 @@ internal sealed partial class GrowwLiveAccountNotifications(IServiceScopeFactory
             {
                 if (clock.GetUtcNow() - lastAccountWake < TimeSpan.FromSeconds(2)) continue;
                 lastAccountWake = clock.GetUtcNow();
-                wake.Notify();
+                wake.NotifyGroww();
             }
         }
     }

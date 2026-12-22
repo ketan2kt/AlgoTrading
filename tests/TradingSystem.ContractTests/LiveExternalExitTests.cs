@@ -9,10 +9,10 @@ namespace TradingSystem.ContractTests;
 public sealed class LiveExternalExitTests
 {
     private static readonly DateTimeOffset At = new(2026, 11, 23, 4, 0, 0, TimeSpan.Zero);
-    private static readonly HashSet<string> References = ["LE12345678", "LP12345678"];
+    private static readonly HashSet<string> References = ["LE12345678", "LP1234567800000000"];
     private static LiveExecutionIntent Intent(string market = "NIFTY")
     {
-        var i = new LiveExecutionIntent(Guid.NewGuid(), "NIFTY", Guid.NewGuid(), market,
+        var i = new LiveExecutionIntent(Guid.Parse("12345678-0000-0000-0000-000000000000"), "NIFTY", Guid.NewGuid(), market,
             Guid.NewGuid(), Direction.Buy, 100, 100, 90, 120, "LE12345678", At);
         i.Submitted("entry", At); i.Filled(100, 100); i.Protected("stop", At);
         return i;
@@ -20,7 +20,7 @@ public sealed class LiveExternalExitTests
     private static LiveAccountSnapshot Snapshot(int external, int held, int stopSize = 100,
         OrderState stopState = OrderState.BrokerAcknowledged) => new([
             new("entry", "LE12345678", "OPT", "NSE", "NRML", Direction.Buy, 100, 100, OrderState.Filled, At),
-            new("stop", "LP12345678", "OPT", "NSE", "NRML", Direction.Sell, stopSize, 0, stopState, At, 90),
+            new("stop", "LP1234567800000000", "OPT", "NSE", "NRML", Direction.Sell, stopSize, 0, stopState, At, 90),
             new("manual", "", "OPT", "NSE", "NRML", Direction.Sell, external, external, OrderState.Filled, At.AddMinutes(1))
         ], [new("OPT", "NSE", "NRML", held)], At.AddMinutes(2));
 

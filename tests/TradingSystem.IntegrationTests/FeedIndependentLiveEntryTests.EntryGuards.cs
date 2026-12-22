@@ -26,7 +26,7 @@ public sealed partial class FeedIndependentLiveEntryTests
         foreach (var route in new[] { "Groww", "Upstox" })
         {
             var connection = new NpgsqlConnectionStringBuilder(local ?? container!.GetConnectionString())
-                { Database = "guards_" + Guid.NewGuid().ToString("N"), Pooling = false };
+                { Database = "guards_" + Guid.NewGuid().ToString("N"), Pooling = true, MaxPoolSize = 4 };
             await CheckEntryGuardsAsync(connection.ConnectionString, market, route);
         }
     }
@@ -131,7 +131,7 @@ public sealed partial class FeedIndependentLiveEntryTests
         foreach (var source in new[] { "Groww", "Upstox" })
         foreach (var scenario in new[] { "partial-before", "partial-during", "close", "trail", "stale", "future",
                      "bid-at-stop", "last-below-stop", "depth", "slow-route", "disarm", "valid", "addon",
-                     "slow-broker", "partial-at-broker" })
+                     "slow-broker", "partial-at-broker", "filled-no-price" })
         {
             var events = market == "NIFTY";
             if (!events && scenario == "addon") continue;
@@ -180,8 +180,10 @@ public sealed partial class FeedIndependentLiveEntryTests
                 }
                 await db.SaveChangesAsync();
             };
+            broker.DelayFillPrice = scenario == "filled-no-price";
             await worker.SubmitAndProtectAsync(db, intent, CancellationToken.None);
-            var valid = scenario == "valid";
+            var valid = scenario is "valid" or "filled-no-price";
+            if (broker.DelayFillPrice) Assert.Contains("price is unavailable", intent.LastError);
             Assert.True(intent.Status == (valid ? "Protected" : "Rejected"),
                 $"{market}/{route}/{source}/{scenario}: {intent.Status} {intent.LastError}");
             Assert.Equal(before + (valid ? 1 : 0), broker.Orders.Count);

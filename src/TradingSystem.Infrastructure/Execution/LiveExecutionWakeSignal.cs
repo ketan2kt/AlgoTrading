@@ -6,16 +6,29 @@ namespace TradingSystem.Infrastructure.Execution;
 /// </summary>
 internal sealed class LiveExecutionWakeSignal : IDisposable
 {
-    private readonly SemaphoreSlim signal = new(0, 1);
+    private readonly SemaphoreSlim groww = new(0, 1);
+    private readonly SemaphoreSlim upstox = new(0, 1);
 
     public void Notify()
+    {
+        NotifyGroww();
+        Release(upstox);
+    }
+
+    public void NotifyGroww() => Release(groww);
+
+    private static void Release(SemaphoreSlim signal)
     {
         try { signal.Release(); }
         catch (SemaphoreFullException) { } // multiple paper legs share one wake-up
     }
 
-    public Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
-        signal.WaitAsync(timeout, cancellationToken);
+    public Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken, string broker = "Groww") =>
+        (broker == "Upstox" ? upstox : groww).WaitAsync(timeout, cancellationToken);
 
-    public void Dispose() => signal.Dispose();
+    public void Dispose()
+    {
+        groww.Dispose();
+        upstox.Dispose();
+    }
 }

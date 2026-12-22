@@ -35,7 +35,7 @@ internal static class StopComparison
             if (outcome is "LiveExecution:BrokerStopFilled" or "LiveExecution:BrokerStopFilledBeforePaperExit")
                 points.Add(new(id,Timestamp(details,"UpdatedAtUtc") ?? at,Kind.Fill,Num(details,"AverageFillPrice"),
                     Size(details,"FilledQuantity"),Text(details,"BrokerOrderId")));
-            if (outcome == "LiveExecution:ReconciliationRequired")
+            if (outcome is "LiveExecution:ReconciliationRequired" or "LiveExecution:WorkingStopUnverified")
                 points.Add(new(id,at,Kind.Uncertain,null,null));
             return points;
 

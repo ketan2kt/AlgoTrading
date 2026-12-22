@@ -1,0 +1,15 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "One retry for a current minute interrupted before a decision. Keep completed signals, confirmations, strategy thresholds, lot sizes, risk limits and stop levels. Wake broker workers after commits, protect confirmed quantities before price reconciliation, verify owned protection and prioritize actual remaining exposure over stale scaling. Timing can change. No profitability claim.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/CommittedLifecycleTests.cs",
+    "tests/TradingSystem.ContractTests/LiveExternalExitTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.cs",
+    "tests/TradingSystem.IntegrationTests/FeedIndependentLiveEntryTests.Lifecycle.cs",
+    "tests/TradingSystem.IntegrationTests/FeedIndependentLiveEntryTests.EntryGuards.cs"
+  ]
+}

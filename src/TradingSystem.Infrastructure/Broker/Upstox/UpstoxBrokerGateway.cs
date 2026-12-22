@@ -75,7 +75,16 @@ internal sealed class UpstoxBrokerGateway(UpstoxExecutionHttp http, UpstoxPaperD
         await RequireOwnedReferenceAsync(reference, instrument.Id, token);
         RequireOrderIdentity(row, reference, instrument);
         var qty = Integer(row, "quantity"); var filled = Integer(row, "filled_quantity");
-        var fills = await FillsAsync(Text(row, "order_id"), Side(row), filled, token);
+        var side = Side(row);
+        var id = Text(row, "order_id");
+        var fills = side == Direction.Buy && filled > 0
+            ? await ExecutionFillPrice.ReadAsync(ReadAsync, token)
+            : await ReadAsync(token);
+        async Task<(decimal? Average, int Quantity)> ReadAsync(CancellationToken ct)
+        {
+            var priced = await FillsAsync(id, side, filled, ct);
+            return (priced.Average, priced.Quantity);
+        }
         if (fills.Quantity > filled) throw new InvalidDataException("Upstox fills exceed order status; retry read reconciliation.");
         return new(reference, Text(row, "order_id"), instrument.Id, Side(row), qty, filled,
             fills.Quantity == filled && filled > 0 ? fills.Average : null,

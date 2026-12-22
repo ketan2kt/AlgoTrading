@@ -216,6 +216,16 @@ public sealed class LiveExecutionIntent : MutableEntity
 
     public void RecordExitUncertainty(string reason) => LastError = reason;
 
+    private const string StopWarning = "Working stop unverified; check broker immediately. ";
+    public bool HasProtectionWarning => LastError?.StartsWith(StopWarning, StringComparison.Ordinal) == true;
+
+    public void SetProtectionWarning(bool missing)
+    {
+        if (missing == HasProtectionWarning) return;
+        if (missing) LastError = StopWarning + LastError;
+        else LastError = LastError!.Length == StopWarning.Length ? null : LastError[StopWarning.Length..];
+    }
+
     public void RetainProtectedRemainder(string reason)
     {
         if (FilledQuantity <= 0 || ProtectionId is null) throw new InvalidOperationException("Missing managed protection.");

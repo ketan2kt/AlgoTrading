@@ -6,8 +6,9 @@ public interface ILiveExecutionBrokerGateway : IBrokerGateway, ILiveBrokerProtec
     string Broker { get; }
     string Account { get; }
     decimal ProtectionLimit(decimal stopLoss);
-    // For fresh buys only. After idempotency lookups and rate limiting, run
-    // the guard immediately before sending. Never block exits or protection.
+    // After idempotency lookups and rate limiting, run the specified guard
+    // immediately before sending. Only fresh buys use entry admission; exits
+    // use this boundary to journal the sale and coordinate the existing stop.
     Task<BrokerOrderSnapshot> SubmitEntryAsync(BrokerOrderRequest request,
         Func<CancellationToken, Task> beforeSend, CancellationToken cancellationToken);
     new Task CancelProtectionAsync(string brokerProtectionId, CancellationToken cancellationToken);

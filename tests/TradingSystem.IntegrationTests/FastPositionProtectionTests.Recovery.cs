@@ -53,6 +53,10 @@ public sealed partial class FastPositionProtectionTests
     }
 
     [DockerFact]
+    public Task SensexRestoresBothDirectionsAfterPreDecisionWriteTimeout() =>
+        CheckRecoveryAsync([(1, "failedSave"), (-1, "failedSave")]);
+
+    [DockerFact]
     public Task SensexRecoveryWaitsForComparisonBarsOnBothSides() =>
         CheckRecoveryAsync([(1, "waitComparison"), (-1, "waitComparison")]);
 
@@ -149,6 +153,14 @@ public sealed partial class FastPositionProtectionTests
             }
             await db.SaveChangesAsync();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if (scenario == "failedSave")
+            {
+                f.Fault.Outcome = "SensexSetupLifecycle";
+                await Assert.ThrowsAsync<TimeoutException>(() =>
+                    f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token));
+                Assert.Null(f.Fault.Outcome);
+                Assert.Empty(await db.MarketPaperPositions.ToListAsync());
+            }
             if (scenario == "waitCash")
             {
                 await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);

@@ -43,7 +43,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                 LogCycleFailed(logger, exception);
             }
             await wakeSignal.WaitAsync(TimeSpan.FromSeconds(options.Value.PollIntervalSeconds),
-                stoppingToken);
+                stoppingToken, broker.Broker);
         }
     }
 
@@ -285,7 +285,8 @@ internal sealed partial class AutomaticLiveExecutionService(
                 MirroredAddOnQuantity: 0, FilledQuantity: > 0 } && leg.FilledQuantity < leg.Quantity;
 
         List<(LiveExecutionIntent, decimal)> exits = [];
-        if (intent.ExternalReconciliationPending || other?.Intent.ExternalReconciliationPending == true ||
+        if (intent.ExternalReconciliationPending || intent.HasProtectionWarning ||
+            other?.Intent.ExternalReconciliationPending == true || other?.Intent.HasProtectionWarning == true ||
             !submissionMismatch && !FailedEntry(intent) && (other is null || !FailedEntry(other.Intent))) return exits;
         if (intent.Status == "Protected") exits.Add((intent, source.CurrentPrice));
         if (other?.Intent.Status == "Protected") exits.Add((other.Intent, other.CurrentPrice));
@@ -306,7 +307,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             if (intent.IsSwing) continue; // separate swing lifecycle owns stop rollover and exact-remaining exits
             try
             {
-                if (intent.ExternalReconciliationPending) continue;
+                if (intent.ExternalReconciliationPending || intent.HasProtectionWarning) continue;
                 if (intent.Status == "PartialProtectionResizing")
                     await RestoreUnsentPartialProtectionAsync(db, intent, cancellationToken);
                 else if (intent.Status is "ResidualStopSubmitting" or "ResidualProtected")
@@ -478,6 +479,11 @@ internal sealed partial class AutomaticLiveExecutionService(
                 return;
             }
         }
+        if (source.Status != "Active" && intent.Status != "PartialSubmitting")
+        {
+            await MirrorFinalExitAsync(db, intent, source.CurrentPrice, cancellationToken);
+            return;
+        }
         if (source.RemainingQuantity > source.Quantity ||
             (source.Status == "Active" && source.RemainingQuantity <= 0))
             throw new InvalidOperationException("The paper position has invalid remaining quantity.");
@@ -500,15 +506,29 @@ internal sealed partial class AutomaticLiveExecutionService(
         LiveExecutionIntent intent, CancellationToken cancellationToken)
     {
         var prefix = intent.SourceId.ToString("N");
+        var exit = await ReadPaperActionAsync(db, prefix + "-EXIT", cancellationToken);
+        if (exit.Quantity > 0 && intent.Status is not ("AddOnSubmitting" or "PartialSubmitting"))
+        {
+            await MirrorFinalExitAsync(db, intent, exit.Price, cancellationToken);
+            return;
+        }
+        var partial = await ReadPaperActionAsync(db, prefix + "-PARTIAL", cancellationToken);
         var addOn = await ReadPaperActionAsync(db, prefix + "-ADDON", cancellationToken);
         var unmirroredAddOn = addOn.Quantity - intent.MirroredAddOnQuantity;
         if (unmirroredAddOn < 0)
             throw new InvalidOperationException("The paper add-on cannot be reconciled safely.");
-        if (intent.ExternalExitQuantity == 0 && unmirroredAddOn > 0 && intent.Status != "ProtectedScaleMismatch")
+        if (intent.ExternalExitQuantity == 0 && unmirroredAddOn > 0 &&
+            (intent.Status == "AddOnSubmitting" || intent.Status == "Protected" && partial.Quantity == 0))
             await MirrorAddOnAsync(db, intent, unmirroredAddOn, addOn.Price,
                 cancellationToken);
         if (intent.ExternalReconciliationPending) return;
-        var partial = await ReadPaperActionAsync(db, prefix + "-PARTIAL", cancellationToken);
+        exit = await ReadPaperActionAsync(db, prefix + "-EXIT", cancellationToken);
+        if (exit.Quantity > 0 && intent.Status != "PartialSubmitting")
+        {
+            await MirrorFinalExitAsync(db, intent, exit.Price, cancellationToken);
+            return;
+        }
+        partial = await ReadPaperActionAsync(db, prefix + "-PARTIAL", cancellationToken);
         var unmirroredPartial = partial.Quantity - intent.MirroredPartialExitQuantity;
         if (intent.ExternalExitQuantity == 0 && intent.Status != "ProtectedScaleMismatch" && (unmirroredPartial < 0 || unmirroredPartial >= intent.FilledQuantity))
             throw new InvalidOperationException("The paper partial exit cannot be reconciled safely.");
@@ -516,7 +536,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             await MirrorPartialExitAsync(db, intent, unmirroredPartial, partial.Price,
                 cancellationToken);
         if (intent.Status == "ReconciliationRequired" || intent.ExternalReconciliationPending) return;
-        var exit = await ReadPaperActionAsync(db, prefix + "-EXIT", cancellationToken);
+        exit = await ReadPaperActionAsync(db, prefix + "-EXIT", cancellationToken);
         if (exit.Quantity > 0)
         {
             await MirrorFinalExitAsync(db, intent, exit.Price, cancellationToken);
@@ -579,6 +599,20 @@ internal sealed partial class AutomaticLiveExecutionService(
 
     internal readonly record struct PaperAction(int Quantity, decimal Price);
 
+    private sealed class ScaleWithdrawnException : Exception;
+
+    private static async Task<bool> ScalingExpiredAsync(TradingDbContext db, LiveExecutionIntent intent,
+        bool adding, CancellationToken token)
+    {
+        if (intent.SourceType == "MARKET_POSITION")
+            return !await db.MarketPaperPositions.AsNoTracking()
+                .AnyAsync(p => p.Id == intent.SourceId && p.Status == "Active", token);
+        var exit = $"{intent.SourceId:N}-EXIT";
+        var partial = $"{intent.SourceId:N}-PARTIAL";
+        return await db.PaperBrokerEvents.AsNoTracking().AnyAsync(e => e.EventType == "OrderFilled" &&
+            (e.ClientReference == exit || adding && e.ClientReference == partial), token);
+    }
+
     private async Task MirrorAddOnAsync(TradingDbContext db, LiveExecutionIntent intent,
         int paperQuantity, decimal paperPrice, CancellationToken cancellationToken)
     {
@@ -590,14 +624,20 @@ internal sealed partial class AutomaticLiveExecutionService(
             !await ConfirmUnchangedExposureAsync(db, intent, cancellationToken)) return;
         if (intent.Status == "AddOnSubmitting" && prior is null)
             throw new BrokerOrderOutcomeUnknownException(reference);
-        if (intent.Status == "Protected")
+        async Task ReserveAsync(CancellationToken token)
         {
+            if (await ScalingExpiredAsync(db, intent, true, token)) throw new ScaleWithdrawnException();
             intent.BeginScaleAction("AddOnSubmitting");
-            await db.SaveChangesAsync(cancellationToken);
+            await db.SaveChangesAsync(token);
         }
-        var action = prior is null ? await SubmitPaperActionAsync(intent, instrument, Direction.Buy,
-            paperQuantity, paperPrice, reference, cancellationToken) :
-            await SettleActionAsync(prior, reference, paperQuantity, cancellationToken);
+        BrokerOrderSnapshot action;
+        try
+        {
+            action = prior is null ? await SubmitPaperActionAsync(intent, instrument, Direction.Buy,
+                paperQuantity, paperPrice, reference, cancellationToken, ReserveAsync) :
+                await SettleActionAsync(prior, reference, paperQuantity, cancellationToken);
+        }
+        catch (ScaleWithdrawnException) { return; }
         if (action.FilledQuantity <= 0)
         {
             var restored = await broker.ConfirmProtectionAsync(intent.ProtectionId!, intent.FilledQuantity, intent.StopLoss, cancellationToken);
@@ -624,6 +664,8 @@ internal sealed partial class AutomaticLiveExecutionService(
             throw new InvalidOperationException("The paper partial is incompatible with live exposure.");
         var reference = Reference("LQ", intent.SourceId);
         var existingAction = await broker.GetOrderAsync(reference, cancellationToken);
+        if (existingAction == null && intent.Status == "PartialSubmitting")
+            existingAction = await ReadReservedSaleAsync(db, intent, reference, paperQuantity, cancellationToken);
         if (existingAction is null &&
             await AvailableManagedQuantityAsync(db, intent, cancellationToken) < intent.FilledQuantity)
         {
@@ -643,19 +685,25 @@ internal sealed partial class AutomaticLiveExecutionService(
         if (intent.Status == "PartialSubmitting" && existingAction is null)
             throw new BrokerOrderOutcomeUnknownException(reference);
         BrokerProtectionSnapshot? reserved = null;
-        if (existingAction is null)
+        async Task ReserveAsync(CancellationToken token)
         {
+            if (await ScalingExpiredAsync(db, intent, false, token)) throw new ScaleWithdrawnException();
             // Persist before reducing protection. A crash in this phase proves
             // no sell was sent and restart recovery restores the full stop.
             reserved = await PreparePartialProtectionAsync(intent, paperQuantity,
                 async () => { await db.SaveChangesAsync(cancellationToken); },
                 quantity => broker.ModifyProtectionAsync(intent.ProtectionId!, quantity, intent.StopLoss, cancellationToken),
                 () => RestoreUnsentPartialProtectionAsync(db, intent, cancellationToken));
-            if (reserved is null) return; // Partial skipped; actual position re-protected.
+            if (reserved is null) throw new ScaleWithdrawnException();
         }
-        var action = existingAction is null ? await SubmitPaperActionAsync(intent, instrument, Direction.Sell,
-            paperQuantity, paperPrice, reference, cancellationToken) :
-            await SettleActionAsync(existingAction, reference, paperQuantity, cancellationToken);
+        BrokerOrderSnapshot action;
+        try
+        {
+            action = existingAction is null ? await SubmitPaperActionAsync(intent, instrument, Direction.Sell,
+                paperQuantity, paperPrice, reference, cancellationToken, ReserveAsync) :
+                await SettleActionAsync(existingAction, reference, paperQuantity, cancellationToken);
+        }
+        catch (ScaleWithdrawnException) { return; }
         if (action.FilledQuantity <= 0)
         {
             var restored = await broker.ModifyProtectionAsync(intent.ProtectionId!, intent.FilledQuantity,
@@ -785,9 +833,13 @@ internal sealed partial class AutomaticLiveExecutionService(
         }
         var finalReference = Reference("LX", intent.SourceId);
         var priorExit = await broker.GetOrderAsync(finalReference, cancellationToken);
+        if (priorExit == null && intent.Status == "FinalSellSubmitting")
+            priorExit = await ReadReservedSaleAsync(db, intent, finalReference, intent.FilledQuantity, cancellationToken);
         var protectionReference = ProtectionReference(intent);
         var stop = await broker.GetOrderAsync(protectionReference, cancellationToken)
                    ?? throw new BrokerOrderOutcomeUnknownException(protectionReference);
+        if (stop.BrokerOrderId != intent.ProtectionId || stop.ClientReference != protectionReference)
+            throw new BrokerOrderOutcomeUnknownException(protectionReference);
         if (HasConflictingExitFills(priorExit, stop))
             throw new InvalidOperationException(
                 "Both broker exit and stop report fills; reconcile potential over-exit.");
@@ -830,27 +882,32 @@ internal sealed partial class AutomaticLiveExecutionService(
             throw new InvalidOperationException("Broker exposure is smaller than the paper exit.");
         var instrument = await db.Instruments.AsNoTracking().SingleAsync(value =>
             value.Id == intent.InstrumentId, cancellationToken);
-        if (stop.State is not OrderState.Cancelled)
+        async Task ReserveSaleAsync(CancellationToken token)
         {
-            if (stop.State is not (OrderState.BrokerAcknowledged or OrderState.PartiallyFilled))
-                throw new InvalidOperationException("The broker stop is not cancellable for a paper exit.");
-            await broker.CancelProtectionAsync(intent.ProtectionId!, cancellationToken);
-            stop = await broker.GetOrderAsync(protectionReference, cancellationToken)
-                   ?? throw new BrokerOrderOutcomeUnknownException(protectionReference);
-            if (stop.State != OrderState.Cancelled || stop.FilledQuantity > 0)
-                throw new BrokerOrderOutcomeUnknownException(protectionReference);
+            if (stop.State != OrderState.Cancelled)
+            {
+                if (stop.State is not (OrderState.BrokerAcknowledged or OrderState.PartiallyFilled))
+                    throw new InvalidOperationException("The broker stop is not cancellable for a paper exit.");
+                await broker.CancelProtectionAsync(intent.ProtectionId!, token);
+                var cancelled = await broker.GetOrderAsync(protectionReference, token);
+                if (cancelled is not { State: OrderState.Cancelled, FilledQuantity: 0 } ||
+                    cancelled.BrokerOrderId != intent.ProtectionId || cancelled.ClientReference != protectionReference)
+                    throw new BrokerOrderOutcomeUnknownException(protectionReference);
+            }
+            intent.BeginFinalSell();
+            await db.SaveChangesAsync(token);
         }
         // The stop is definitively cancelled before a full sell. A late broker
         // stop fill cannot combine with this order to create a short position.
         BrokerOrderSnapshot action;
+        if (priorExit is not null && stop.State != OrderState.Cancelled)
+            throw new BrokerOrderOutcomeUnknownException(protectionReference);
         if (priorExit is not null)
             action = await SettleActionAsync(priorExit, finalReference, intent.FilledQuantity, cancellationToken);
         else
         {
-            intent.BeginFinalSell();
-            await db.SaveChangesAsync(cancellationToken);
             action = await SubmitPaperActionAsync(intent, instrument, Direction.Sell,
-                intent.FilledQuantity, paperPrice, finalReference, cancellationToken);
+                intent.FilledQuantity, paperPrice, finalReference, cancellationToken, ReserveSaleAsync);
         }
         if (!IsConfirmedFinalFill(action, intent.FilledQuantity))
         {
@@ -931,15 +988,17 @@ internal sealed partial class AutomaticLiveExecutionService(
 
     private async Task<BrokerOrderSnapshot> SubmitPaperActionAsync(LiveExecutionIntent intent,
         Instrument instrument, Direction direction, int quantity, decimal paperPrice,
-        string clientReference, CancellationToken cancellationToken)
+        string clientReference, CancellationToken cancellationToken, Func<CancellationToken, Task>? beforeSend = null)
     {
         if (quantity <= 0 || instrument.LotSize <= 0 || quantity % instrument.LotSize != 0 || paperPrice <= 0)
             throw new InvalidOperationException("A paper action has invalid price or quantity.");
         var price = DirectionalLimitPrice(direction, paperPrice);
-        var order = await broker.SubmitAsync(new BrokerOrderRequest(clientReference,
+        var request = new BrokerOrderRequest(clientReference,
             intent.InstrumentId, direction, quantity, price,
             TradingSymbol: instrument.TradingSymbol, Exchange: instrument.Exchange,
-            Segment: "FNO", Product: "NRML", OrderType: "LIMIT"), cancellationToken);
+            Segment: "FNO", Product: "NRML", OrderType: "LIMIT");
+        var order = beforeSend == null ? await broker.SubmitAsync(request, cancellationToken) :
+            await broker.SubmitEntryAsync(request, beforeSend, cancellationToken);
         return await SettleActionAsync(order, clientReference, quantity, cancellationToken);
     }
 
@@ -1318,7 +1377,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                 await db.SaveChangesAsync(cancellationToken);
             }
             for (var attempt = 0; attempt < 20 &&
-                     (order.FilledQuantity == 0 || recovered is null && order.AverageFillPrice is null) && order.State is not
+                     order.FilledQuantity == 0 && order.State is not
                      (OrderState.Cancelled or OrderState.RejectedByBroker or
                       OrderState.ReconciliationRequired); attempt++)
             {
@@ -1407,7 +1466,6 @@ internal sealed partial class AutomaticLiveExecutionService(
 
             void CheckRecoveredOrder(BrokerOrderSnapshot snapshot)
             {
-                if (recovered is null) return;
                 if (intent.ProtectionId is not null || intent.ExternalReconciliationPending ||
                     string.IsNullOrWhiteSpace(snapshot.BrokerOrderId) ||
                     intent.BrokerOrderId is not null && snapshot.BrokerOrderId != intent.BrokerOrderId ||
