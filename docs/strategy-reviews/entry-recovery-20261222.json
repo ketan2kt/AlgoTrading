@@ -1,0 +1,14 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Hero Zero publishes both committed legs immediately, prioritises existing basket management over entry configuration and preserves exit latches when contract data is missing. A Nifty sizing read may retry once before any submission when still valid. Sensex waits for missing closing data in tracked strike comparisons on the same side. No changes to scoring, stops, risk thresholds, lot values, protection formulas or order routing. No financial outcome asserted.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.HeroZero.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ]
+}

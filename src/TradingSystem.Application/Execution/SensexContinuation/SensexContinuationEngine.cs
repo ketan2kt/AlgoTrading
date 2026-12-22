@@ -210,7 +210,8 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
             count++;total+=p.High-p.Low;
         }
         if(count<9||total<=count)return null;
-        var selected = RecoveryStrike.Select(d, r, w, strike);
+        var selected = RecoveryStrike.Select(d, r, w, strike, out var incomplete);
+        if (incomplete) WaitingForStrike = true;
         if (selected is null) return null;
         watching=new(open.AddMinutes(r),session.AddDays(d.DaysToExpiry),r,s,strike,path[r-1].Close,total/count,tick)
         {

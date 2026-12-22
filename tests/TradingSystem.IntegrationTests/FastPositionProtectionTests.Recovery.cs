@@ -53,9 +53,12 @@ public sealed partial class FastPositionProtectionTests
     }
 
     [DockerFact]
-    public async Task SensexRecoveryCreatesOnlyTheReboundedContractInTheRegularLedger()
-    {
-        foreach (var (side, scenario) in new[]
+    public Task SensexRecoveryWaitsForComparisonBarsOnBothSides() =>
+        CheckRecoveryAsync([(1, "waitComparison"), (-1, "waitComparison")]);
+
+    [DockerFact]
+    public Task SensexRecoveryCreatesOnlyTheReboundedContractInTheRegularLedger() =>
+        CheckRecoveryAsync(new[]
             { (1, "regular"), (-1, "regular"), (1, "noPrior"), (-1, "replace"),
               (1, "late"), (-1, "late"), (-1, "between"), (1, "between"),
               (1, "quote"), (-1, "quote"), (1, "final"), (-1, "final"), (1, "peer"),
@@ -66,10 +69,14 @@ public sealed partial class FastPositionProtectionTests
         (1, "waitCash"), (-1, "waitCash"), (1, "waitLeaders"), (-1, "waitLeaders"),
         (1, "waitOrigin"), (-1, "waitOrigin"), (1, "kill"), (-1, "kill"),
         (1, "waitPreferred"), (-1, "waitPreferred"),
-        (1, "killDuringWatch"), (-1, "killDuringWatch") })
+        (1, "killDuringWatch"), (-1, "killDuringWatch") });
+
+    private static async Task CheckRecoveryAsync((int Side, string Scenario)[] scenarios)
+    {
+        foreach (var (side, scenario) in scenarios)
         {
-            var awaitingStrike = scenario is "waitOrigin" or "waitPreferred";
-            var firstSame = awaitingStrike || scenario is "firstSame" or "kill" or "killDuringWatch";
+            var awaitingStrike = scenario is "waitOrigin" or "waitPreferred" or "waitComparison";
+            var firstSame = scenario is "waitOrigin" or "waitPreferred" or "firstSame" or "kill" or "killDuringWatch";
             var includePrevious = scenario != "noPrior";
             var replace = scenario == "replace";
             var delayed = scenario == "late";
@@ -136,6 +143,7 @@ public sealed partial class FastPositionProtectionTests
                     feed.Bar(b.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, volume, 12000));
                 if (scenario == "waitOrigin" && i == 29 && b.SignedStrike == side*80000-100) continue;
                     if (scenario == "waitPreferred" && i == 29 && b.SignedStrike == side*80000-300) continue;
+                    if (scenario == "waitComparison" && i == 29 && b.SignedStrike == side*80000-200) continue;
                 feed.Bar(b.Key, stamp, stamp.AddMinutes(1), new(c-1, c+10, c-10, c, volume, 12000));
                 }
             }
@@ -158,14 +166,16 @@ public sealed partial class FastPositionProtectionTests
             var target = bindings.Single(b => b.SignedStrike == side*80000-300);
             var selected = bindings.Single(b => b.SignedStrike == side*80000-200);
             var earlySwitch = scenario is "firstSwitch" or "firstExpired";
-            var newStrike = scenario == "firstSelected" || earlySwitch && side == 1;
+            var newStrike = scenario == "firstSelected" || (earlySwitch || scenario == "waitComparison") && side == 1;
             if (awaitingStrike)
             {
                 f.Clock.Now = now.AddSeconds(5);
                 await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
                 Assert.False(await db.MarketPaperPositions.AnyAsync());
                 var origin = bindings.Single(b => b.SignedStrike == side*80000-100);
-                if (scenario == "waitPreferred")
+                if (scenario == "waitComparison")
+                    feed.Bar(selected.Key, now.AddMinutes(-1), f.Clock.Now, new(1599,1610,1590,1600,1400,12000));
+                else if (scenario == "waitPreferred")
                     feed.Bar(target.Key, now.AddMinutes(-1), f.Clock.Now, new(1649,1660,1640,1650,1400,12000));
                 else feed.Bar(origin.Key, now.AddMinutes(-1), f.Clock.Now, new(1549,1560,1540,1550,150,12000));
             }
@@ -175,7 +185,7 @@ public sealed partial class FastPositionProtectionTests
                 // the signal. Its old offer must never fill the initial opportunity.
                 foreach (var (ms, price) in new[] { (110,1600m), (620,1594m), (newStrike ? 1300 : 950,1597m) })
                 {
-                    var at = now.AddMilliseconds(ms + (delayed ? 2521 : 0));
+                    var at = now.AddMilliseconds(ms + (awaitingStrike ? 5000 : delayed ? 2521 : 0));
                     feed.Print(selected.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
                         price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
                 }
@@ -186,7 +196,7 @@ public sealed partial class FastPositionProtectionTests
                 feed.Print(target.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
                     price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
             }
-            if (newStrike) f.Clock.Now = now.AddMilliseconds(1300);
+            if (newStrike) f.Clock.Now = now.AddMilliseconds(awaitingStrike ? 6300 : 1300);
             if (scenario is "kill" or "killDuringWatch")
             {
                 Task? running = null;

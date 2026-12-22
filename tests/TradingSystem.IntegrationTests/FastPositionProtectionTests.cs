@@ -108,6 +108,7 @@ public sealed partial class FastPositionProtectionTests
         public int BlockedCall;
         private int calls;
         internal int ReadCount => Volatile.Read(ref calls);
+        public Func<CancellationToken, Task<TradingLotConfiguration>>? Read { get; set; }
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task<TradingLotConfiguration> GetAsync(CancellationToken token)
@@ -117,7 +118,7 @@ public sealed partial class FastPositionProtectionTests
                 Started.TrySetResult();
                 await Release.Task.WaitAsync(token);
             }
-            return TradingLotConfiguration.Default;
+            return Read == null ? TradingLotConfiguration.Default : await Read(token);
         }
         public Task<TradingLotConfiguration> SetAsync(int niftyLots, int sensexLots, string actor, CancellationToken token)
             => throw new NotSupportedException();

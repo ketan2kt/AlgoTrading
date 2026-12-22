@@ -37,6 +37,60 @@ public sealed partial class FastPositionProtectionTests
             await VerifyHeroZeroAsync(nifty, stream);
     }
 
+    [DockerFact]
+    public async Task HeroZeroRecoversOpenPairOnRestartWithoutDiscoveryOrBothInstruments()
+    {
+        foreach (var market in new[] { TradingMarketCatalog.Nifty, TradingMarketCatalog.Sensex })
+        {
+            await using var f = await Fixture.CreateAsync();
+            await using var scope = f.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            var at = f.Clock.Now = new DateTimeOffset(2026, 12, 22, 9, 0, 0, TimeSpan.Zero);
+            var underlying = Guid.NewGuid();
+            var instruments = new List<Instrument>();
+            foreach (var side in new[] { "CE", "PE" })
+            {
+                var option = new Instrument(Guid.NewGuid(), market.Exchange, market.ExecutionUnderlying + "26DEC" + side,
+                    InstrumentSegment.FuturesAndOptions, side == "CE" ? InstrumentType.CallOption : InstrumentType.PutOption, at);
+                instruments.Add(option);
+                db.MarketPaperPositions.Add(new(Guid.NewGuid(), market.Code, underlying, option.Id, "Hero Zero|test|" + side,
+                    Direction.Buy, 20, 20m, 4m, 100m, at));
+            }
+            await db.SaveChangesAsync();
+            f.Lots.BlockedCall = 1;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var wake = new LiveExecutionWakeSignal();
+            var state = new HeroZeroMonitorState(f.Clock);
+            var reads = 0;
+            var gateway = new NoNetwork((_, _) =>
+            {
+                var price = ++reads == 1 ? 3m : 25m;
+                return Task.FromResult(new GrowwQuote(price, f.Clock.Now.ToUnixTimeMilliseconds(),
+                    price, 100, price + .05m, 100, 5000, 10000, 0));
+            });
+            using var hz = new HeroZeroPaperTradingService(f.Services.GetRequiredService<IServiceScopeFactory>(), gateway,
+                state, Options.Create(new HeroZeroOptions()), Options.Create(new MarketDataOptions()), f.Clock, f.Evidence,
+                wake, NullLogger<HeroZeroPaperTradingService>.Instance);
+            Assert.Equal(TimeSpan.FromSeconds(5), hz.NextDelay(state.GetSnapshot(market.Code) with { Status = "Faulted" }));
+            for (var n = 0; n <= 2; n++)
+            {
+                if (n > 0)
+                {
+                    db.Instruments.Add(instruments[n-1]);
+                    await db.SaveChangesAsync();
+                }
+                f.Clock.Now = at.AddSeconds(5 * (n+1));
+                await hz.ScanAsync(market, deadline.Token);
+                Assert.Equal(n, reads);
+                Assert.Equal(0, f.Lots.ReadCount);
+                Assert.Equal(n, await db.MarketPaperPositions.CountAsync(p => p.Status == "HeroZeroLegRiskExit"));
+                var snapshot = state.GetSnapshot(market.Code);
+                Assert.Equal(2-n, snapshot.ActiveLegs.Count);
+                if (n < 2) Assert.Equal(TimeSpan.FromSeconds(5), hz.NextDelay(snapshot));
+            }
+        }
+    }
+
     private static async Task VerifyHeroZeroAsync(bool nifty, bool stream)
     {
         await using var f = await Fixture.CreateAsync();
@@ -142,12 +196,31 @@ public sealed partial class FastPositionProtectionTests
         f.Clock.Now = close.AddSeconds(29);
         await hz.ScanAsync(market, default);
         Assert.Equal("Pair opened", state.GetSnapshot(market.Code).Status);
+        var opened = state.GetSnapshot(market.Code);
+        var ids = await db.MarketPaperPositions.Select(p => p.Id).ToListAsync();
+        Assert.Equal(ids.Order(), opened.ActiveLegs.Select(l => l.PositionId).Order());
+        Assert.Equal(opened.ActiveLegs.Sum(l => l.Quantity * l.EntryPremium), opened.CombinedEntryCost);
+        Assert.Equal(TimeSpan.FromSeconds(5), hz.NextDelay(opened));
+        f.Clock.Now = f.Clock.Now.AddSeconds(3);
+        Assert.Equal(TimeSpan.FromSeconds(2), hz.NextDelay(opened));
+        f.Clock.Now = f.Clock.Now.AddSeconds(2);
+        Assert.Equal(TimeSpan.Zero, hz.NextDelay(opened));
         Assert.True(await wake.WaitAsync(TimeSpan.Zero, default));
         Assert.Equal(2, await db.MarketPaperPositions.CountAsync());
         Assert.Equal(!stream, await db.Candles.AnyAsync(c => c.OpenTimeUtc == close.AddMinutes(-1)));
         await sw.SetAsync(true, "test", "test", default);
+        var lotReads = f.Lots.ReadCount;
+        f.Lots.BlockedCall = lotReads + 1;
+        await db.Instruments.Where(i => i.Id == index.Id).ExecuteUpdateAsync(setters =>
+            setters.SetProperty(i => i.IsActive, false));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await hz.ScanAsync(market, deadline.Token);
+        Assert.Equal(lotReads, f.Lots.ReadCount);
+        Assert.Equal("Pair active", state.GetSnapshot(market.Code).Status);
+        Assert.Equal(2, await db.MarketPaperPositions.CountAsync(x => x.ExcursionSampleCount > 1));
         f.Clock.Now = close.AddMinutes(50);
-        await hz.ScanAsync(market, default);
+        await hz.ScanAsync(market, deadline.Token);
         Assert.Equal(2, await db.MarketPaperPositions.CountAsync(x => x.Status != "Active"));
+        Assert.Equal(lotReads, f.Lots.ReadCount);
     }
 }

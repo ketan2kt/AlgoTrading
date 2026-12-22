@@ -202,6 +202,45 @@ internal sealed partial class AutomatedPaperTradingService(
             .SingleOrDefaultAsync(deadline.Token);
     }
 
+    // Retry only the side-effect-free configuration read, in a fresh scope.
+    // Never rewind the signal cursor, repeat a risk decision or retry an order.
+    internal async Task<int?> ReadEntryLotsAsync(StrategySignal signal, CancellationToken token)
+    {
+        bool CanRecover()
+        {
+            var now = timeProvider.GetUtcNow();
+            return now >= signal.MarketDataTimestampUtc && now < signal.ExpiresAtUtc &&
+                now < signal.MarketDataTimestampUtc.AddSeconds(marketOptions.Value.CandleIntervalSeconds) &&
+                (signal.Opportunity == null || now <= signal.Opportunity.ExpiresAtUtc);
+        }
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (attempt > 1 && !CanRecover()) return null;
+            cycleInputs["lotReadAttempts"] = attempt;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(1));
+            try
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var lots = await scope.ServiceProvider.GetRequiredService<ITradingLotConfigurationService>()
+                    .GetAsync(deadline.Token);
+                deadline.Token.ThrowIfCancellationRequested();
+                if (!TradingLotConfiguration.IsValid(lots.NiftyLots) || attempt > 1 && !CanRecover()) return null;
+                return lots.NiftyLots;
+            }
+            catch (Exception exception) when (!token.IsCancellationRequested &&
+                (exception is TimeoutException or OperationCanceledException or NpgsqlException { IsTransient: true } ||
+                 exception is Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException
+                     { InnerException: NpgsqlException { IsTransient: true } or TimeoutException }))
+            {
+                cycleInputs["lotReadFailure"] = exception.GetType().Name;
+            }
+        }
+        return null;
+    }
+
     private async Task EvaluateCycleAsync(EntryFeedRecheck<NiftyRecheck> handoff, CancellationToken cancellationToken)
     {
         cycleTiming.Enter("CycleScope");
@@ -1074,9 +1113,13 @@ internal sealed partial class AutomatedPaperTradingService(
         // Sizing is only required for a new entry. A slow configuration read must
         // never sit in front of position recovery, management or candle evaluation.
         cycleTiming.Enter("EntryLotConfiguration");
-        var configuredLots = (await scope.ServiceProvider
-            .GetRequiredService<ITradingLotConfigurationService>()
-            .GetAsync(cancellationToken)).NiftyLots;
+        if (await ReadEntryLotsAsync(signal, cancellationToken) is not { } configuredLots)
+        {
+            state.Record("EntrySizingUnavailable", false,
+                "Could not confirm Nifty lots within the entry window; no submission.",
+                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId);
+            return;
+        }
         cycleInputs["configuredLots"] = configuredLots;
         cycleTiming.Enter("EntryQuote");
         var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);

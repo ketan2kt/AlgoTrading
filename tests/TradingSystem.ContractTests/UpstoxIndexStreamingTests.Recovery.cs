@@ -13,6 +13,56 @@ public sealed partial class UpstoxIndexStreamingTests
 {
     private static readonly DateOnly Day = new(2026, 12, 18);
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void StrikeComparisonMustNotFreezeAPartialStrip(int side)
+    {
+        foreach (var r in new[] { 30, 90, 180, 300 })
+        {
+            var start = IndexEntrySession.Start(Day);
+            var bars = Enumerable.Range(0, r).Select(i =>
+            {
+                decimal c = 80000 + side * (i + 1 - r) * 10;
+                return new StrategyPriceBar(start.AddMinutes(i), c-10*side, c+12, c-12, c);
+            }).ToArray();
+            var peer = bars.Select(b => (double)b.Close / 3).ToArray();
+            var atm = side * 80000;
+            var chain = Enumerable.Range(-5, 11).ToDictionary(j => atm - j * 100,
+                j => Enumerable.Range(0, r).Select(i =>
+                {
+                    var c = 1500 + (i+1-r)*6 + 50*j - (j == 4 ? 10 : 0);
+                    return new Premium(c-1, c+10, c-10, c, j < 0 ? 150 : 1400, 12000);
+                }).ToArray());
+            var panel = new SessionData(Day, 2, bars, peer, Symbols.ToDictionary(name => name, _ => peer), chain);
+            var baseline = new SensexContinuationEngine(ContinuationForecast.Packaged, Day);
+            var plan = Assert.IsType<EntryPlan>(baseline.BeginMinute(panel, r, false, .05m));
+            foreach (var (ms, price) in new[] { (100,1650m), (700,1644m), (1200,1647m) })
+            {
+                var at = plan.Start.AddMilliseconds(ms);
+                baseline.Observe(new(plan.Expiry, plan.Strike, side, "Upstox", at, price, price + .05m),
+                    at, TimeSpan.FromSeconds(2), true);
+            }
+            Assert.Equal(80000 - 200 * side, baseline.AwaitingStrike);
+            foreach (var index in new[] { 0, 2, 4 })
+            {
+                var row = chain[atm - 100*index];
+                var closed = row[^1];
+                row[^1] = default;
+                var engine = new SensexContinuationEngine(ContinuationForecast.Packaged, Day);
+                var retry = engine.CopyBeforeSignal();
+                Assert.Null(engine.BeginMinute(panel, r, false, .05m));
+                Assert.True(engine.WaitingForStrike);
+                row[^1] = closed;
+                Assert.Equal(plan, retry.BeginMinute(panel, r, false, .05m));
+            }
+            chain[atm + 500][^1] = default; // Outside all comparison triples.
+            var independent = new SensexContinuationEngine(ContinuationForecast.Packaged, Day);
+            Assert.Equal(plan, independent.BeginMinute(panel, r, false, .05m));
+            Assert.False(independent.WaitingForStrike);
+        }
+    }
+
     [Fact]
     public void NiftyRetryIsLimitedToTransientReads()
     {

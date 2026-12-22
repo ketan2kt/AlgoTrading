@@ -5,8 +5,10 @@ namespace TradingSystem.Application.Execution.SensexContinuation;
 internal sealed record RecoveryStrike(int Strike, decimal Price, decimal Unit, double MeanVolume,
     double MinimumVolume, double Volume, double Paid, double Body, double Delta, double Curve, decimal SourceUnit)
 {
-    internal static RecoveryStrike? Select(SessionData data, int minute, int side, int watch)
+    internal static RecoveryStrike? Select(SessionData data, int minute, int side, int watch,
+        out bool waitingForComparison)
     {
+        waitingForComparison = false;
         var spot = data.Cash[minute - 1].Close;
         int atm = (int)decimal.Round(spot / 100, MidpointRounding.AwayFromZero) * 100;
         Premium At(int strike) =>
@@ -24,7 +26,20 @@ internal sealed record RecoveryStrike(int Strike, decimal Price, decimal Unit, d
             var p = At(k);
             var outer = At(k + side * 100);
             var inner = At(k - side * 100);
-            if (!p.Valid || !outer.Valid || !inner.Valid) continue;
+            if (!p.Valid || !outer.Valid || !inner.Valid)
+            {
+                // A late closing bar can change the winner (or the watch's
+                // timing features). Only wait for subscribed triples on this
+                // side. A known-ineligible centre cannot win this comparison.
+                var tracked = data.Chain.ContainsKey(side * k) &&
+                    data.Chain.ContainsKey(side * k + 100) && data.Chain.ContainsKey(side * k - 100);
+                if (tracked && (k == watch || !p.Valid || Eligible(p, k)))
+                {
+                    waitingForComparison = true;
+                    return null;
+                }
+                continue;
+            }
             // Use the same floating-point features as the fitted model.
             // All execution prices, limits and trigger rounding stay decimal.
             var left = ((double)p.Close - (double)outer.Close) / 100;
@@ -33,12 +48,10 @@ internal sealed record RecoveryStrike(int Strike, decimal Price, decimal Unit, d
             var bend = right - left;
             if (k == watch && best == double.MaxValue)
                 (delta, curve) = (response, bend);
-            var time = (double)p.Close - Math.Max(0, side * ((double)spot - k));
-            if (!p.Liquid || p.Volume < 200 || time <= 0 ||
-                p.Close / baseline.Close is < .5m or > 1.5m ||
+            if (!Eligible(p, k) ||
                 left is < .01 or > .99 || right is < .01 or > .99 ||
                 bend is < -.05 or > .45 || response is < .45 or > .80) continue;
-            var cost = time / response;
+            var cost = TimePremium(p, k) / response;
             if (cost < best || (cost == best && k == watch))
             {
                 selected = k;
@@ -46,6 +59,10 @@ internal sealed record RecoveryStrike(int Strike, decimal Price, decimal Unit, d
                 (delta, curve) = (response, bend);
             }
         }
+
+        double TimePremium(Premium p, int k) => (double)p.Close - Math.Max(0, side * ((double)spot - k));
+        bool Eligible(Premium p, int k) => p.Liquid && p.Volume >= 200 && TimePremium(p, k) > 0 &&
+            p.Close / baseline.Close is >= .5m and <= 1.5m;
 
         var path = data.Chain[side * selected];
         var history = path[(minute - 10)..minute].Where(p => p.Valid && p.Volume > 0).ToArray();

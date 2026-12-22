@@ -1,6 +1,14 @@
 # Current handover — 22 December 2026
 
+## 22 December — protection and entry recovery
+
+- Both Hero Zero lanes publish the committed legs immediately and schedule the next check from the entry/mark time (five-second default). A restart checks open baskets before any lot configuration, active cash listing or expiry discovery. Missing execution metadata is not a quote: manage available legs, preserve a latched exit and retry on the management cadence. A failed ledger read does not prove a flat book. The cadence is not a guarantee of data availability or wall-clock latency.
+- Sensex CE/PE: do not freeze a comparison while a relevant tracked three-strike set is missing a completed price. Existing same-minute retry, liquidity criteria and expiry limits remain. Nifty: recover a transient lot read once in a fresh scope, before the quote checkpoint, within the original minute and opportunity; no submission retry. Trading thresholds, stops, exits and risk limits unchanged.
+- Local Release backend: 2,125 passed, 45 PostgreSQL-dependent skipped. Separate loopback PostgreSQL run: 12 targeted tests passed, including both markets' immediate protection and missing-contract recovery, both directions of Nifty sizing failures, and delayed Sensex comparisons. The simulated CE clock was corrected before the passing run. The original path inventories are for retention only. Operational timing is not established by these tests.
+
 ## 22 December — entry availability and Hero Zero
+
+- Published dd92640 to main. [CI 51096200754](https://github.com/ketan2kt/AlgoTrading/actions/runs/51096200754) passed including full PostgreSQL checks and release packaging. [Deployment 51097745108](https://github.com/ketan2kt/AlgoTrading/actions/runs/51097745108) dispatched once with that verified package. Completion and production latency not verified. Disposable test cluster stopped and removed. Unrelated chart-pattern tool excluded.
 
 - Both expiry scanners check the existing paper stop before discovery and after repricing. Open pairs stay managed. For one-minute data and the usual 30-second discovery interval, target :01 and :16 while eligible; keep the existing 30-second freshness deadline. Use only ten consecutive valid bars on the same route, optionally completing the last missing close from that route's verified cash stream. No backfill writes or consumption of regular notifications.
 - Nifty: replace separate setup queries with one bounded instrument/control read; load lots only when preparing an entry. Do not evaluate a superseded one-minute pair after a pause. The prior 9.9 s measurement combined several operations; this is a recovery test, not proof of production latency. Sensex: wait for a tracked preferred option's close within the eligible minute; preserve genuine illiquidity/outside-strip fallback. No scoring, sizing, stop, protection, exit, live switch or limit changes.

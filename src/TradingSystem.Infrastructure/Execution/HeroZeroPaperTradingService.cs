@@ -58,13 +58,21 @@ internal sealed partial class HeroZeroPaperTradingService(
                         "Hero Zero scan or position management failed.", timeProvider.GetUtcNow(),
                         TradingEngineEvidenceRecorder.FailureEvidence(exception), stoppingToken);
                 }
-            var snapshot = state.GetSnapshot(market.Code);
-            var delay = snapshot.ActiveLegs.Count > 0
-                ? TimeSpan.FromSeconds(options.Value.ManagementIntervalSeconds)
-                : DiscoveryDelay(timeProvider.GetUtcNow(), snapshot.IsExpirySession, options.Value,
-                    marketData.Value.CandleIntervalSeconds);
-            await Task.Delay(delay, timeProvider, stoppingToken);
+            await Task.Delay(NextDelay(state.GetSnapshot(market.Code)), timeProvider, stoppingToken);
         }
+    }
+
+    internal TimeSpan NextDelay(HeroZeroMonitorSnapshot snapshot)
+    {
+        var now = timeProvider.GetUtcNow();
+        var management = TimeSpan.FromSeconds(options.Value.ManagementIntervalSeconds);
+        // On restart a failed ledger read cannot establish that the book is flat.
+        if (snapshot.Status == "Faulted") return management;
+        if (snapshot.ActiveLegs.Count == 0)
+            return DiscoveryDelay(now, snapshot.IsExpirySession, options.Value, marketData.Value.CandleIntervalSeconds);
+        // Entry/mark time, not the end of audit persistence, starts the clock.
+        var elapsed = now - snapshot.ObservedAtUtc;
+        return elapsed <= TimeSpan.Zero ? management : elapsed >= management ? TimeSpan.Zero : management - elapsed;
     }
 
     internal static TimeSpan DiscoveryDelay(DateTimeOffset now, bool expiry, HeroZeroOptions settings, int interval)
@@ -84,6 +92,20 @@ internal sealed partial class HeroZeroPaperTradingService(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        // Recover persisted positions before any entry-only dependencies, including
+        // lot settings, active index synchronisation and next-expiry discovery.
+        var active = await db.MarketPaperPositions.AsNoTracking().Where(value => value.Market == market.Code &&
+            value.Status == "Active" && value.Strategy.StartsWith("Hero Zero|"))
+            .Select(value => value.Strategy).FirstOrDefaultAsync(cancellationToken);
+        if (active != null)
+        {
+            var pairPrefix = string.Join('|', active.Split('|').Take(2)) + "|";
+            var pair = await db.MarketPaperPositions.Where(value => value.Market == market.Code &&
+                value.Strategy.StartsWith(pairPrefix)).ToListAsync(cancellationToken);
+            if (pair.Any(leg => leg.Status == "Active"))
+                await ManagePairAsync(db, market, pair, cancellationToken);
+            return;
+        }
         var configuredLots = (await scope.ServiceProvider
             .GetRequiredService<ITradingLotConfigurationService>()
             .GetAsync(cancellationToken)).ForMarket(market.Code);
@@ -108,20 +130,6 @@ internal sealed partial class HeroZeroPaperTradingService(
                 (value.Type == InstrumentType.CallOption || value.Type == InstrumentType.PutOption) &&
                 value.TradingSymbol.StartsWith(market.ExecutionUnderlying))
             .MinAsync(value => value.ExpiryDate, cancellationToken);
-        var active = await db.MarketPaperPositions.Where(value => value.Market == market.Code &&
-            value.Status == "Active" && value.Strategy.StartsWith("Hero Zero|")).ToListAsync(cancellationToken);
-        if (active.Count > 0)
-        {
-            var pairPrefix = string.Join('|', active[0].Strategy.Split('|').Take(2)) + "|";
-            var pair = await db.MarketPaperPositions.Where(value => value.Market == market.Code &&
-                value.Strategy.StartsWith(pairPrefix)).ToListAsync(cancellationToken);
-            var pairExpiry = await db.Instruments.AsNoTracking().Where(value =>
-                value.Id == active[0].ExecutionInstrumentId).Select(value => value.ExpiryDate)
-                .SingleAsync(cancellationToken);
-            await ManagePairAsync(db, market, pairExpiry ?? today, underlying.Id, pair, now,
-                localTime, cancellationToken);
-            return;
-        }
         if (india.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
             localTime < market.SessionStart || localTime > market.SessionEnd)
         {
@@ -256,9 +264,10 @@ internal sealed partial class HeroZeroPaperTradingService(
             entryLots = pairBudget.Lots;
             canEnter &= entryLots > 0;
         }
+        HeroZeroLegSnapshot[] opened = [];
         if (canEnter && !openedToday)
         {
-            await OpenPairAsync(db, market, underlying.Id, call!, put!, entryLots, now,
+            opened = await OpenPairAsync(db, market, underlying.Id, call!, put!, entryLots, now,
                 options.Value.MaximumPremiumImbalancePercent,
                 cancellationToken);
             liveWake.Notify();
@@ -310,8 +319,9 @@ internal sealed partial class HeroZeroPaperTradingService(
         else
             explanation = $"Candidates are valid; waiting for a price-range expansion trigger. {string.Join(" ", expansion?.Reasons ?? Array.Empty<string>())}";
 
+        var openedCost = opened.Sum(leg => leg.EntryPremium * leg.Quantity);
         state.Set(new(market.Code, true, expiry, status, explanation, now, spotQuote.LastPrice,
-            call, put, [], 0m, 0m, 0m));
+            call, put, opened, openedCost, openedCost, 0m));
         await evidenceRecorder.RecordAsync(market.Code, "hero-zero", "EntryDecision", status,
             explanation, now, new { expiry, spotQuote.LastPrice, candidateReady,
                 inEntryWindow, openedToday, call, put, expansion,
@@ -400,7 +410,7 @@ internal sealed partial class HeroZeroPaperTradingService(
         return new(result, observations);
     }
 
-    private static async Task OpenPairAsync(TradingDbContext db, TradingMarketDefinition market, Guid underlyingId,
+    private static async Task<HeroZeroLegSnapshot[]> OpenPairAsync(TradingDbContext db, TradingMarketDefinition market, Guid underlyingId,
         HeroZeroCandidate call, HeroZeroCandidate put, int lots, DateTimeOffset now,
         decimal maximumImbalancePercent, CancellationToken cancellationToken)
     {
@@ -408,25 +418,32 @@ internal sealed partial class HeroZeroPaperTradingService(
             !call.MarketDepthAvailable || !put.MarketDepthAvailable)
             throw new InvalidOperationException("Hero Zero requires balanced, two-sided executable premiums.");
         var pairId = Guid.NewGuid().ToString("N");
+        var opened = new List<HeroZeroLegSnapshot>(2);
         foreach (var candidate in new[] { call, put })
         {
             var tick = 0.05m;
             var stop = Math.Max(tick, decimal.Round(candidate.Premium * 0.20m / tick) * tick);
             var target = decimal.Round(candidate.Premium * 5m / tick) * tick;
-            db.MarketPaperPositions.Add(new(Guid.NewGuid(), market.Code, underlyingId,
+            var leg = new MarketPaperPosition(Guid.NewGuid(), market.Code, underlyingId,
                 candidate.InstrumentId, $"Hero Zero|{pairId}|{candidate.OptionType}", Direction.Buy,
                 checked(candidate.LotSize * lots), candidate.Premium, stop, target, now)
             {
                 EntryConfidenceJson = EntryConfidenceReview.Pair("Hero Zero", now, candidate,
                     candidate == call ? put : call).ToJson()
-            });
+            };
+            db.MarketPaperPositions.Add(leg);
+            opened.Add(Snapshot(leg, candidate.Symbol, candidate.Strike));
         }
         await db.SaveChangesAsync(cancellationToken);
+        return opened.ToArray();
     }
 
-    private async Task ManagePairAsync(TradingDbContext db, TradingMarketDefinition market, DateOnly expiry,
-        Guid underlyingId, List<MarketPaperPosition> legs, DateTimeOffset now, TimeOnly localTime,
-        CancellationToken cancellationToken)
+    private static HeroZeroLegSnapshot Snapshot(MarketPaperPosition leg, string symbol, decimal strike) =>
+        new(leg.Id, symbol, leg.Strategy.Split('|')[^1], strike, leg.Quantity, leg.EntryPrice,
+            leg.CurrentPrice, leg.StopLoss, leg.Status, leg.CurrentPnlAt(leg.CurrentPrice), null);
+
+    private async Task ManagePairAsync(TradingDbContext db, TradingMarketDefinition market,
+        List<MarketPaperPosition> legs, CancellationToken cancellationToken)
     {
         var instruments = await db.Instruments.AsNoTracking().Where(value =>
             legs.Select(leg => leg.ExecutionInstrumentId).Contains(value.Id))
@@ -436,7 +453,12 @@ internal sealed partial class HeroZeroPaperTradingService(
         var quoteTimes = new List<DateTimeOffset>();
         foreach (var leg in legs.Where(value => value.Status == "Active"))
         {
-            var instrument = instruments[leg.ExecutionInstrumentId];
+            if (!instruments.TryGetValue(leg.ExecutionInstrumentId, out var instrument))
+            {
+                // Never guess a contract or close it from a stale mark. The other
+                // leg still has to be checked; a latched exit survives this gap.
+                continue;
+            }
             GrowwQuote quote;
             try { quote = await gateway.GetQuoteAsync(new(market.Exchange, market.ExecutionSegment,
                 instrument.TradingSymbol), cancellationToken); }
@@ -460,8 +482,8 @@ internal sealed partial class HeroZeroPaperTradingService(
                     Close(leg, "ManualExit");
             }
         }
-        now = timeProvider.GetUtcNow();
-        localTime = TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, IndiaTimeZone).DateTime);
+        var now = timeProvider.GetUtcNow();
+        var localTime = TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, IndiaTimeZone).DateTime);
         var entryCost = legs.Sum(value => value.EntryPrice * value.Quantity);
         var pairPrefix = string.Join('|', legs[0].Strategy.Split('|').Take(2));
         var outcome = "HeroZeroBasketState:" + pairPrefix;
@@ -488,7 +510,7 @@ internal sealed partial class HeroZeroPaperTradingService(
             legs.Any(l => l.Status == "Active" && Fresh(l) && l.CurrentPrice <= l.StopLoss));
         // Commit the watermark/exit latch atomically with the paper closures.
         // Recovery must never reset an activated floor or cancel liquidation.
-        db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlyingId, now,
+        db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, legs[0].UnderlyingInstrumentId, now,
             outcome, 1m, JsonSerializer.Serialize(protection)));
         if (protection.ExitReason is { } reason)
             foreach (var leg in legs.Where(l => l.Status == "Active" && Fresh(l))) Close(leg, reason);
@@ -499,21 +521,20 @@ internal sealed partial class HeroZeroPaperTradingService(
             protection.ExitReason is null ? "After-cost basket protection evaluated; individual red legs are not discarded."
                 : "Basket liquidation latched; fresh legs closed and remaining legs will be retried.", now,
             new { pairPrefix, allFresh, executableBook, netLiquidationPnl = net, protection,
-                legs = legs.Select(l => new { l.Id, l.CurrentPrice, l.RemainingQuantity, l.RealisedPnl, l.Status }),
+                legs = legs.Select(l => new { l.Id, l.CurrentPrice, l.RemainingQuantity, l.RealisedPnl, l.Status,
+                    missingInstrument = !instruments.ContainsKey(l.ExecutionInstrumentId) }),
                 quotes = quotes.Select(q => new { positionId = q.Key, q.Value.LastPrice, q.Value.BidPrice, q.Value.OfferPrice,
                     q.Value.LastTradeTimeEpochMilliseconds }) }, cancellationToken);
         var currentValue = legs.Sum(value => value.CurrentPrice * value.RemainingQuantity);
         var combinedPnl = legs.Sum(value => value.CurrentPnlAt(value.CurrentPrice));
         var open = legs.Where(value => value.Status == "Active").Select(value =>
         {
-            var instrument = instruments[value.ExecutionInstrumentId];
-            return new HeroZeroLegSnapshot(value.Id, instrument.TradingSymbol,
-                instrument.Type == InstrumentType.CallOption ? "CE" : "PE",
-                instrument.StrikePrice ?? 0m, value.Quantity, value.EntryPrice, value.CurrentPrice,
-                value.StopLoss, value.Status,
-                value.CurrentPnlAt(value.CurrentPrice), null);
+            var instrument = instruments.GetValueOrDefault(value.ExecutionInstrumentId);
+            return Snapshot(value, instrument?.TradingSymbol ?? "Contract unavailable", instrument?.StrikePrice ?? 0m);
         }).ToArray();
+        var expiry = instruments.Values.Select(i => i.ExpiryDate).FirstOrDefault(d => d != null);
         state.Set(new(market.Code, true, expiry, open.Length > 0 ? "Pair active" : "Pair closed",
+            open.Length > 0 && !allFresh ? "Waiting for fresh basket data; incomplete legs will be retried." :
             open.Length > 0 ? $"Basket protection active: {options.Value.CombinedStopLossPercent:0.#}% debit risk; after-cost floor ₹{protection.ProfitFloor:0.00}." :
                 "The expiry pair has completed.", now, null, null, null, open,
             entryCost, currentValue, combinedPnl));

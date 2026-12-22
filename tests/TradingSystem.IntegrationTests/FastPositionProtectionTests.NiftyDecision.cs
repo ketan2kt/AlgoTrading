@@ -1,4 +1,5 @@
 using System.Reflection;
+using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain;
 using Microsoft.EntityFrameworkCore;
@@ -12,6 +13,54 @@ namespace TradingSystem.IntegrationTests;
 
 public sealed partial class FastPositionProtectionTests
 {
+    [DockerFact]
+    public async Task NiftyLotsRecoverOnlyTheReadForTheOriginalUnexpiredEntry()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var at = f.Clock.Now;
+        foreach (var side in new[] { Direction.Buy, Direction.Sell })
+        foreach (var test in new[] { "normal", "timeout", "database", "slow", "twice", "deadline", "opportunity",
+            "nextMinute", "duringRetry", "cancel", "invalid", "permanent" })
+        {
+            f.Clock.Now = at;
+            var signal = new StrategySignal(Guid.NewGuid(), "example", "1", Guid.NewGuid(), side,
+                SignalEntryType.Market, 200, 180, 220, 1, .8m, default, [], [], at, at.AddSeconds(90))
+            {
+                Opportunity = new("nifty", "example", side, EntryOpportunityPlaybook.Continuation, at,
+                    at.AddSeconds(test == "opportunity" ? 1 : 90), 200, 180, 220, 180,
+                    new(1, 1, 1, 1, 1, 1, false), false)
+            };
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var calls = 0;
+            f.Lots.Read = async token =>
+            {
+                calls++;
+                if (test == "permanent") throw new InvalidOperationException("configuration");
+                if (test == "cancel") { stop.Cancel(); token.ThrowIfCancellationRequested(); }
+                if (test == "invalid") return new(0, 2);
+                if (test == "twice") throw new TimeoutException();
+                if (calls == 1 && test != "normal")
+                {
+                    if (test == "database") throw new Npgsql.NpgsqlException("transient", new TimeoutException());
+                    if (test == "slow") await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    if (test == "deadline") f.Clock.Now = signal.ExpiresAtUtc;
+                    if (test == "nextMinute") f.Clock.Now = at.AddMinutes(1);
+                    if (test == "opportunity") f.Clock.Now = at.AddSeconds(2);
+                    throw new TimeoutException();
+                }
+                if (test == "duringRetry") f.Clock.Now = signal.ExpiresAtUtc;
+                return new(3, 2);
+            };
+            Task<int?> Read() => f.Nifty.ReadEntryLotsAsync(signal, stop.Token);
+            if (test == "cancel") await Assert.ThrowsAnyAsync<OperationCanceledException>(Read);
+            else if (test == "permanent") await Assert.ThrowsAsync<InvalidOperationException>(Read);
+            else if (test is "normal" or "timeout" or "slow" or "database") Assert.Equal(3, await Read());
+            else Assert.Null(await Read());
+            Assert.Equal(test is "timeout" or "slow" or "database" or "twice" or "duringRetry" ? 2 : 1, calls);
+            Assert.Empty(f.Journal.Records);
+        }
+    }
+
     [DockerFact]
     public async Task NiftyDecisionUsesConfirmedMinutesBeforeBackfillAndOnlyOnce()
     {
