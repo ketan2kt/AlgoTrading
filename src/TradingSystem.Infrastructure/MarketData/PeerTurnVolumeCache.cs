@@ -20,11 +20,13 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
 
     internal void ResetPrints() { lock (sync) prints.Clear(); }
 
-    internal void Print(string key, DateTimeOffset at, decimal price)
+    internal void Print(string key, DateTimeOffset at, decimal price, DateTimeOffset? published = null)
     {
         var now = clock.GetUtcNow();
-        if (price <= 0 || at > now || now - at > TimeSpan.FromSeconds(2) || at.Second < 58 ||
-            !IndexEntrySession.Regular(at)) return;
+        var observed = published ?? at;
+        var end = NiftyClosedMinuteRefresh.CloseAt(at).AddMinutes(1);
+        if (price <= 0 || at > observed || observed > now || now - observed > TimeSpan.FromSeconds(2) ||
+            observed < end.AddSeconds(-2) || observed >= end.AddSeconds(1) || !IndexEntrySession.Regular(at)) return;
         lock (sync)
             if (volumes.ContainsKey(key) && (!prints.TryGetValue(key, out var prior) || prior.Time < at))
                 prints[key] = (at, price);
@@ -77,7 +79,7 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
                     var end = open.AddMinutes(count);
                     var now = clock.GetUtcNow();
                     if (now >= end && now - end <= SensexMinuteCache.Deadline &&
-                        print.Time < end && end - print.Time <= TimeSpan.FromSeconds(2) &&
+                        print.Time < end && print.Time >= end.AddMinutes(-1) &&
                         !volumes[Keys[i]].ContainsKey(end.AddMinutes(-1)))
                         prices[^1] = (double)print.Price;
                 }

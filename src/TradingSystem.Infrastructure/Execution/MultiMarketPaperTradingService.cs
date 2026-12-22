@@ -400,15 +400,14 @@ internal sealed partial class MultiMarketPaperTradingService(
             var hasActivePosition = await db.MarketPaperPositions.AsNoTracking()
                 .AnyAsync(value => value.Market == market.Code &&
                     value.Status == "Active", cancellationToken);
-            if(!hasActivePosition)
+            async Task<Candle[]> PreviousSessionsAsync()
             {
                 var candidates=await db.Candles.AsNoTracking().Where(c=>c.InstrumentId==underlying.Id &&
                         c.IntervalSeconds==interval && c.Source==PaperDataSource.Of(gateway,market.Code) && c.OpenTimeUtc<sessionStartUtc)
                     .OrderByDescending(c=>c.OpenTimeUtc).Take(2500).ToArrayAsync(cancellationToken);
-                opportunityPrevious=candidates.GroupBy(c=>DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(c.OpenTimeUtc,IndiaTimeZone).Date))
+                return candidates.GroupBy(c=>DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(c.OpenTimeUtc,IndiaTimeZone).Date))
                     .OrderByDescending(g=>g.Key).Take(5).SelectMany(g=>g).OrderBy(c=>c.OpenTimeUtc).ToArray();
             }
-            var previousBars=opportunityPrevious.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
             SensexEntrySelection selection;
             if (interval == 60)
             {
@@ -419,9 +418,14 @@ internal sealed partial class MultiMarketPaperTradingService(
                     $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}", selectedAt,
                     new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
                         streamMinute = streamGeneration.HasValue, source = candleSource, streamReference }, cancellationToken);
+                // Only a selected direction needs the pre-quote gate's prior sessions.
+                if (!hasActivePosition && selection.Candidate.Direction != null)
+                    opportunityPrevious = await PreviousSessionsAsync();
             }
             else
             {
+                if (!hasActivePosition) opportunityPrevious = await PreviousSessionsAsync();
+                var previousBars=opportunityPrevious.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
                 selection = SensexLevelEntryPolicy.Select(priceBars, interval, hasActivePosition,
                     marketStateV2!.Confidence, s => SensexEntryOpportunityReadiness.Assess(
                         s, priceBars, previousBars, lifecycle!, sensexReference, interval, now));

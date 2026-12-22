@@ -1,0 +1,11 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Correct trade-time vs publication-time semantics on live cumulative futures and leader updates, and only query prior sessions for recovery when the pre-quote checks need them. Preserve volume delta, coverage, guard against regression and old-minute prints, keep risk, exits and entry thresholds. Earlier timestamps can change results; no financial performance claim.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StreamMinute.cs"
+  ]
+}

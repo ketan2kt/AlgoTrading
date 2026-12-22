@@ -28,13 +28,14 @@ internal sealed partial class NiftyDecisionFeed
         }
     }
 
-    internal void Print(string key, DateTimeOffset at, DateTimeOffset received, decimal price, long? cumulative)
+    internal void Print(string key, DateTimeOffset at, DateTimeOffset received, decimal price, long? cumulative,
+        DateTimeOffset? published = null)
     {
         lock (sync)
         {
             if (key == SensexKey) sensexWindow.Add(at, received, price, null);
             else if (key == CashKey) indexWindow.Add(at, received, price, null);
-            else if (key == futureKey) futureWindow.Add(at, received, price, cumulative);
+            else if (key == futureKey) futureWindow.Add(published ?? at, received, price, cumulative, at);
         }
     }
 

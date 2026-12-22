@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-21T10:44:45.351Z",
+  "market": "nifty",
+  "from": "2026-12-21",
+  "to": "2026-12-21",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 3,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 3,
+  "sessions": [
+    {
+      "Date": "2026-12-21",
+      "RegularEntries": 3
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "NiftyAutomation",
+      "count": 3,
+      "removed": false
+    }
+  ],
+  "limitation": "Reuse of nifty-decision-stream-20261222 route inventory. No strategies removed by this release. Earlier receipt and differences between exchange history and stream-built minutes may change entry decisions. The inventory is not evidence of individual signals, fills, or profitability. Book confirmation and deferred history queries affect timing only; inventory reused from docs/entry-path-reviews/nifty-close-delivery-20261222.json."
+}

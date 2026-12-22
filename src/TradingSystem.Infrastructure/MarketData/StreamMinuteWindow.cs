@@ -12,12 +12,13 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
         internal readonly DateTimeOffset Start = start;
         internal readonly DateTimeOffset First = stamp;
         internal DateTimeOffset Last = stamp;
-        internal readonly decimal Open = price;
+        internal DateTimeOffset Trade;
+        internal decimal Open = price;
         internal decimal High = price, Low = price, Close = price;
         internal int Samples;
         internal bool Broken;
         internal long? Total;
-        internal readonly long? Baseline = baseline;
+        internal long? Baseline = baseline;
     }
 
     private Bucket? active, previous;
@@ -32,10 +33,11 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
             $"{b.Samples} prints,start+{(int)(b.First-b.Start).TotalMilliseconds},end-{(int)(end-b.Last).TotalMilliseconds},gap={b.Broken},volume={!needsVolume || b.Total>b.Baseline}");
     }
 
-    internal void Add(DateTimeOffset at, DateTimeOffset received, decimal price, long? cumulative)
+    internal void Add(DateTimeOffset at, DateTimeOffset received, decimal price, long? cumulative,
+        DateTimeOffset? lastTrade = null)
     {
         if (price <= 0 || at > received || received - at > TimeSpan.FromSeconds(2) ||
-            needsVolume && cumulative is not > 0) return;
+            needsVolume && (cumulative is not > 0 || lastTrade == null || lastTrade > at)) return;
         var open = NiftyClosedMinuteRefresh.CloseAt(at);
         if (!IndexEntrySession.Regular(open)) return;
         if (active != null && at < active.Last)
@@ -53,13 +55,29 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
             previous = active;
             long? baseline = previous != null && previous.Start.AddMinutes(1) == open &&
                 open - previous.Last <= TimeSpan.FromSeconds(2) ? previous.Total : null;
-            active = new(open, at, price, baseline);
+            active = new(open, at, needsVolume ? 0 : price, baseline);
         }
         var b = active;
         if (at - b.Last > TimeSpan.FromSeconds(4) ||
             needsVolume && cumulative < (b.Total ?? b.Baseline)) b.Broken = true;
         if (b.Samples == 0 || at > b.Last) b.Samples++;
         b.Last = at;
+        if (needsVolume && lastTrade is { } traded)
+        {
+            // The exchange book still reports the same last trade when no one
+            // trades. A fresh cumulative total confirms volume, not a new price.
+            if (traded < b.Trade) b.Broken = true;
+            b.Trade = traded;
+            if (traded < open)
+            {
+                if (traded < open.AddMinutes(-1) || b.Open != 0) b.Broken = true;
+                if (previous?.Start == open.AddMinutes(-1) && previous.Total != cumulative)
+                    previous.Broken = true;
+                b.Baseline = b.Total = cumulative;
+                return;
+            }
+            if (b.Open == 0) b.Open = b.High = b.Low = price;
+        }
         b.High = Math.Max(b.High, price);
         b.Low = Math.Min(b.Low, price);
         b.Close = price;
@@ -72,7 +90,7 @@ internal sealed class StreamMinuteWindow(bool needsVolume)
             end != NiftyClosedMinuteRefresh.CloseAt(end)) return null;
         var start = end.AddMinutes(-1);
         var b = active?.Start == start ? active : previous;
-        if (b == null || b.Start != start || b.Broken || b.Samples < 16 ||
+        if (b == null || b.Start != start || b.Broken || b.Open <= 0 || b.Samples < 16 ||
             b.First - start > TimeSpan.FromSeconds(2) || end - b.Last > TimeSpan.FromSeconds(2)) return null;
         // Subtract the last exchange cumulative total BEFORE this minute.
         // Never sum repeated quantities or assign the next tick's volume backwards.

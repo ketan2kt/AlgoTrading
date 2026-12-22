@@ -80,6 +80,41 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
+    public void NiftyDecisionFeedCumulativeBookKeepsQuietIntervalsWithoutInventingFills()
+    {
+        var window = new StreamMinuteWindow(true);
+        var start = At.AddMinutes(-1);
+        for (var j = 0; j < 60; j++)
+        {
+            var at = start.AddSeconds(j);
+            var trade = j < 5 ? start.AddSeconds(-3) : start.AddSeconds(j < 45 ? 5 : 45);
+            var price = j < 5 ? 250 : j < 45 ? 102 : 106;
+            window.Add(at, at.AddMilliseconds(50), price, j < 5 ? 1000 : j < 45 ? 1065 : 1195, trade);
+        }
+        Assert.Null(window.Read(At, At.AddMilliseconds(-1)));
+        var bar = Assert.IsType<NiftyDecisionFeed.Bar>(window.Read(At, At));
+        Assert.Equal(195, bar.Volume);
+        Assert.Equal(102, bar.Open);
+        Assert.Equal(106, bar.High);
+        Assert.Equal(106, bar.Close);
+        // A late revision of the prior minute's cumulative total invalidates it.
+        window.Add(At, At, 106, 1260, At.AddMilliseconds(-10));
+        Assert.Null(window.Read(At, At));
+    }
+
+    [Fact]
+    public void NiftyDecisionFeedSensexUsesLiveClosingBookButNotStaleMessages()
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(50) };
+        var cache = new PeerTurnVolumeCache(clock);
+        var trade = At.AddSeconds(-10);
+        cache.Print(PeerTurnVolumeCache.Keys[0], trade, 100, trade);
+        Assert.Equal(0,cache.Closes(At.AddMinutes(-16),16)["hdfcbank"][^1]);
+        cache.Print(PeerTurnVolumeCache.Keys[0], trade, 100, At);
+        Assert.Equal(100,cache.Closes(At.AddMinutes(-16),16)["hdfcbank"][^1]);
+    }
+
+    [Fact]
     public void NiftyDecisionFeedLeaderCloseNeverInventsVolumeOrLeaksNextMinute()
     {
         var clock = new Clock { Now = At.AddMilliseconds(-50) };

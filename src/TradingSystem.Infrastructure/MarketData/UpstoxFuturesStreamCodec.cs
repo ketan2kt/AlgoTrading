@@ -89,7 +89,8 @@ internal static partial class UpstoxIndexStreamCodec
                     var ltpc = Message(stock, 1);
                     var stamp = Number(ltpc, 2);
                     if (type == 1 && stamp > 0 && stamp <= published && Price(ltpc, 1) is { } price)
-                        leaders.Print(identity, DateTimeOffset.FromUnixTimeMilliseconds(stamp), price);
+                        leaders.Print(identity, DateTimeOffset.FromUnixTimeMilliseconds(stamp), price,
+                            DateTimeOffset.FromUnixTimeMilliseconds(published));
                     if (ReadLeader(stock, identity, DateTimeOffset.FromUnixTimeMilliseconds(published), leaders)
                         && seen != null) seen[identity] = received;
                 }
@@ -161,7 +162,7 @@ internal static partial class UpstoxIndexStreamCodec
         if ((index || stamp > 0) && Price(ltpc, 1) is { } price && stamp <= published.ToUnixTimeMilliseconds())
         {
             var at = stamp == 0 ? published : DateTimeOffset.FromUnixTimeMilliseconds(stamp);
-            feed.Print(key, at, received, price, index ? null : Number(data, 6));
+            feed.Print(key, at, received, price, index ? null : Number(data, 6), published);
             if (index) feed.ObserveSpot(at, received, price);
         }
     }
