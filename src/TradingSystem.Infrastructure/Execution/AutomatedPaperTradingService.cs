@@ -183,9 +183,28 @@ internal sealed partial class AutomatedPaperTradingService(
         return handoff.RunAsync(() => EvaluateCycleAsync(handoff, cancellationToken));
     }
 
+    private sealed record CycleSettings(Guid Id, string? Stop, string? LossOverride);
+
+    private static async Task<CycleSettings?> ReadCycleSettingsAsync(TradingDbContext db,
+        LiveNiftyOptions live, CancellationToken token)
+    {
+        // One fresh, read-only statement. Bound pool waits and provider retries too;
+        // the next serial wake can retry without moving the decision cursor.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        var settings = db.ApplicationSettings.AsNoTracking().Where(s => s.Mode == TradingMode.Paper);
+        return await db.Instruments.AsNoTracking().Where(value =>
+            value.Exchange == live.Exchange && value.TradingSymbol == live.TradingSymbol &&
+            value.Segment == InstrumentSegment.Cash && value.IsActive)
+            .Select(value => new CycleSettings(value.Id,
+                settings.Where(s => s.Key == "EmergencyKillSwitch").Select(s => s.ValueJson).FirstOrDefault(),
+                settings.Where(s => s.Key == EfPaperDailyLossOverrideService.Key).Select(s => s.ValueJson).FirstOrDefault()))
+            .SingleOrDefaultAsync(deadline.Token);
+    }
+
     private async Task EvaluateCycleAsync(EntryFeedRecheck<NiftyRecheck> handoff, CancellationToken cancellationToken)
     {
-        cycleTiming.Enter("LoadConfigurationAndInstrument");
+        cycleTiming.Enter("CycleScope");
         cycleInputs = [];
         if (handoff.Retry != null) cycleInputs["feedRecheck"] = true;
         cycleInputs["configuration"] = new
@@ -204,14 +223,16 @@ internal sealed partial class AutomatedPaperTradingService(
         };
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-        var configuredLots = (await scope.ServiceProvider
-            .GetRequiredService<ITradingLotConfigurationService>()
-            .GetAsync(cancellationToken)).NiftyLots;
-        cycleInputs["configuredLots"] = configuredLots;
         var live = scope.ServiceProvider.GetRequiredService<IOptions<LiveNiftyOptions>>().Value;
-        var instrument = await db.Instruments.AsNoTracking().SingleOrDefaultAsync(value =>
-            value.Exchange == live.Exchange && value.TradingSymbol == live.TradingSymbol &&
-            value.Segment == InstrumentSegment.Cash && value.IsActive, cancellationToken);
+        cycleTiming.Enter("InstrumentAndControls");
+        CycleSettings? instrument;
+        try { instrument = await ReadCycleSettingsAsync(db, live, cancellationToken); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            cycleInputs["instrumentAndControlsTimeout"] = true;
+            state.Record("DataStale", false, "Nifty instrument and controls read timed out; retrying on next wake.");
+            return;
+        }
         if (instrument is null)
         {
             state.Record("Blocked", false, "Nifty instrument is not synchronised.");
@@ -239,15 +260,10 @@ internal sealed partial class AutomatedPaperTradingService(
         var recoveryStart = sessionStart.AddDays(-options.Value.PositionRecoveryLookbackDays);
         var recoverySignals = await LoadSessionSignalsAsync(db, instrument.Id, recoveryStart, sessionEnd,
             cancellationToken);
-        var controls = await db.ApplicationSettings.AsNoTracking().Where(value =>
-                value.Mode == TradingMode.Paper && (value.Key == "EmergencyKillSwitch" ||
-                    value.Key == EfPaperDailyLossOverrideService.Key))
-            .Select(value => new { value.Key, value.ValueJson }).ToDictionaryAsync(
-                value => value.Key, value => value.ValueJson, cancellationToken);
-        var killSwitch = controls.GetValueOrDefault("EmergencyKillSwitch");
+        var killSwitch = instrument.Stop;
         var killSwitchActive = bool.TryParse(killSwitch, out var active) && active;
         cycleInputs["killSwitchActive"] = killSwitchActive;
-        var dailyLossOverrideJson = controls.GetValueOrDefault(EfPaperDailyLossOverrideService.Key);
+        var dailyLossOverrideJson = instrument.LossOverride;
         var dailyLossLimitOverridden = !options.Value.EnforceDailyLossLimit ||
             EfPaperDailyLossOverrideService.IsActiveForDate(
                 dailyLossOverrideJson, DateOnly.FromDateTime(indiaNow.Date));
@@ -509,6 +525,16 @@ internal sealed partial class AutomatedPaperTradingService(
         var latestCandle = candles[^1];
         if (!handoff.Accepts(latestCandle.OpenTimeUtc.AddSeconds(latestCandle.IntervalSeconds))) return;
         cycleInputs["lastSpotCandleAtUtc"] = latestCandle.OpenTimeUtc;
+        bool CurrentClose()
+        {
+            if (latestCandle.IntervalSeconds != 60 ||
+                latestCandle.OpenTimeUtc.AddMinutes(1) == NiftyClosedMinuteRefresh.CloseAt(timeProvider.GetUtcNow()))
+                return true;
+            state.Record("Scanning", true, "Awaiting the current Nifty close; prior minute not evaluated.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return false;
+        }
+        if (!CurrentClose()) return;
         // A close-aligned cash observation can win the race with native futures.
         // One second is a latency objective, never permission to consume the
         // cursor with the prior minute's volume. The matching commit wakes us.
@@ -595,6 +621,7 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         // Incomplete inputs are not decisions. Let the next serial wake retry
         // this close; durable signals above still suppress duplicates.
+        if (!CurrentClose()) return;
         lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
         var relativeVolume = features.RelativeFuturesVolume;
         cycleTiming.Enter("StrategyEvaluation");
@@ -1044,6 +1071,14 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        // Sizing is only required for a new entry. A slow configuration read must
+        // never sit in front of position recovery, management or candle evaluation.
+        cycleTiming.Enter("EntryLotConfiguration");
+        var configuredLots = (await scope.ServiceProvider
+            .GetRequiredService<ITradingLotConfigurationService>()
+            .GetAsync(cancellationToken)).NiftyLots;
+        cycleInputs["configuredLots"] = configuredLots;
+        cycleTiming.Enter("EntryQuote");
         var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
         if (handoff.Retry?.QuoteClaimed != true)
         {

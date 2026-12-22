@@ -191,7 +191,15 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
         }
         if(original[r-1].Volume<100)return null;
         int strike=origin-w*200;
-        if(!d.Chain.TryGetValue(strike*w,out var path)||path.Length<r||!path[r-1].Liquid)
+        // A subscribed strike that hasn't closed yet isn't evidence of illiquidity.
+        // Keep this minute retryable; retain the normal fallback outside the strip
+        // or when a completed bar actually fails the liquidity test.
+        if (d.Chain.TryGetValue(strike*w, out var path) && (path.Length < r || !path[r-1].Valid))
+        {
+            WaitingForStrike = true;
+            return null;
+        }
+        if (path == null || !path[r-1].Liquid)
         {strike=origin;path=original;}
         decimal total=0;
         int count=0;

@@ -135,12 +135,33 @@ internal sealed partial class NiftyDecisionFeed
     {
         var end = NiftyClosedMinuteRefresh.CloseAt(now);
         if (now - end > SensexMinuteCache.Deadline) return null;
+        return VerifiedClose(native, window, end, now);
+    }
+
+    private static Bar? VerifiedClose(Bar? native, StreamMinuteWindow window, DateTimeOffset end, DateTimeOffset now)
+    {
         if (native?.Start == end.AddMinutes(-1))
         {
             if (native.Conflict) return null;
             if (native.Confirmed) return native;
         }
         return window.Read(end, now);
+    }
+
+    // Read only: never drain a regular entry notification or require futures for a cash trigger.
+    // The close must have qualified on receipt. Hero Zero has its own 30-second decision deadline.
+    internal Candle? ExpiryClose(Guid id, bool sensex, DateTimeOffset end)
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            if (routing != null && routing.GetSource(sensex ? "SENSEX" : "NIFTY") != provider ||
+                end != NiftyClosedMinuteRefresh.CloseAt(now) || now - end > TimeSpan.FromSeconds(30))
+                return null;
+            var bar = sensex ? VerifiedClose(sensexBar, sensexWindow, end, now)
+                             : VerifiedClose(cashBar, indexWindow, end, now);
+            return bar?.Start == end.AddMinutes(-1) ? bar.AsCandle(id, provider) : null;
+        }
     }
 
     internal long? CompleteSensex(Guid id, List<Candle> rows, DateTimeOffset end)

@@ -1,6 +1,14 @@
 # Current handover — 22 December 2026
 
+## 22 December — entry availability and Hero Zero
+
+- Both expiry scanners check the existing paper stop before discovery and after repricing. Open pairs stay managed. For one-minute data and the usual 30-second discovery interval, target :01 and :16 while eligible; keep the existing 30-second freshness deadline. Use only ten consecutive valid bars on the same route, optionally completing the last missing close from that route's verified cash stream. No backfill writes or consumption of regular notifications.
+- Nifty: replace separate setup queries with one bounded instrument/control read; load lots only when preparing an entry. Do not evaluate a superseded one-minute pair after a pause. The prior 9.9 s measurement combined several operations; this is a recovery test, not proof of production latency. Sensex: wait for a tracked preferred option's close within the eligible minute; preserve genuine illiquidity/outside-strip fallback. No scoring, sizing, stop, protection, exit, live switch or limit changes.
+- Local Release backend: 2,123 passed, 42 database-dependent skipped in the default run. Separate disposable PostgreSQL tests covered stop before/during discovery, open-pair management, expiry gaps, quote/stream invalidation, provider change, Nifty lock cancellation/recovery, stale restart, and Sensex CE/PE delayed strikes. Eight delayed preferred-strike probes waited. Reused existing regular-path inventories only for retention. No claim about historical fills or profit. CI and the exact checked artifact are required before dispatch.
+
 ## 22 December — entry integrity follow-up
+
+- Release 5ca904d: final 196 targeted tests passed; [CI 51084488227](https://github.com/ketan2kt/AlgoTrading/actions/runs/51084488227) passed, including full PostgreSQL suite and verified artifact. [Deployment 51085908879](https://github.com/ketan2kt/AlgoTrading/actions/runs/51085908879) dispatched once. Completion and production behavior not verified. Test cluster stopped and removed; unrelated tools/ChartPatternEngine left untouched.
 
 - Regular Sensex CE/PE checks the global paper stop before evaluation and again at commit. Only a closing I1 publication can supply option OHLCV; forming updates can still supply in-minute OI. A missing origin bar leaves the same minute eligible for re-evaluation. Nifty requires positive matching futures volume, can overlay a fully agreeing confirmed close on a stored zero without rewriting history, and checks the switch before submission.
 - Nifty quote checkpoint: pending audit and signal share SaveChanges. Normal continuation and a single recovery compete for the same audit key. Only pre-submission quote interruptions can retry; signal, contract, timing, opportunity and risk must still pass. No retries of submissions or ambiguous legacy signals. No change to strategy thresholds, exits, stops, live controls or sizing.

@@ -88,6 +88,23 @@ public sealed partial class UpstoxIndexStreamingTests
         var data = new SessionData(Day, 2, bars, Trend(peerUp), stocks,
             new Dictionary<int,Premium[]> { [side * 80000 - 100] = path });
         var plan = Assert.IsType<EntryPlan>(engine.BeginMinute(data, 30, false, .05m));
+        // An unsubscribed strike and a completed, illiquid strike may use
+        // the original. A subscribed strike with an outstanding close may not.
+        Assert.Equal(80000 - side * 100, plan.Strike);
+        var preferred = path.ToArray();
+        var panel = data with { Chain = new Dictionary<int,Premium[]>
+        {
+            [side * 80000 - 100] = path, [side * 80000 - 300] = preferred
+        } };
+        var delayed = new SensexContinuationEngine(forecast, Day);
+        preferred[29] = default;
+        Assert.Null(delayed.BeginMinute(panel, 30, false, .05m));
+        Assert.True(delayed.WaitingForStrike);
+        var illiquid = new SensexContinuationEngine(forecast, Day);
+        preferred[29] = path[29] with { Volume = 50 };
+        var fallback = Assert.IsType<EntryPlan>(illiquid.BeginMinute(panel, 30, false, .05m));
+        Assert.Equal(plan.Strike, fallback.Strike);
+        Assert.False(illiquid.WaitingForStrike);
         Assert.Equal(kind, plan.Setup.Kind);
         var first = engine.FirstOpportunity(data);
         Assert.Equal(expected, first.HasValue);

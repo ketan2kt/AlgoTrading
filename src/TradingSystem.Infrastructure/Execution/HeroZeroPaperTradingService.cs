@@ -58,13 +58,29 @@ internal sealed partial class HeroZeroPaperTradingService(
                         "Hero Zero scan or position management failed.", timeProvider.GetUtcNow(),
                         TradingEngineEvidenceRecorder.FailureEvidence(exception), stoppingToken);
                 }
-            var seconds = state.GetSnapshot(market.Code).ActiveLegs.Count > 0
-                ? options.Value.ManagementIntervalSeconds : options.Value.ScanIntervalSeconds;
-            await Task.Delay(TimeSpan.FromSeconds(seconds), stoppingToken);
+            var snapshot = state.GetSnapshot(market.Code);
+            var delay = snapshot.ActiveLegs.Count > 0
+                ? TimeSpan.FromSeconds(options.Value.ManagementIntervalSeconds)
+                : DiscoveryDelay(timeProvider.GetUtcNow(), snapshot.IsExpirySession, options.Value,
+                    marketData.Value.CandleIntervalSeconds);
+            await Task.Delay(delay, timeProvider, stoppingToken);
         }
     }
 
-    private async Task ScanAsync(TradingMarketDefinition market, CancellationToken cancellationToken)
+    internal static TimeSpan DiscoveryDelay(DateTimeOffset now, bool expiry, HeroZeroOptions settings, int interval)
+    {
+        var normal = TimeSpan.FromSeconds(settings.ScanIntervalSeconds);
+        if (!expiry || interval != 60 || settings.ScanIntervalSeconds != 30) return normal;
+        // Two attempts per minute, aligned to the usable half instead of drifting
+        // by discovery latency. Never change the cadence of open-pair management.
+        var end = NiftyClosedMinuteRefresh.CloseAt(now);
+        var next = now < end.AddSeconds(16) ? end.AddSeconds(16) : end.AddSeconds(61);
+        var local = TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(next, IndiaTimeZone).DateTime);
+        return IndexEntryWindowPolicy.AllowsEntry(local, ParseTime(settings.EntryWindowStart),
+            ParseTime(settings.EntryCutoff)) ? next - now : normal;
+    }
+
+    internal async Task ScanAsync(TradingMarketDefinition market, CancellationToken cancellationToken)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
@@ -126,6 +142,19 @@ internal sealed partial class HeroZeroPaperTradingService(
             return;
         }
 
+        async Task<bool> StoppedAsync()
+        {
+            if (!await EfPaperKillSwitchService.ActiveAsync(db, cancellationToken)) return false;
+            var at = timeProvider.GetUtcNow();
+            const string reason = "Emergency kill switch is active; new Hero Zero pairs are blocked.";
+            state.Set(new(market.Code, true, expiry, "KillSwitch", reason, at, null, null, null, [], 0m, 0m, 0m));
+            await evidenceRecorder.RecordAsync(market.Code, "hero-zero", "EntryDecision", "KillSwitch",
+                reason, at, new { expiry }, cancellationToken);
+            return true;
+        }
+        if (await StoppedAsync()) return;
+        var source = PaperDataSource.Of(gateway, market.Code);
+        var decisionFeed = scope.ServiceProvider.GetService<NiftyDecisionFeed>()?.For(source);
         var spotQuote = await gateway.GetQuoteAsync(new(market.Exchange, market.QuoteSegment,
             market.UnderlyingSymbol), cancellationToken);
         if (spotQuote.LastPrice <= 0)
@@ -163,8 +192,10 @@ internal sealed partial class HeroZeroPaperTradingService(
                              put.Score >= options.Value.MinimumCandidateScore;
         var inEntryWindow = IndexEntryWindowPolicy.AllowsEntry(localTime,
             ParseTime(options.Value.EntryWindowStart), ParseTime(options.Value.EntryCutoff));
+        HeroZeroExpansionDecision EvaluateExpansion(List<Candle> candles) =>
+            EvaluateWindow(candles, market, underlying.Id, source, decisionFeed);
         var expansion = candidateReady && inEntryWindow
-            ? await ExpansionTriggerAsync(db, underlying.Id, cancellationToken) : null;
+            ? EvaluateExpansion(await ReadExpansionAsync(db, underlying.Id, source, cancellationToken)) : null;
         var depthReady = call?.MarketDepthAvailable == true && put?.MarketDepthAvailable == true;
         var canEnter = candidateReady && depthReady && inEntryWindow && expansion?.Permitted == true;
         var openedToday = await db.MarketPaperPositions.AsNoTracking().AnyAsync(value =>
@@ -200,12 +231,17 @@ internal sealed partial class HeroZeroPaperTradingService(
                 call.Score >= options.Value.MinimumCandidateScore && put.Score >= options.Value.MinimumCandidateScore;
             inEntryWindow = IndexEntryWindowPolicy.AllowsEntry(localTime,
                 ParseTime(options.Value.EntryWindowStart), ParseTime(options.Value.EntryCutoff));
-            expansion = await ExpansionTriggerAsync(db, underlying.Id, cancellationToken);
+            var spotReceived = now;
+            var closingWindow = await ReadExpansionAsync(db, underlying.Id, source, cancellationToken);
+            if (await StoppedAsync()) return;
+            expansion = EvaluateExpansion(closingWindow);
             now = timeProvider.GetUtcNow();
             localTime = TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, IndiaTimeZone).DateTime);
             inEntryWindow = IndexEntryWindowPolicy.AllowsEntry(localTime,
                 ParseTime(options.Value.EntryWindowStart), ParseTime(options.Value.EntryCutoff));
-            finalEntryFresh = finalEntryFresh && refreshed.Observations.All(value =>
+            finalEntryFresh = finalEntryFresh && source == PaperDataSource.Of(gateway, market.Code) &&
+                HeroZeroCandidatePolicy.IsFreshQuote(freshSpot.LastTradeTimeEpochMilliseconds, spotReceived, now) &&
+                refreshed.Observations.All(value =>
                 value.ReceivedAtUtc is { } received && HeroZeroCandidatePolicy.IsFreshQuote(value.SourceTime, received, now));
             depthReady = call?.MarketDepthAvailable == true && put?.MarketDepthAvailable == true;
             canEnter = candidateReady && depthReady && inEntryWindow && finalEntryFresh && expansion.Permitted;
@@ -225,7 +261,7 @@ internal sealed partial class HeroZeroPaperTradingService(
             await OpenPairAsync(db, market, underlying.Id, call!, put!, entryLots, now,
                 options.Value.MaximumPremiumImbalancePercent,
                 cancellationToken);
-            scope.ServiceProvider.GetRequiredService<LiveExecutionWakeSignal>().Notify();
+            liveWake.Notify();
             status = "Pair opened";
             explanation = "Liquidity-qualified CE and PE opened after confirmed expiry expansion.";
         }
@@ -493,20 +529,37 @@ internal sealed partial class HeroZeroPaperTradingService(
             new(PaperOptionTransactionSide.Sell, price, leg.RemainingQuantity)], market.Exchange).Total;
     }
 
-    private async Task<HeroZeroExpansionDecision> ExpansionTriggerAsync(TradingDbContext db, Guid instrumentId,
+    private async Task<List<Candle>> ReadExpansionAsync(TradingDbContext db, Guid instrumentId, string source,
         CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
         var sessionStart = StartOfIndiaDay(now);
         var interval = marketData.Value.CandleIntervalSeconds;
-        var candles = await db.Candles.AsNoTracking().Where(value => value.InstrumentId == instrumentId &&
-                value.IntervalSeconds == interval && value.Source == PaperDataSource.Of(gateway, instrumentId) &&
+        return await db.Candles.AsNoTracking().Where(value => value.InstrumentId == instrumentId &&
+            value.IntervalSeconds == interval && value.Source == source &&
                 value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc <= now.AddSeconds(-interval))
-            .OrderByDescending(value => value.OpenTimeUtc).Take(15).OrderBy(value => value.OpenTimeUtc)
+            .OrderByDescending(value => value.OpenTimeUtc).Take(10).OrderBy(value => value.OpenTimeUtc)
             .ToListAsync(cancellationToken);
-        if (candles.Count == 0 || now - candles[^1].OpenTimeUtc > TimeSpan.FromSeconds(interval + 30))
+    }
+
+    private HeroZeroExpansionDecision EvaluateWindow(List<Candle> candles, TradingMarketDefinition market,
+        Guid instrumentId, string source, NiftyDecisionFeed? feed)
+    {
+        var now = timeProvider.GetUtcNow();
+        var interval = marketData.Value.CandleIntervalSeconds;
+        var end = NiftyClosedMinuteRefresh.CloseAt(now);
+        if (interval == 60 && candles.Count > 0 && candles[^1].OpenTimeUtc == end.AddMinutes(-2) &&
+            feed?.ExpiryClose(instrumentId, market == TradingMarketCatalog.Sensex, end) is { } streamed)
+            candles.Add(streamed);
+        if (candles.Count == 0 || now - candles[^1].OpenTimeUtc > TimeSpan.FromSeconds(interval + 30) ||
+            interval == 60 && candles[^1].OpenTimeUtc != end.AddMinutes(-1) ||
+            PaperDataSource.Of(gateway, market.Code) != source)
             return new(false, null, ["Current-session completed expansion candle is unavailable or stale."]);
-        return HeroZeroExpansionPolicy.Evaluate(candles.Select(value => new StrategyPriceBar(
+        var window = candles.TakeLast(10).ToArray();
+        if (window.Length != 10 || window.Where((c, i) => !c.IsValid ||
+            c.OpenTimeUtc != window[^1].OpenTimeUtc.AddSeconds((i - 9) * interval)).Any())
+            return new(false, null, ["Ten consecutive valid completed expansion candles are required."]);
+        return HeroZeroExpansionPolicy.Evaluate(window.Select(value => new StrategyPriceBar(
             value.OpenTimeUtc, value.Open, value.High, value.Low, value.Close)).ToArray());
     }
 

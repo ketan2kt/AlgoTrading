@@ -1,0 +1,11 @@
+{
+  "kind": "strategy",
+  "affected": ["nifty", "sensex"],
+  "reason": "Prevent Hero Zero openings under the existing paper stop. Require a contiguous expansion window and recover the current verified close on the routed feed within the existing deadline. Align expiry discovery with fresh closes. Reduce Nifty control-read latency and exclude superseded minutes on restart. Wait for a subscribed Sensex preferred strike to close before applying the existing liquidity fallback. No strategy removed, no changes to thresholds, protection, exits or sizing. Availability can change. No financial outcome asserted.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.HeroZero.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ]
+}

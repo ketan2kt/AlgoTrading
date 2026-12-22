@@ -65,9 +65,11 @@ public sealed partial class FastPositionProtectionTests
               (1, "waitStrike"), (-1, "waitStrike"), (1, "waitPeer"), (-1, "waitPeer"),
         (1, "waitCash"), (-1, "waitCash"), (1, "waitLeaders"), (-1, "waitLeaders"),
         (1, "waitOrigin"), (-1, "waitOrigin"), (1, "kill"), (-1, "kill"),
+        (1, "waitPreferred"), (-1, "waitPreferred"),
         (1, "killDuringWatch"), (-1, "killDuringWatch") })
         {
-            var firstSame = scenario is "firstSame" or "waitOrigin" or "kill" or "killDuringWatch";
+            var awaitingStrike = scenario is "waitOrigin" or "waitPreferred";
+            var firstSame = awaitingStrike || scenario is "firstSame" or "kill" or "killDuringWatch";
             var includePrevious = scenario != "noPrior";
             var replace = scenario == "replace";
             var delayed = scenario == "late";
@@ -133,6 +135,7 @@ public sealed partial class FastPositionProtectionTests
                         && b.SignedStrike != side*80000-300) volume = 150;
                     feed.Bar(b.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, volume, 12000));
                 if (scenario == "waitOrigin" && i == 29 && b.SignedStrike == side*80000-100) continue;
+                    if (scenario == "waitPreferred" && i == 29 && b.SignedStrike == side*80000-300) continue;
                 feed.Bar(b.Key, stamp, stamp.AddMinutes(1), new(c-1, c+10, c-10, c, volume, 12000));
                 }
             }
@@ -156,13 +159,15 @@ public sealed partial class FastPositionProtectionTests
             var selected = bindings.Single(b => b.SignedStrike == side*80000-200);
             var earlySwitch = scenario is "firstSwitch" or "firstExpired";
             var newStrike = scenario == "firstSelected" || earlySwitch && side == 1;
-            if (scenario == "waitOrigin")
+            if (awaitingStrike)
             {
                 f.Clock.Now = now.AddSeconds(5);
                 await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
                 Assert.False(await db.MarketPaperPositions.AnyAsync());
                 var origin = bindings.Single(b => b.SignedStrike == side*80000-100);
-                feed.Bar(origin.Key, now.AddMinutes(-1), f.Clock.Now, new(1549,1560,1540,1550,150,12000));
+                if (scenario == "waitPreferred")
+                    feed.Bar(target.Key, now.AddMinutes(-1), f.Clock.Now, new(1649,1660,1640,1650,1400,12000));
+                else feed.Bar(origin.Key, now.AddMinutes(-1), f.Clock.Now, new(1549,1560,1540,1550,150,12000));
             }
             if (side == 1 && !firstSame)
             {
@@ -177,7 +182,7 @@ public sealed partial class FastPositionProtectionTests
             }
             foreach (var (ms, price) in new[] { (100,1650m), (700,1644m), (1200,1647m) })
             {
-                var at = f.Clock.Now = now.AddMilliseconds(ms + (scenario == "waitOrigin" ? 5000 : delayed ? 2521 : 0));
+                var at = f.Clock.Now = now.AddMilliseconds(ms + (awaitingStrike ? 5000 : delayed ? 2521 : 0));
                 feed.Print(target.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
                     price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
             }

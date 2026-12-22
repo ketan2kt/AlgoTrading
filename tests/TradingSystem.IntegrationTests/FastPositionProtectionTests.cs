@@ -107,6 +107,7 @@ public sealed partial class FastPositionProtectionTests
     {
         public int BlockedCall;
         private int calls;
+        internal int ReadCount => Volatile.Read(ref calls);
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task<TradingLotConfiguration> GetAsync(CancellationToken token)

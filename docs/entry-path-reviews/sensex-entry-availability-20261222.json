@@ -1,0 +1,27 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-22T10:02:50.2373003+00:00",
+  "market": "sensex",
+  "from": "2026-12-18",
+  "to": "2026-12-18",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 3,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 3,
+  "sessions": [
+    {
+      "Date": "2026-12-18",
+      "RegularEntries": 3
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex early pullback resumption",
+      "count": 3,
+      "removed": false
+    }
+  ],
+  "limitation": "Regular path inventory reused from docs/entry-path-reviews/sensex-entry-integrity-20261222.json, with its original timestamp. No strategy removed. Does not measure Hero Zero fills, missed opportunities, delivery latency or profitability. Input availability and enforcement of existing controls may change which entries occur."
+}

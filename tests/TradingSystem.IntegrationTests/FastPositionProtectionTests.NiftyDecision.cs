@@ -41,6 +41,15 @@ public sealed partial class FastPositionProtectionTests
         var run = typeof(AutomatedPaperTradingService).GetMethod("RunCycleAsync",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
         Task Cycle() => (Task)run.Invoke(f.Nifty, [CancellationToken.None])!;
+        // Block the actual startup query on this fixture's private database.
+        // The serial lane must return without a decision and recover after unlock.
+        await using (var blocked = await db.Database.BeginTransactionAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("LOCK TABLE trading.instruments IN ACCESS EXCLUSIVE MODE");
+            await Cycle().WaitAsync(TimeSpan.FromSeconds(6));
+            await blocked.RollbackAsync();
+        }
+        Assert.False(await db.MarketStrategyAudits.AnyAsync());
         await Cycle();
         Assert.False(await db.MarketStrategyAudits.AnyAsync());
         Assert.Equal("Groww", source.Source);
@@ -103,6 +112,24 @@ public sealed partial class FastPositionProtectionTests
         Assert.Equal(1, await decisions.CountAsync(x => x.CandleTimeUtc == next));
         Assert.Equal(0, (await db.Candles.AsNoTracking().SingleAsync(c =>
             c.InstrumentId == future.Id && c.OpenTimeUtc == end)).Volume);
+        Assert.Equal(0, f.Lots.ReadCount);
+
+        // Fresh spot after a pause must not trigger evaluation on a matching but
+        // outdated pair of cash/futures bars. Then recover once on the right pair.
+        Add(index, next);
+        Add(future, next);
+        await db.SaveChangesAsync();
+        f.Clock.Now = next.AddMinutes(2).AddSeconds(1);
+        feed.ObserveSpot(f.Clock.Now, f.Clock.Now, 25000);
+        await Cycle().WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.Equal(2, await decisions.CountAsync());
+        Add(index, next.AddMinutes(1));
+        Add(future, next.AddMinutes(1));
+        await db.SaveChangesAsync();
+        await Cycle().WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.Equal(3, await decisions.CountAsync());
+        Assert.Equal(1, await decisions.CountAsync(x => x.CandleTimeUtc == next.AddMinutes(2)));
+        Assert.Equal(0, f.Lots.ReadCount);
     }
 
     [DockerFact]
