@@ -1,0 +1,11 @@
+{
+  "kind": "strategy",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Wake the Sensex reader of Nifty cash when the matching provider closes the minute. Read persisted data even when the live notification is first. No change in eligibility, exits or risk settings; no financial outcome inferred.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StreamMinute.cs"
+  ]
+}

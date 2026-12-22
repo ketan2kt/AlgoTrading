@@ -140,8 +140,14 @@ internal sealed partial class MultiMarketPaperTradingService
         Dictionary<string, double[]> stocks;
         var attempts = 0;
         DateTimeOffset nextQuery = default;
+        var commit = decisionFeed?.PeerCommit(peer, end);
         do
         {
+            if (commit?.IsCompleted == true)
+            {
+                nextQuery = default;
+                commit = null;
+            }
             if (closes[^1] <= 0 && timeProvider.GetUtcNow() >= nextQuery)
             {
                 var rows = await db.Candles.AsNoTracking().Where(c => c.InstrumentId == nifty.Id &&
@@ -163,8 +169,14 @@ internal sealed partial class MultiMarketPaperTradingService
                 (waitingFor == null || (panel.Prices.TryGetValue(waitingFor.Value, out var selected) && selected[^1].Volume > 0)) &&
                 stocks.Values.All(a => a[^1] > 0)) break;
             var elapsed = timeProvider.GetUtcNow() - end;
-            if (elapsed.TotalSeconds >= 4 || ++attempts >= 18) break;
-            await Task.Delay(TimeSpan.FromMilliseconds(elapsed.TotalMilliseconds < 600 ? 50 : 300), timeProvider, token);
+            if (elapsed.TotalSeconds >= 4 || ++attempts >= 26) break;
+            var delay = TimeSpan.FromMilliseconds(elapsed.TotalMilliseconds < 1000 ? 50 : 300);
+            if (closes[^1] <= 0 && commit != null)
+            {
+                try { await commit.WaitAsync(delay, timeProvider, token); }
+                catch (TimeoutException) { /* Normal poll fallback; no additional SQL calls. */ }
+            }
+            else await Task.Delay(delay, timeProvider, token);
         } while (true);
         if (streamGeneration is { } generation && decisionFeed?.CurrentSensex(generation) != true ||
             streamReference is { } version && decisionFeed?.Current(version) != true ||

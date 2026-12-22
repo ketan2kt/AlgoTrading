@@ -204,7 +204,11 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
         lock (sync)
         {
             if (close != NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow())) return;
-            if (cash) growwCash = close;
+            if (cash)
+            {
+                growwCash = close;
+                PublishPeerCommit("Groww", close);
+            }
             else growwFuture = close;
             if (growwCash == close && growwFuture == close) Stored("Groww", close);
         }
@@ -219,6 +223,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
                 storedClose == close && storedProvider == source) return;
             storedClose = close;
             storedProvider = source;
+            PublishPeerCommit(source, close);
             ready.Writer.TryWrite(true);
         }
     }

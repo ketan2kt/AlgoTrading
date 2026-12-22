@@ -14,6 +14,32 @@ internal sealed partial class NiftyDecisionFeed
         { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
     private DateTimeOffset sensexNotified, sensexStored;
     private long sensexVersion;
+    private (string Source, DateTimeOffset End, TaskCompletionSource<bool> Arrival)? waitingPeer;
+
+    // Register before the SQL snapshot so a commit racing the read cannot
+    // vanish. The notification never supplies a price: re-read the durable
+    // row, including when history won a unique-key race against the poller.
+    internal Task<bool> PeerCommit(string source, DateTimeOffset end)
+    {
+        lock (sync)
+        {
+            if (storedClose == end && storedProvider == source || source == "Groww" && growwCash == end)
+                return Task.FromResult(true);
+            if (waitingPeer is { } current && current.Source == source && current.End == end)
+                return current.Arrival.Task;
+            waitingPeer?.Arrival.TrySetResult(false);
+            var arrival = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            waitingPeer = (source, end, arrival);
+            return arrival.Task;
+        }
+    }
+
+    private void PublishPeerCommit(string source, DateTimeOffset end)
+    {
+        if (waitingPeer is not { } pending || pending.End != end || pending.Source != source) return;
+        waitingPeer = null;
+        pending.Arrival.TrySetResult(true);
+    }
 
 
     internal ValueTask<bool> WaitSensexAsync(CancellationToken token) => sensexReady.Reader.ReadAsync(token);

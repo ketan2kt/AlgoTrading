@@ -80,6 +80,28 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
+    public async Task NiftyDecisionFeedPeerWakeIsSourceAndMinuteSpecificBeforeOrAfterCommit()
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(805) };
+        var feed = new NiftyDecisionFeed(clock);
+        var wait = feed.PeerCommit("Groww", At);
+        feed.GrowwClosed(false, At);
+        feed.GrowwClosed(true, At.AddMinutes(-1));
+        feed.Stored("Upstox", At);
+        Assert.False(wait.IsCompleted);
+        feed.GrowwClosed(true, At);
+        Assert.True(await wait.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.True(await feed.PeerCommit("Groww", At).WaitAsync(TimeSpan.FromSeconds(1)));
+        var next = feed.PeerCommit("Groww", At.AddMinutes(1));
+        Assert.False(next.IsCompleted);
+        var changed = feed.PeerCommit("Upstox", At.AddMinutes(1));
+        Assert.False(await next.WaitAsync(TimeSpan.FromSeconds(1)));
+        clock.Now = At.AddMinutes(1);
+        feed.Stored("Upstox", clock.Now);
+        Assert.True(await changed.WaitAsync(TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
     public void NiftyDecisionFeedCumulativeBookKeepsQuietIntervalsWithoutInventingFills()
     {
         var window = new StreamMinuteWindow(true);
