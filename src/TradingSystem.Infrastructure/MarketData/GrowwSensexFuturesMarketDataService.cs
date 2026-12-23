@@ -48,12 +48,16 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         {
             var now = timeProvider.GetUtcNow();
             var end = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(1);
-            await Task.Delay(end.AddMilliseconds(125) - now, timeProvider, token);
-            if (nifty.StandbyFutureRequest(end) is not { } request) continue;
+            // A correction to cumulative volume can invalidate an apparently
+            // complete pair AFTER the first check. Only the checks repeat,
+            // never the broker request. Keep its deadline inside this second.
+            var request = await FirstStandbyRequestAsync(end, timeProvider, nifty.StandbyFutureRequest, token);
+            var remaining = end.AddSeconds(1) - timeProvider.GetUtcNow();
+            if (request == null || remaining <= TimeSpan.Zero) continue;
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(TimeSpan.FromMilliseconds(750));
+                timeout.CancelAfter(remaining < TimeSpan.FromMilliseconds(750) ? remaining : TimeSpan.FromMilliseconds(750));
                 var history = await paper.ReadNativeHistoryAsync("Groww",
                     new("NSE", "FNO", request.Symbol, end.AddMinutes(-1), end, "1minute"), timeout.Token);
                 if (!timeout.IsCancellationRequested && timeProvider.GetUtcNow() < end.AddSeconds(1) &&
@@ -63,6 +67,21 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (Exception error) { StandbyFailed(logger, error.GetType().Name); }
         }
+    }
+
+    internal static async Task<NiftyDecisionFeed.GrowwRequest?> FirstStandbyRequestAsync(
+        DateTimeOffset end, TimeProvider clock, Func<DateTimeOffset,NiftyDecisionFeed.GrowwRequest?> missing,
+        CancellationToken token)
+    {
+        foreach (var ms in new[] { 125, 375, 600 })
+        {
+            var wait = end.AddMilliseconds(ms) - clock.GetUtcNow();
+            if (wait > TimeSpan.Zero) await Task.Delay(wait, clock, token);
+            token.ThrowIfCancellationRequested();
+            if (clock.GetUtcNow() >= end.AddSeconds(1)) break;
+            if (missing(end) is { } request) return request;
+        }
+        return null;
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Groww standby future unavailable ({FailureType}).")]
@@ -124,7 +143,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             if (!MinuteDue(TradingMarketCatalog.Sensex, TimeZoneInfo.ConvertTime(close, IndiaTimeZone), out _)) continue;
             nifty.Pulse();
             nifty.For("Groww").Pulse();
-            foreach (var ms in new[] { 300, 650 })
+            foreach (var ms in new[] { 300, 450, 650, 825 })
             {
                 var wait = close.AddMilliseconds(ms) - timeProvider.GetUtcNow();
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
@@ -301,36 +320,41 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         {
             var result = await Fetch("CASH", cash.GrowwSymbol!);
             if (result.Source != provider || result.IntervalInMinutes != 1) return false;
-            await importer.ImportAsync(cash, result, now, token);
+            await using var cashScope = scopeFactory.CreateAsyncScope();
+            await cashScope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>()
+                .ImportAsync(cash, result, now, token);
             var present = Current(result);
             timings.Record(market.Code, provider, now, spot: true, saved: true, current: present);
             if (present) nifty?.CashCommitted(provider, expected.AddMinutes(1));
             return present;
         }
         var missingFuture = provider == "Groww" ? nifty?.For("Groww").MissingFuture(expected.AddMinutes(1)) : null;
-        var futures = Fetch("FNO", future.GrowwSymbol);
-        // Publish the peer reference as soon as the cash insert commits.
-        // Only HTTP overlaps: no simultaneous operations on the same DbContext.
-        var spot = index is null ? null : PublishCashAsync(index);
-        if (spot != null) await Task.WhenAll(futures, spot);
-        var history = await futures;
-        if (history.Source != provider || history.IntervalInMinutes != 1) return false;
-        // Nifty still requires the matched pair.
-        // Do not let a zero-volume placeholder occupy the immutable native
-        // slot or acknowledge it to the refresh gate. A later pull can fill it.
-        if (market == TradingMarketCatalog.Nifty)
-            history = NiftyClosedMinuteRefresh.PublishedFutures(history);
-        await importer.ImportAsync(future, history, now, token);
-        var active = Current(history);
-        if (active && provider == "Groww" && market == TradingMarketCatalog.Nifty)
+        async Task<bool> PublishFutureAsync()
         {
-            if (missingFuture != null && missingFuture.Id == future.Id && missingFuture.Symbol == future.GrowwSymbol)
-                nifty?.For("Groww").SupplyFuture(missingFuture, history);
-            nifty?.GrowwClosed(false, expected.AddMinutes(1));
+            var history = await Fetch("FNO", future.GrowwSymbol);
+            if (history.Source != provider || history.IntervalInMinutes != 1) return false;
+            history = NiftyClosedMinuteRefresh.PublishedFutures(history);
+            await importer.ImportAsync(future, history, now, token);
+            var active = Current(history);
+            if (active) nifty?.For(provider).NoteCommit(expected.AddMinutes(1), future.Id);
+            if (active && provider == "Groww")
+            {
+                if (missingFuture != null && missingFuture.Id == future.Id && missingFuture.Symbol == future.GrowwSymbol)
+                    nifty?.For("Groww").SupplyFuture(missingFuture, history);
+                nifty?.GrowwClosed(false, expected.AddMinutes(1));
+            }
+            if (index != null || !active)
+                timings.Record(market.Code, provider, now, spot: false, saved: true, current: active);
+            return active;
         }
-        if (spot != null || !active)
-            timings.Record(market.Code, provider, now, spot: false, saved: true, current: active);
-        if (spot != null) return active && await spot;
+        // Each leg commits independently, on its own context. Neither a slow
+        // cash response nor a futures fault can hold up the other notification.
+        if (index != null)
+        {
+            var pair = await Task.WhenAll(PublishFutureAsync(), PublishCashAsync(index));
+            return pair[0] && pair[1];
+        }
+        var active = await PublishFutureAsync();
         GrowwHistoricalCandles indexHistory;
         {
             // Groww normally closes cash bars on the next quote. Never declare the

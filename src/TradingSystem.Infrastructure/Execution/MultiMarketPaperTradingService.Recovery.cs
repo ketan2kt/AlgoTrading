@@ -28,6 +28,7 @@ internal sealed partial class MultiMarketPaperTradingService
         public int SnapshotMs { get; set; }
         public int Waits { get; set; }
         public int StrikeRechecks { get; set; }
+        public Dictionary<int,string>? OptionRepairs { get; set; }
         public bool RouteChanged { get; set; }
         public bool WaitingForInputs { get; set; }
     }
@@ -172,6 +173,12 @@ internal sealed partial class MultiMarketPaperTradingService
         if (cash.Length != r || cash.Where((b, j) => b.OpenTimeUtc != open.AddMinutes(j)).Any())
             return Skip("Sensex session has missing or misaligned cash candles.");
         var feed = services.GetRequiredService<SensexContinuationFeed>();
+        var history = services.GetService<UpstoxPaperDataClient>();
+        void RequestClose(int strike, SensexContinuationFeed.Panel? snapshot)
+        {
+            if (history is { Enabled: true } && !occupied)
+                _ = feed.RepairAsync(end, strike, snapshot, history.ReadOptionCloseAsync, token);
+        }
         var leaders = services.GetRequiredService<PeerTurnVolumeCache>();
         var peer = PaperDataSource.Of(gateway, "nifty");
         var nifty = await FindUnderlyingAsync(db, TradingMarketCatalog.Nifty, day, token);
@@ -208,6 +215,8 @@ internal sealed partial class MultiMarketPaperTradingService
             }
             var waitingFor = recoveryEngine?.AwaitingKeyFor(r);
             var optionsWait = feed.MissingOptions(lastOpen, waitingFor);
+            if (optionsWait != null && waitingFor is { } pending && inputTiming.Waits == 0)
+                RequestClose(pending, null);
             var stockWait = leaders.MissingCloses(lastOpen);
             if (closes[^1] > 0) inputTiming.ReferenceMs ??= Offset();
             if (optionsWait == null) inputTiming.OptionsMs ??= Offset();
@@ -242,6 +251,7 @@ internal sealed partial class MultiMarketPaperTradingService
             streamGeneration is { } generation && decisionFeed?.For(source).CurrentSensex(generation) != true ||
             streamReference is { } version && decisionFeed?.For(peer).CurrentReference(version) != true;
         inputTiming.RouteChanged = RouteChanged();
+        inputTiming.OptionRepairs = feed.Repairs(end);
         if (inputTiming.RouteChanged)
             return Skip("Index feed changed while collecting the closing minute.");
         if (closes[^1] <= 0)
@@ -281,7 +291,9 @@ internal sealed partial class MultiMarketPaperTradingService
         {
             recoveryEngine = snapshot;
             inputTiming.WaitingForInputs = true;
+            foreach (var strike in chain.Missing) RequestClose(strike, panel);
             var next = await feed.NextClosedPanelAsync(panel, open, r, chain.Missing, token);
+            inputTiming.OptionRepairs = feed.Repairs(end);
             inputTiming.RouteChanged = RouteChanged();
             if (inputTiming.RouteChanged)
                 return Skip("Index feed changed while waiting for a setup strike.");

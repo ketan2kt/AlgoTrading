@@ -171,7 +171,7 @@ internal sealed partial class GrowwNiftyLiveMarketDataService(
         var result = await processor.ProcessAsync(observation, cancellationToken,
             aggregateCandles: quote.Source == "Groww");
         if (result.CompletedCandle is { Source: "Groww", IntervalSeconds: 60 } closed)
-            nifty?.GrowwClosed(true, closed.OpenTimeUtc.AddMinutes(1));
+            nifty?.CashCommitted("Groww", closed.OpenTimeUtc.AddMinutes(1));
         if (result.Validation.Accepted || quote.Source == "Upstox" && result.Validation.Reason == MarketDataRejectionReason.Duplicate)
         {
             feedState.RecordSuccess(observation.SourceTimestampUtc, observation.ReceivedAtUtc);

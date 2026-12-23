@@ -39,6 +39,7 @@ internal sealed partial class NiftyDecisionFeed
 
     internal void CashCommitted(string source, DateTimeOffset end)
     {
+        if (source is "Groww" or "Upstox") For(source).NoteCommit(end);
         if (source == "Groww") { GrowwClosed(true, end); return; }
         lock (sync)
         {

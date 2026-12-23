@@ -124,6 +124,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
         var provider = useBackup ? "Upstox" : "Groww";
         var close = NiftyClosedMinuteRefresh.CloseAt(now);
         var currentPair = market == "NIFTY" && nifty != null;
+        decimal cashPrice = 0;
         foreach (var instrument in future is null ? new[] { index } : new[] { index, future })
         {
             var segment = instrument.Type == InstrumentType.Index ? "CASH" : "FNO";
@@ -138,8 +139,10 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
                 history = NiftyClosedMinuteRefresh.PublishedFutures(history);
             await new GrowwHistoricalCandleImporter(db).ImportAsync(instrument, history, now, token);
             historyWindow.Saved(market, provider, segment, instrument.Id, session, now, start, history);
-            currentPair = currentPair && history.Source == provider && history.IntervalInMinutes == 1 &&
-                history.Candles.Any(x => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == close.AddMinutes(-1));
+            var published = history.Candles.Any(x =>
+                GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == close.AddMinutes(-1));
+            if (published && instrument == future) nifty?.For(provider).NoteCommit(close, instrument.Id);
+            currentPair = currentPair && published;
             if (currentPair && instrument == index) nifty!.CashCommitted(provider, close);
             if (currentPair && instrument == future) nifty!.Stored(provider, close);
             if (market == "SENSEX" && instrument == index && nifty != null &&
@@ -156,6 +159,7 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
             var observed = GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) ?? quote.ObservedAtUtc ?? received;
             if (quote.LastPrice <= 0 || observed > received || received - observed > TimeSpan.FromSeconds(30))
                 throw new InvalidDataException("Paper recovery quote is stale.");
+            if (instrument == index && quote.Source == provider) cashPrice = quote.LastPrice;
             if (source.GetSource(market) != quote.Source)
                 await scope.ServiceProvider.GetRequiredService<MarketDataProcessor>().ProcessAsync(
                     normalizer.Normalize(instrument.Id, quote, received), token, aggregateCandles: false);
@@ -175,31 +179,66 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
                 x.Exchange == exchange && x.TradingSymbol.StartsWith(market)).ToListAsync(token);
             if (active.Count == 0)
             {
-                stage?.Invoke("OptionChain");
+                stage?.Invoke("OptionIdentities");
                 var expiry = await db.Instruments.AsNoTracking().Where(x => x.Exchange == exchange && x.IsActive &&
                     x.TradingSymbol.StartsWith(market) && x.Type == InstrumentType.CallOption && x.ExpiryDate > day)
                     .OrderBy(x => x.ExpiryDate).Select(x => x.ExpiryDate).FirstOrDefaultAsync(token);
                 if (expiry is null) throw new InvalidDataException("Recovery option expiry unavailable.");
-                var chain = await primary.GetOptionChainAsync(new(exchange, market, expiry.Value), token);
+                active = await ProbeContractsAsync(db, exchange, market, expiry.Value, cashPrice, token);
+                if (active.Count == 0)
+                {
+                    stage?.Invoke("OptionChain");
+                    active = await ChainContractsAsync(expiry.Value);
+                }
+            }
+            async Task<List<Instrument>> ChainContractsAsync(DateOnly expiry)
+            {
+                var chain = await primary.GetOptionChainAsync(new(exchange, market, expiry), token);
                 var nearest = chain.Strikes.Where(x => x.Call is not null && x.Put is not null)
                     .MinBy(x => Math.Abs(x.StrikePrice - chain.UnderlyingLastPrice));
                 if (nearest is null) throw new InvalidDataException("Recovery option chain unavailable.");
                 var symbols = new[] { nearest.Call!.TradingSymbol, nearest.Put!.TradingSymbol };
-                active = await db.Instruments.AsNoTracking().Where(x => x.Exchange == exchange && symbols.Contains(x.TradingSymbol)).ToListAsync(token);
-                if (active.Count != 2) throw new InvalidDataException("Recovery contract identities unavailable.");
+                var matched = await db.Instruments.AsNoTracking().Where(x => x.Exchange == exchange && symbols.Contains(x.TradingSymbol)).ToListAsync(token);
+                if (matched.Count != 2) throw new InvalidDataException("Recovery contract identities unavailable.");
+                return matched;
             }
             stage?.Invoke("OptionBooks");
             foreach (var contract in active)
             {
                 var quote = await primary.GetQuoteAsync(new(exchange, "FNO", contract.TradingSymbol), token);
                 var at = GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds);
-                if (at is null || at > clock.GetUtcNow() || clock.GetUtcNow() - at > TimeSpan.FromSeconds(30) ||
+                if (quote.Source != provider || at is null || at > clock.GetUtcNow() || clock.GetUtcNow() - at > TimeSpan.FromSeconds(30) ||
                     quote.BidPrice is not > 0 || quote.OfferPrice < quote.BidPrice || quote.OfferPrice is null ||
                     quote.BidQuantity is not > 0 || quote.OfferQuantity is not > 0)
                     throw new InvalidDataException("Recovery derivative book is missing or stale.");
             }
         }
         source.RecordReady(market, useBackup ? "Upstox" : "Groww");
+    }
+
+    // Readiness needs two fresh Groww books, not Greeks for the entire chain.
+    // Locate the nearest dated pair in the same master as the trading lane.
+    // Fall back to the broker's chain on ambiguous or incomplete identities.
+    internal static async Task<List<Instrument>> ProbeContractsAsync(TradingDbContext db,
+        string exchange, string market, DateOnly expiry, decimal spot, CancellationToken token)
+    {
+        if (spot <= 0) return [];
+        var rows = await db.Instruments.AsNoTracking().Where(x => x.Exchange == exchange && x.IsActive &&
+            x.ExpiryDate == expiry && x.Segment == InstrumentSegment.FuturesAndOptions &&
+            x.TradingSymbol.StartsWith(market) && x.StrikePrice > 0 &&
+            (x.Type == InstrumentType.CallOption || x.Type == InstrumentType.PutOption))
+            .OrderBy(x => Math.Abs(x.StrikePrice!.Value - spot)).ThenBy(x => x.StrikePrice)
+            .Take(3).ToListAsync(token);
+        if (rows.Count < 2 || rows[0].StrikePrice != rows[1].StrikePrice ||
+            rows.Count == 3 && rows[2].StrikePrice == rows[0].StrikePrice ||
+            rows[0].Type == rows[1].Type || rows[0].LotSize != rows[1].LotSize ||
+            rows[0].ExchangeToken == rows[1].ExchangeToken) return [];
+        var pair = rows.GetRange(0, 2);
+        return pair.All(x => x.TradingSymbol.Length > market.Length &&
+            char.IsAsciiDigit(x.TradingSymbol[market.Length]) &&
+            x.TradingSymbol.EndsWith(x.Type == InstrumentType.CallOption ? "CE" : "PE", StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(x.ExchangeToken) && !string.IsNullOrWhiteSpace(x.GrowwSymbol) &&
+            x.LotSize > 0 && x.TickSize > 0) ? pair : [];
     }
 
     [LoggerMessage(LogLevel.Warning, "Paper backup preparation will retry for {market} ({failureType}).")]

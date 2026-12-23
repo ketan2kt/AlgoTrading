@@ -5,7 +5,7 @@ using TradingSystem.Domain.Trading;
 namespace TradingSystem.Infrastructure.MarketData;
 
 // Only catalog-verified contracts from the direct full feed. No dashboard snapshots or synthetic fills.
-internal sealed class SensexContinuationFeed(TimeProvider clock)
+internal sealed partial class SensexContinuationFeed(TimeProvider clock)
 {
     internal static readonly TimeSpan Fresh = TimeSpan.FromSeconds(2);
     private readonly Lock sync = new();

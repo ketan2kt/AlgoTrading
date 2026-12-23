@@ -1,0 +1,11 @@
+{
+  "kind": "strategy",
+  "affected": ["nifty", "sensex"],
+  "reason": "Data availability can change which signals arrive in time. Nifty can use one validated stored candle with the matching same-provider stream leg, publish commits independently and recheck for a late futures gap within one standby request budget. Both markets can verify the two Groww books via exact master identities when flat. Sensex races the original stream with bounded reads of the missing closed option minute from the same provider. No setup is added or removed. Entry criteria, session eligibility, risk, stops, exit rules, sizing and live controls are unchanged. This technical review does not claim profitability or production timing.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.CloseLatency.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StreamMinute.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/PaperDataFallbackIntegrationTests.cs"
+  ]
+}

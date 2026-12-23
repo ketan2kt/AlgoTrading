@@ -202,7 +202,8 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
             waitingForSpot = default;
             ready.Writer.TryWrite(true);
         }
-        if ((notified >= end && waitingForPair != end) || !ClosedPair(now)) return;
+        if (notified >= end && waitingForPair != end) return;
+        if (!ClosedPair(now) && !CanReadComplement(end, now)) return;
         waitingForPair = default;
         notified = end;
         ready.Writer.TryWrite(true);
@@ -239,15 +240,18 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
         {
             var now = clock.GetUtcNow();
             if (futureId != selectedFuture || futureKey == null) return null;
-            if (!Usable(spot, now) ||
-                Closed(cashBar, indexWindow, now) is not { } index ||
-                Closed(futureBar, futureWindow, now) is not { } contract ||
-                spot!.SourceTimestampUtc < index.Start.AddMinutes(1))
+            var end = NiftyClosedMinuteRefresh.CloseAt(now);
+            var streamedCash = Closed(cashBar, indexWindow, now);
+            var streamedFuture = Closed(futureBar, futureWindow, now);
+            if (now - end > SensexMinuteCache.Deadline || !Usable(spot, now) ||
+                spot!.SourceTimestampUtc < end ||
+                streamedCash == null && streamedFuture == null ||
+                (streamedCash ?? CommittedBar(cash, indexId, end, cashBar, false)) is not { } index ||
+                (streamedFuture ?? CommittedBar(futures, selectedFuture, end, futureBar, true)) is not { } contract)
             {
                 // A late volume correction can invalidate a streamed pair
                 // between the wake and this read. Allow exactly one new wake
                 // on recovery; never loosen the checks or poll for missing data.
-                var end = NiftyClosedMinuteRefresh.CloseAt(now);
                 if (notified == end) waitingForPair = end;
                 return null;
             }

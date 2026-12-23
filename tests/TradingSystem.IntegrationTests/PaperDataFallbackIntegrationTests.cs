@@ -160,6 +160,16 @@ public sealed class PaperDataFallbackIntegrationTests
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
             await db.Database.EnsureCreatedAsync();
             db.Instruments.AddRange(instruments); await db.SaveChangesAsync();
+            foreach (var (exchange, market) in new[] { ("BSE", "SENSEX"), ("NSE", "NIFTY") })
+            {
+                var expiry = new DateOnly(2026, 11, 24);
+                var pair = await PaperDataContinuityService.ProbeContractsAsync(db, exchange, market, expiry, 100, default);
+                Assert.Equal(2, pair.Count);
+                Assert.Contains(pair, x => x.Type == InstrumentType.CallOption);
+                Assert.Contains(pair, x => x.Type == InstrumentType.PutOption);
+                Assert.Empty(await PaperDataContinuityService.ProbeContractsAsync(db, exchange, market, expiry, 0, default));
+                Assert.Empty(await PaperDataContinuityService.ProbeContractsAsync(db, exchange, market, expiry.AddDays(1), 100, default));
+            }
         }
         using var handler = new DataHandler(clock, catalog, instruments);
         var factory = new Factory(handler);
@@ -228,11 +238,14 @@ public sealed class PaperDataFallbackIntegrationTests
         Assert.Equal(readsBefore, primary.HistoryCalls);
         using var continuity = new PaperDataContinuityService(client, primary, restarted, scopes,
             new GrowwQuoteNormalizer(), clock, NullLogger<PaperDataContinuityService>.Instance);
+        primary.ChainUnavailable = true;
         var stages = new List<string>();
         await continuity.WarmAsync("SENSEX", false, CancellationToken.None, stages.Add);
         Assert.DoesNotContain("FNOHistory", stages);
         Assert.DoesNotContain("FNOQuote", stages);
         Assert.Contains("OptionBooks", stages);
+        Assert.Contains("OptionIdentities", stages);
+        Assert.DoesNotContain("OptionChain", stages);
         await using (var scope = provider.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
@@ -241,7 +254,12 @@ public sealed class PaperDataFallbackIntegrationTests
             Assert.Equal(8, await db.Candles.CountAsync(x => x.Source == "Upstox"));
         }
         await restarted.UsePrimaryAsync("SENSEX", CancellationToken.None);
+        stages.Clear();
         await continuity.WarmAsync("NIFTY", false, CancellationToken.None, stages.Add);
+        Assert.DoesNotContain("OptionChain", stages);
+        Assert.Contains("OptionBooks", stages);
+        Assert.DoesNotContain("OptionIdentities", stages); // Nifty must still probe the held instrument.
+        primary.ChainUnavailable = false;
         Assert.Contains("FNOHistory", stages);
         Assert.Contains("FNOQuote", stages);
         Assert.Contains(niftyCall.TradingSymbol, primary.QuotedSymbols);
@@ -706,9 +724,10 @@ public sealed class PaperDataFallbackIntegrationTests
             return Task.FromResult(new GrowwHistoricalCandles([new((HistoricalMinute ?? closed.AddMinutes(stale ? -10 : -1)).ToOffset(TimeSpan.FromHours(5.5))
                 .ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), 100, 110, 90, 105, 200, 100)], 105, 1));
         }
+        public bool ChainUnavailable { get; set; }
         public Task<GrowwOptionChain> GetOptionChainAsync(GrowwOptionChainRequest request, CancellationToken token)
         {
-            if (!Available) throw Outage();
+            if (!Available || ChainUnavailable) throw Outage();
             GrowwOptionContract Contract(InstrumentType type) => new(instruments.Single(x => x.Type == type &&
                 x.TradingSymbol.StartsWith(request.Underlying, StringComparison.Ordinal)).TradingSymbol, 100, 1000, 2000, null);
             return Task.FromResult(new GrowwOptionChain(100, [new(100, Contract(InstrumentType.CallOption), Contract(InstrumentType.PutOption))]));

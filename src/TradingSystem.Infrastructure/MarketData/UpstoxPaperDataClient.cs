@@ -49,6 +49,22 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     }
     private DateOnly Today => DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(5.5)).DateTime);
 
+    // Same catalog binding as the option socket. Only a closed minute is
+    // eligible, never a cached miss or a request made before the boundary.
+    internal async Task<GrowwHistoricalCandle?> ReadOptionCloseAsync(
+        SensexContinuationFeed.Binding binding, DateTimeOffset end, CancellationToken token)
+    {
+        var day = Today;
+        if (!Enabled || clock.GetUtcNow() < end || binding.Instrument.Exchange != "BSE" ||
+            CachedOptionKey(binding.Instrument) != binding.Key) return null;
+        using var response = await GetAsync("https://api.upstox.com/v3/historical-candle/intraday/" +
+            Uri.EscapeDataString(binding.Key) + "/minutes/1", token);
+        var history = UpstoxHistoricalCandleBackup.Parse(response.RootElement, day);
+        if (day != Today || CachedOptionKey(binding.Instrument) != binding.Key) return null;
+        return history.Candles.Where(row => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(
+            row.SourceTimestamp) == end.AddMinutes(-1)).Distinct().SingleOrDefault();
+    }
+
     public async Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token)
     {
         var instrument = await FindAsync(request.Exchange, request.TradingSymbol, false, token);
