@@ -1,0 +1,11 @@
+{
+  "kind": "strategy",
+  "affected": ["nifty", "sensex"],
+  "reason": "Processing timing can change which closes reach the existing engine in time. Nifty rearms an invalidated wake, refetches incomplete native minutes on bounded retries and prevents zero-volume futures placeholders from claiming a close. Sensex rechecks subscribed missing strikes on their final publication from the pre-signal snapshot, with the original feed, session, contract and input checks. No strategy removed or added. Signal criteria, freshness, stops, exits, sizing and risk controls are unchanged. No financial outcome claimed.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/NiftyClosedMinuteRefreshTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StreamMinute.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Restart.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs"
+  ]
+}

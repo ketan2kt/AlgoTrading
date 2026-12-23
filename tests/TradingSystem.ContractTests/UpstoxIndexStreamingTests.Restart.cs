@@ -174,6 +174,88 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Theory]
+    [InlineData(1, "whileScoring")]
+    [InlineData(-1, "whileScoring")]
+    [InlineData(1, "waiting")]
+    [InlineData(-1, "waiting")]
+    [InlineData(1, "reconnect")]
+    [InlineData(-1, "roll")]
+    [InlineData(1, "timeout")]
+    [InlineData(-1, "cancel")]
+    [InlineData(-1, "timeout")]
+    [InlineData(1, "cancel")]
+    [InlineData(-1, "reconnect")]
+    [InlineData(1, "roll")]
+    [InlineData(1, "late")]
+    [InlineData(-1, "late")]
+    [InlineData(1, "expired")]
+    [InlineData(-1, "expired")]
+    public async Task SensexIncompletePanelWakesOnNewFinalOnly(int side, string scenario)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(200) };
+        var feed = new SensexContinuationFeed(clock);
+        var open = At.AddMinutes(-16);
+        var start = At.AddMinutes(-1);
+        var bindings = Enumerable.Range(800, 4).Select(k =>
+        {
+            var strike = k * 100;
+            var option = new Instrument(Guid.NewGuid(), "BSE", $"SENSEX{strike}{side}",
+                InstrumentSegment.FuturesAndOptions, side > 0 ? InstrumentType.CallOption : InstrumentType.PutOption, open);
+            option.UpdateBrokerMetadata(strike.ToString(CultureInfo.InvariantCulture), "BSE-" + option.TradingSymbol,
+                new(2026, 12, 10), strike, 20, 5);
+            return new SensexContinuationFeed.Binding("BSE_FO|" + option.ExchangeToken, option, side * strike);
+        }).ToArray();
+        feed.Track(bindings);
+        void Publish(int i, DateTimeOffset minute, DateTimeOffset at) =>
+            feed.Bar(bindings[i].Key, minute, at, new(100, 105, 90, 103, 180, 250));
+        Publish(0, start, At);
+        var first = feed.Snapshot(open, 16)!;
+        Assert.Null(feed.MissingOptions(start, null));
+        Publish(0, start, clock.Now);
+        Publish(1, start.AddMinutes(-1), start);
+        Publish(1, At, clock.Now);
+        var chain = new SensexContinuationFeed.ObservedChain(first);
+        Assert.True(chain.TryGetValue(side * 80000, out _));
+        Assert.True(chain.TryGetValue(side * 80100, out _));
+        Assert.False(chain.TryGetValue(-side * 80100, out _));
+        Assert.Equal(side * 80100, Assert.Single(chain.Missing));
+        Publish(2, start, clock.Now); // An unrelated close during scoring.
+        if (scenario == "whileScoring") Publish(1, start, clock.Now);
+        if (scenario == "timeout") clock.Now = At.AddSeconds(4);
+        if (scenario == "late") clock.Now = At.AddSeconds(2);
+        using var cancel = new CancellationTokenSource();
+        var pending = feed.NextClosedPanelAsync(first, open, 16, chain.Missing, cancel.Token);
+        Publish(3, start, clock.Now);
+        if (scenario is not ("whileScoring" or "timeout")) Assert.False(pending.IsCompleted);
+        if (scenario == "cancel")
+        {
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            return;
+        }
+        if (scenario == "reconnect") feed.Disconnect();
+        if (scenario == "roll")
+        {
+            feed.Track([bindings[0]]);
+            feed.Track(bindings);
+        }
+        if (scenario == "expired") clock.Now = At.AddSeconds(4);
+        if (scenario == "late") clock.Now = At.AddMilliseconds(2430);
+        Publish(1, start, clock.Now);
+        var next = await pending.WaitAsync(TimeSpan.FromSeconds(1));
+        if (scenario is "timeout" or "expired" or "reconnect" or "roll") Assert.Null(next);
+        else
+        {
+            Assert.NotNull(next);
+            Assert.False(first.Prices[side * 80100][^1].Valid);
+            Assert.True(next.Prices[side * 80100][^1].Liquid);
+            var refreshed = new SensexContinuationFeed.ObservedChain(next);
+            Assert.True(refreshed.TryGetValue(side * 80100, out _));
+            Assert.Empty(refreshed.Missing);
+        }
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(-1)]
     public async Task SensexCloseWakesOnlyWhenLiquidAndExpectedContractIsPresent(int side)

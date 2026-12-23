@@ -80,6 +80,52 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Fact]
+    public async Task RecoveredFuturesCloseRearmsConsumedNiftyWakeOnlyAfterVerifiedPair()
+    {
+        var start = At.AddMinutes(-1);
+        var clock = new Clock { Now = start };
+        var (feed, future) = NiftyFixture(clock);
+        var cash = Guid.NewGuid();
+        for (var i = -1; i < 60; i++)
+        {
+            var tick = start.AddSeconds(i).AddMilliseconds(100);
+            clock.Now = tick;
+            feed.Print(NiftyDecisionFeed.CashKey, tick, tick, 101, null);
+            feed.Print(FutureKey, tick, tick, 102, 1001 + i);
+        }
+        clock.Now = At.AddMilliseconds(60);
+        feed.ObserveSpot(At, clock.Now, 101);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        Assert.True(await feed.WaitAsync(deadline.Token));
+        var wake = feed.WaitAsync(deadline.Token).AsTask();
+        // The last trade belongs to the old minute, but the next published
+        // cumulative total differs. The original streamed close is no longer usable.
+        Assert.True(feed.PairDelivered(At, clock.Now));
+        feed.Print(FutureKey, At.AddMilliseconds(-300), clock.Now, 102, 1061, clock.Now);
+        Assert.False(feed.PairDelivered(At, clock.Now));
+        List<Candle> Prior(Guid id) =>
+            [new(Guid.NewGuid(), id, start.AddMinutes(-1), 60, 100, 110, 95, 100, 10, "Upstox")];
+        var prices = Prior(cash);
+        var volumes = Prior(future.Id);
+        Assert.Null(feed.Complete(cash, future.Id, prices, volumes));
+        Assert.Single(volumes);
+        feed.Pulse();
+        feed.ObserveBar(FutureKey, start, clock.Now, 102, 103, 101, 102, 61);
+        Assert.False(wake.IsCompleted);
+        clock.Now = At.AddMilliseconds(380);
+        feed.ObserveBar(FutureKey, start, clock.Now, 102, 103, 101, 102, 61);
+        Assert.True(await wake);
+        Assert.True(feed.PairDelivered(At, clock.Now));
+        Assert.NotNull(feed.Complete(cash, future.Id, prices, volumes));
+        Assert.Equal(61, volumes[^1].Volume);
+        feed.Pulse();
+        var duplicate = feed.WaitAsync(deadline.Token).AsTask();
+        Assert.False(duplicate.IsCompleted);
+        deadline.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => duplicate);
+    }
+
+    [Fact]
     public async Task SensexFullFeedConfirmsNativeCloseIndependentlyOfNifty()
     {
         var clock = new Clock { Now = At.AddMilliseconds(300) };

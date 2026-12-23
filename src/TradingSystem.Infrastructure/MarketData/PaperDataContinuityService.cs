@@ -134,6 +134,8 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
             var history = useBackup ? await backup.GetHistoryAsync(request, token) : await primary.GetHistoricalCandlesAsync(request, token);
             if (history.Source != (useBackup ? "Upstox" : "Groww") || history.IntervalInMinutes != 1)
                 throw new InvalidDataException("Unexpected paper history provider or interval.");
+            if (market == "NIFTY" && instrument == future)
+                history = NiftyClosedMinuteRefresh.PublishedFutures(history);
             await new GrowwHistoricalCandleImporter(db).ImportAsync(instrument, history, now, token);
             historyWindow.Saved(market, provider, segment, instrument.Id, session, now, start, history);
             currentPair = currentPair && history.Source == provider && history.IntervalInMinutes == 1 &&

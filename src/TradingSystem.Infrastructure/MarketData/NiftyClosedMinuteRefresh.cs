@@ -1,11 +1,13 @@
+using TradingSystem.Application.Broker;
+
 namespace TradingSystem.Infrastructure.MarketData;
 
-// One initial attempt and one normal retry per minute/provider. The live
-// reader may request a single early repair for an unpublished native bar.
+// The initial and normal retry budgets are per minute/provider. Successful
+// responses with unpublished bars have separate, bounded repair windows.
 internal sealed class NiftyClosedMinuteRefresh(int retrySeconds = 15, int firstAttemptMs = 1000)
 {
     private DateTimeOffset minute;
-    private sealed class Attempt { public DateTimeOffset First; public int Count; public bool Done, Early; }
+    private sealed class Attempt { public DateTimeOffset First; public int Count; public bool Done, Early, Near, Late; }
     internal static bool EarlyRepair(DateTimeOffset first, DateTimeOffset now)
     {
         var end = CloseAt(now);
@@ -17,6 +19,12 @@ internal sealed class NiftyClosedMinuteRefresh(int retrySeconds = 15, int firstA
 
     internal static DateTimeOffset CloseAt(DateTimeOffset now) =>
         DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds() / 60 * 60);
+
+    // Both history readers insert immutable candles. Never let the backup
+    // reader commit or acknowledge a placeholder before the real volume arrives.
+    internal static GrowwHistoricalCandles PublishedFutures(GrowwHistoricalCandles history) =>
+        history.Candles.All(c => c.Volume > 0) ? history :
+            history with { Candles = history.Candles.Where(c => c.Volume > 0).ToArray() };
 
     // Bring forward only a successful poll's normal wait. Leave retry/backoff
     // alone and avoid a burst if the last request straddled the boundary.
@@ -48,4 +56,25 @@ internal sealed class NiftyClosedMinuteRefresh(int retrySeconds = 15, int firstA
     }
 
     internal void Confirm() { if (current is not null) current.Done = true; }
+
+    internal static bool PairRepairWindow(double ms) => ms is >= 800 and < 1500 or >= 8500 and < 11000;
+
+    // Extra reads are for a verified publication miss only. Never retry an
+    // HTTP error, a route change or a DB timeout on this faster path.
+    internal bool RepairPair(DateTimeOffset now, NativeMinuteTrace? trace)
+    {
+        if (trace is not { Provider: "Upstox" } || trace.EndUtc != minute || CloseAt(now) != minute ||
+            !providers.TryGetValue("Upstox", out var attempt) || attempt.Done ||
+            (trace.Retry ?? trace.First) is not { Failure: null, ProviderMismatch: false,
+                CurrentSpot: not null, CurrentFuture: not null } last ||
+            last.CurrentSpot == true && last.CurrentFuture == true) return false;
+        var ms = (now - minute).TotalMilliseconds;
+        if (ms is >= 800 and < 1500 && !attempt.Near && last.BeganMs < 750)
+            attempt.Near = true;
+        else if (ms is >= 8500 and < 11000 && !attempt.Late && attempt.Count == 2 && last.BeganMs < 8000)
+            attempt.Late = true;
+        else return false;
+        current = attempt;
+        return true;
+    }
 }

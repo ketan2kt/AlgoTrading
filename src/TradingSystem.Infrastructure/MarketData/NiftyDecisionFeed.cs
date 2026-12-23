@@ -35,7 +35,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
     private Guid futureId;
     private Spot? spot;
     private Bar? cashBar, futureBar;
-    private DateTimeOffset notified, storedClose, waitingForSpot;
+    private DateTimeOffset notified, storedClose, waitingForSpot, waitingForPair;
     private string? storedProvider;
     private DateTimeOffset growwCash, growwFuture;
     private long generation, cashGeneration;
@@ -108,6 +108,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
             Receipts.Reset(CashKey);
             indexWindow.Reset();
             notified = default;
+            waitingForPair = default;
             spot = null;
             cashBar = null;
         }
@@ -121,6 +122,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
         futureKey = null;
         futureId = Guid.Empty;
         notified = default;
+        waitingForPair = default;
         futureBar = null;
     }
 
@@ -200,7 +202,8 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
             waitingForSpot = default;
             ready.Writer.TryWrite(true);
         }
-        if (notified >= end || !ClosedPair(now)) return;
+        if ((notified >= end && waitingForPair != end) || !ClosedPair(now)) return;
+        waitingForPair = default;
         notified = end;
         ready.Writer.TryWrite(true);
     }
@@ -213,6 +216,12 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
             if (awaitRecovery) waitingForSpot = NiftyClosedMinuteRefresh.CloseAt(now);
             return null;
         }
+    }
+
+    internal bool PairDelivered(DateTimeOffset end, DateTimeOffset now)
+    {
+        lock (sync)
+            return storedClose == end && storedProvider == provider || HasStreamClose(false, end, now);
     }
 
     internal bool BackupReady(DateTimeOffset now)
@@ -229,10 +238,20 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
         lock (sync)
         {
             var now = clock.GetUtcNow();
-            if (futureId != selectedFuture || futureKey == null || !Usable(spot, now) ||
+            if (futureId != selectedFuture || futureKey == null) return null;
+            if (!Usable(spot, now) ||
                 Closed(cashBar, indexWindow, now) is not { } index ||
                 Closed(futureBar, futureWindow, now) is not { } contract ||
-                spot!.SourceTimestampUtc < index.Start.AddMinutes(1)) return null;
+                spot!.SourceTimestampUtc < index.Start.AddMinutes(1))
+            {
+                // A late volume correction can invalidate a streamed pair
+                // between the wake and this read. Allow exactly one new wake
+                // on recovery; never loosen the checks or poll for missing data.
+                var end = NiftyClosedMinuteRefresh.CloseAt(now);
+                if (notified == end) waitingForPair = end;
+                return null;
+            }
+            waitingForPair = default;
             var latest = index.Start;
             bool Valid(List<Candle> rows, Guid id, Bar expected, bool volume) =>
                 rows.Count > 0 && rows[^1].InstrumentId == id && rows[^1].Source == provider &&

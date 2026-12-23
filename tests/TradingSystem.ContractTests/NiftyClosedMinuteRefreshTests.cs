@@ -1,9 +1,63 @@
+using TradingSystem.Application.Broker;
 using TradingSystem.Infrastructure.MarketData;
 
 namespace TradingSystem.ContractTests;
 
 public sealed class NiftyClosedMinuteRefreshTests
 {
+    [Fact]
+    public void UnpublishedNiftyPairAt1153GetsFreshReadsWithoutRepeatingRequestsOrRetryingErrors()
+    {
+        var close = new DateTimeOffset(2026, 12, 23, 11, 53, 0, TimeSpan.FromMinutes(330)).ToUniversalTime();
+        DateTimeOffset At(int ms) => close.AddMilliseconds(ms);
+        var gate = new NiftyClosedMinuteRefresh(4, 50);
+        var missing = new NativeMinuteAttempt(418, 439) { CurrentSpot = false, CurrentFuture = false };
+        var trace = new NativeMinuteTrace("Upstox", close, new(120, 134), missing);
+        Assert.True(gate.Begin(At(120), "Upstox"));
+        Assert.True(gate.Begin(At(418), "Upstox", true));
+        Assert.False(gate.RepairPair(At(799), trace));
+        Assert.False(gate.RepairPair(At(810), trace with { Provider = "Groww" }));
+        Assert.False(gate.RepairPair(At(810), trace with { EndUtc = close.AddMinutes(-1) }));
+        foreach (var rejected in new[] { missing with { Failure = "Timeout" }, missing with { ProviderMismatch = true },
+            missing with { CurrentFuture = null }, missing with { CurrentSpot = true, CurrentFuture = true } })
+            Assert.False(gate.RepairPair(At(810), trace with { Retry = rejected }));
+        Assert.True(gate.RepairPair(At(818), trace));
+        Assert.False(gate.RepairPair(At(918), trace));
+        Assert.True(gate.Begin(At(4120), "Upstox"));
+        Assert.False(gate.RepairPair(At(8499), trace));
+        Assert.True(gate.RepairPair(At(8510), trace));
+        Assert.False(gate.RepairPair(At(8610), trace));
+        gate.Confirm();
+        Assert.False(gate.Begin(At(12000), "Upstox"));
+    }
+
+    [Fact]
+    public void CachedEarlyMissCannotConsumeTheFourSecondRetryAndZeroVolumeIsNotReadyForFutures()
+    {
+        var close = new DateTimeOffset(2026, 12, 23, 11, 53, 0, TimeSpan.FromMinutes(330)).ToUniversalTime();
+        var row = new GrowwHistoricalCandle("2026-12-23T11:52:00", 100, 102, 99, 101, 0, null);
+        bool Refresh(int fetched, int request, bool future, params GrowwHistoricalCandle[] rows) =>
+            UpstoxPaperDataClient.NeedsMinuteRefresh(close.AddMilliseconds(fetched), new(rows, null, 1),
+                close.AddMilliseconds(request), close.AddMilliseconds(request + 15), close.AddMilliseconds(fetched - 71),
+                entryMinute: true, requireVolume: future, niftyPair: true);
+        Assert.True(Refresh(489, 818, true));
+        Assert.True(Refresh(489, 4120, false));
+        Assert.True(Refresh(900, 4120, true, row));
+        Assert.False(Refresh(900, 4120, false, row));
+        Assert.False(Refresh(900, 4120, true, row with { Volume = 5 }));
+        Assert.False(Refresh(4180, 4250, true));
+        Assert.True(Refresh(4800, 8500, true));
+        Assert.False(Refresh(9000, 12000, true));
+        Assert.True(Refresh(9000, 17000, true));
+        Assert.False(Refresh(9000, 17000, true, row with { Volume = 5 }));
+        Assert.False(Refresh(17100, 23000, true));
+        Assert.True(Refresh(17100, 32000, true));
+        Assert.True(Refresh(32300, 47000, true));
+        var published = row with { Volume = 18 };
+        Assert.Empty(NiftyClosedMinuteRefresh.PublishedFutures(new([row], null, 1)).Candles);
+        Assert.Equal(published, Assert.Single(NiftyClosedMinuteRefresh.PublishedFutures(new([row, published], null, 1)).Candles));
+    }
+
     [Fact]
     public void BothMarketsCanImportAll375ClosedMinutesWithoutPollingAfterTheFinalMinute()
     {

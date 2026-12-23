@@ -27,6 +27,7 @@ internal sealed partial class MultiMarketPaperTradingService
         public int? LeadersMs { get; set; }
         public int SnapshotMs { get; set; }
         public int Waits { get; set; }
+        public int StrikeRechecks { get; set; }
         public bool RouteChanged { get; set; }
         public bool WaitingForInputs { get; set; }
     }
@@ -236,10 +237,11 @@ internal sealed partial class MultiMarketPaperTradingService
             }
             else await Task.Delay(delay, timeProvider, token);
         } while (true);
-        inputTiming.RouteChanged = PaperDataSource.Of(gateway, "sensex") != source ||
+        bool RouteChanged() => PaperDataSource.Of(gateway, "sensex") != source ||
             PaperDataSource.Of(gateway, "nifty") != peer ||
             streamGeneration is { } generation && decisionFeed?.For(source).CurrentSensex(generation) != true ||
             streamReference is { } version && decisionFeed?.For(peer).CurrentReference(version) != true;
+        inputTiming.RouteChanged = RouteChanged();
         if (inputTiming.RouteChanged)
             return Skip("Index feed changed while collecting the closing minute.");
         if (closes[^1] <= 0)
@@ -267,18 +269,35 @@ internal sealed partial class MultiMarketPaperTradingService
              !panel.Contracts.ContainsKey(required)))
             return Skip("Waiting for the confirmed option's closing minute.");
         inputTiming.WaitingForInputs = false;
-        var data = new SessionData(day, panel.Expiry.DayNumber - day.DayNumber, cash, closes, stocks, panel.Prices);
+        var chain = new SensexContinuationFeed.ObservedChain(panel);
+        var data = new SessionData(day, panel.Expiry.DayNumber - day.DayNumber, cash, closes, stocks, chain);
         // Re-score an interrupted first rebound in isolation. The primary engine
         // retains its confirmed next-minute fallback until a position is opened.
         var evaluator = beforeSignal ?? recoveryEngine;
         var confirmation = evaluator.CopyConfirmation();
         var snapshot = evaluator.CopyBeforeSignal();
         var plan = evaluator.BeginMinute(data, r, false, .05m);
-        if (plan == null && evaluator.WaitingForStrike && beforeSignal == null)
+        while (plan == null && evaluator.WaitingForStrike && beforeSignal == null)
         {
             recoveryEngine = snapshot;
             inputTiming.WaitingForInputs = true;
-            return Skip("Waiting for the setup strike's closed option minute.");
+            var next = await feed.NextClosedPanelAsync(panel, open, r, chain.Missing, token);
+            inputTiming.RouteChanged = RouteChanged();
+            if (inputTiming.RouteChanged)
+                return Skip("Index feed changed while waiting for a setup strike.");
+            if (next == null) return Skip("Waiting for the setup strike's closed option minute.");
+            stocks = leaders.Closes(open, r);
+            if (stocks.Values.Any(a => a[^1] <= 0) || !next.Prices.Values.Any(a => a[^1].Liquid))
+                return Skip("Closed inputs changed while waiting for a setup strike.");
+            panel = next;
+            inputTiming.StrikeRechecks++;
+            inputTiming.SnapshotMs = Offset();
+            inputTiming.WaitingForInputs = false;
+            chain = new SensexContinuationFeed.ObservedChain(panel);
+            data = new SessionData(day, panel.Expiry.DayNumber - day.DayNumber, cash, closes, stocks, chain);
+            // Rescore the same minute from its untouched pre-signal state.
+            evaluator = recoveryEngine = snapshot.CopyBeforeSignal();
+            plan = evaluator.BeginMinute(data, r, false, .05m);
         }
         if (plan is null) return Skip("No qualifying CE or PE option recovery setup on the closed data.");
         if (!panel.Contracts.TryGetValue(plan.Strike * plan.Setup.Side, out var binding) ||

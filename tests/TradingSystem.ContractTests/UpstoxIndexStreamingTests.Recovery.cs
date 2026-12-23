@@ -326,6 +326,8 @@ public sealed partial class UpstoxIndexStreamingTests
     [InlineData(-1, "firstLate")]
     [InlineData(1, "expiredMinute")]
     [InlineData(-1, "expiredMinute")]
+    [InlineData(1, "delayedClose")]
+    [InlineData(-1, "delayedClose")]
     public async Task RecoveryUsesExactSideStrikeAndAnObservedRebound(int side, string scenario)
     {
         const int count = 30;
@@ -347,6 +349,7 @@ public sealed partial class UpstoxIndexStreamingTests
             return new SensexContinuationFeed.Binding($"BSE_FO|{k}", instrument, side * k * 100);
         }).ToArray();
         feed.Track(bindings);
+        Action? publishLast = null;
         foreach (var bind in bindings)
         for (int i = 0; i < count; i++)
         {
@@ -357,14 +360,41 @@ public sealed partial class UpstoxIndexStreamingTests
             var stamp = start.AddMinutes(i);
             var volume = bind.SignedStrike > side * 80000 ? 150 : 1400;
             feed.Bar(bind.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, volume, 12000));
+            if (scenario == "delayedClose" && i == count - 1 && bind.SignedStrike == side * 80000 - 100)
+            {
+                publishLast = () => feed.Bar(bind.Key, stamp, clock.Now, new(c-1, c+10, c-10, c, volume, 18000));
+                continue;
+            }
             feed.Bar(bind.Key, stamp, stamp.AddMinutes(1), new(c-1, c+10, c-10, c, volume, 18000));
         }
         var panel = Assert.IsType<SensexContinuationFeed.Panel>(feed.Snapshot(start, count));
         var data = new SessionData(Day, 2, bars, peer, Symbols.ToDictionary(name => name, _ => peer), panel.Prices);
         var engine = new SensexContinuationEngine(ContinuationForecast.Packaged, Day);
+        if (scenario == "delayedClose")
+        {
+            var prior = engine.CopyBeforeSignal();
+            var observed = new SensexContinuationFeed.ObservedChain(panel);
+            Assert.Null(engine.BeginMinute(data with { Chain = observed }, count, false, .05m));
+            Assert.True(engine.WaitingForStrike);
+            Assert.Equal(side * 80000 - 100, Assert.Single(observed.Missing));
+            clock.Now = clock.Now.AddMilliseconds(615);
+            Assert.NotNull(publishLast);
+            publishLast!();
+            panel = Assert.IsType<SensexContinuationFeed.Panel>(
+                await feed.NextClosedPanelAsync(panel, start, count, observed.Missing, CancellationToken.None));
+            data = data with { Chain = new SensexContinuationFeed.ObservedChain(panel) };
+            engine = prior.CopyBeforeSignal();
+        }
         var plan = Assert.IsType<EntryPlan>(engine.BeginMinute(data, count, false, .05m));
         Assert.Equal(side, plan.Setup.Side);
         Assert.Equal(80000 - 300 * side, plan.Strike);
+        if (scenario == "delayedClose")
+        {
+            var onTime = new SensexContinuationEngine(ContinuationForecast.Packaged, Day);
+            Assert.Equal(onTime.BeginMinute(data with { Chain = panel.Prices }, count, false, .05m), plan);
+            Assert.Equal(start.AddMinutes(count), plan.Start);
+            return;
+        }
         var binding = panel.Contracts[side * plan.Strike];
         var watch = new MultiMarketPaperTradingService.RecoveryWatch(feed, panel, binding, engine, plan);
         var candidate = watch.Select(.73m).Candidate;

@@ -594,7 +594,11 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
         var candleDecisionTime = latestCandle.OpenTimeUtc.AddSeconds(latestCandle.IntervalSeconds);
-        cycleInputs["closeToEvaluationMs"] = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
+        var closeToEvaluationMs = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
+        cycleInputs["closeToEvaluationMs"] = closeToEvaluationMs;
+        if (closeToEvaluationMs >= 1000 && scope.ServiceProvider.GetService<NativeMinuteTimings>()
+            ?.Read("nifty", source, candleDecisionTime) is { } history)
+            cycleInputs["nativeMinuteHistory"] = history;
         // A restart can recover only a provably unfinished quote read. Never
         // infer non-submission from a missing fill or broker response.
         if (NiftyRecheck.AlreadyDecided(recoverySignals, candleDecisionTime, handoff.Retry))

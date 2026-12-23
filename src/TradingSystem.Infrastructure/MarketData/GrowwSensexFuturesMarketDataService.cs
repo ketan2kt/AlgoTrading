@@ -146,8 +146,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         var fast = nifty != null;
         var gate = new NiftyClosedMinuteRefresh(retrySeconds: 4, firstAttemptMs: fast ? 50 : 1000);
         var bootstrapped = new Dictionary<string, DateOnly>(StringComparer.Ordinal);
-        // The shorter tick inspects memory only. A missing first response
-        // may use one early repair, never an extra attempt on HTTP failure.
+        // The shorter tick inspects memory only. Only verified publication
+        // misses can consume additional attempts, never HTTP failures.
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(fast ? 100 : 1000), timeProvider);
         while (await timer.WaitForNextTickAsync(token))
         {
@@ -161,7 +161,14 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 ? timings.Read(market.Code, provider, NiftyClosedMinuteRefresh.CloseAt(now))?.First : null;
             var missing = first is { Failure: null, ProviderMismatch: false } &&
                 (first.CurrentSpot == false || market == TradingMarketCatalog.Nifty && first.CurrentFuture == false);
-            if (!gate.Begin(now, provider, missing)) continue;
+            if (!gate.Begin(now, provider, missing))
+            {
+                var end = NiftyClosedMinuteRefresh.CloseAt(now);
+                if (market != TradingMarketCatalog.Nifty || nifty == null || provider != "Upstox" ||
+                    closingBar || !NiftyClosedMinuteRefresh.PairRepairWindow((now - end).TotalMilliseconds) ||
+                    nifty.PairDelivered(end, now) ||
+                    !gate.RepairPair(now, timings.Read(market.Code, provider, end))) continue;
+            }
             var day = DateOnly.FromDateTime(india.Date);
             var bootstrap = market == TradingMarketCatalog.Nifty && bootstrapped.GetValueOrDefault(provider) != day;
             var needIndex = bootstrap || closingBar || provider == "Upstox";
@@ -312,7 +319,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         // Do not let a zero-volume placeholder occupy the immutable native
         // slot or acknowledge it to the refresh gate. A later pull can fill it.
         if (market == TradingMarketCatalog.Nifty)
-            history = history with { Candles = history.Candles.Where(c => c.Volume > 0).ToArray() };
+            history = NiftyClosedMinuteRefresh.PublishedFutures(history);
         await importer.ImportAsync(future, history, now, token);
         var active = Current(history);
         if (active && provider == "Groww" && market == TradingMarketCatalog.Nifty)

@@ -126,7 +126,9 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
                 if (!histories.TryGetValue(cacheKey, out saved) || refreshClose || day == Today &&
                     NeedsMinuteRefresh(saved.At, saved.Data, request.EndUtc, started, saved.Requested,
                         instrument.Type == InstrumentType.Index ||
-                        instrument.Type == InstrumentType.Future && instrument.Exchange == "NSE"))
+                        instrument.Type == InstrumentType.Future && instrument.Exchange == "NSE",
+                        requireVolume: instrument.Type == InstrumentType.Future && instrument.Exchange == "NSE",
+                        niftyPair: instrument.Exchange == "NSE"))
                 {
                     var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                     var path = day == Today ? $"intraday/{Uri.EscapeDataString(key)}/minutes/1" :
@@ -328,7 +330,8 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     }
 
     internal static bool NeedsMinuteRefresh(DateTimeOffset fetched, GrowwHistoricalCandles history,
-        DateTimeOffset requestedEnd, DateTimeOffset now, DateTimeOffset? previousRequest = null, bool entryMinute = false)
+        DateTimeOffset requestedEnd, DateTimeOffset now, DateTimeOffset? previousRequest = null,
+        bool entryMinute = false, bool requireVolume = false, bool niftyPair = false)
     {
         var close = NiftyClosedMinuteRefresh.CloseAt(requestedEnd);
         if (now - fetched >= TimeSpan.FromSeconds(15) || fetched < close) return true;
@@ -339,8 +342,24 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
             requestedEnd <= now && requestedEnd - prior >= TimeSpan.FromSeconds(4);
         var early = entryMinute && NiftyClosedMinuteRefresh.EarlyRepair(fetched, now) &&
             requestedEnd >= close.AddMilliseconds(400) && requestedEnd <= now;
-        return (early || retryDue || now - fetched >= TimeSpan.FromSeconds(4)) && now < close.AddSeconds(12) &&
-            !history.Candles.Any(c => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp) == close.AddMinutes(-1));
+        // A 400ms repair replaces the first request in the cache, but the worker
+        // still retries at first + 4s. Don't spend that retry on the cached miss.
+        var ms = (requestedEnd - close).TotalMilliseconds;
+        var repairWindow = entryMinute && requestedEnd <= now &&
+            (ms is >= 4000 and < 8000 && fetched < close.AddSeconds(4) ||
+             niftyPair && NiftyClosedMinuteRefresh.PairRepairWindow(ms) &&
+                fetched < close.AddMilliseconds(ms < 1500 ? 800 : 8500));
+        // A late repair must not push a missed close past the regular Nifty
+        // +17/+32/+47s continuity reads. Use the scheduled slot, not the
+        // time spent looking up instruments on the previous probe.
+        var continuity = entryMinute && niftyPair && requestedEnd <= now && ms >= 17000 &&
+            fetched < close.AddSeconds(2 + 15 * (int)((ms - 2000) / 15000)) &&
+            now - fetched >= TimeSpan.FromSeconds(4);
+        return (continuity || now < close.AddSeconds(12) &&
+            (early || retryDue || repairWindow || now - fetched >= TimeSpan.FromSeconds(4))) &&
+            !history.Candles.Any(c =>
+                (!requireVolume || c.Volume > 0) &&
+                GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp) == close.AddMinutes(-1));
     }
 
     public void Dispose()

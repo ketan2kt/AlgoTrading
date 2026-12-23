@@ -15,9 +15,32 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
     private TaskCompletionSource? pendingPanel;
     private DateTimeOffset pendingOpen;
     private int? pendingStrike;
+    private sealed record CloseWait(DateTimeOffset Start, IReadOnlySet<int> Keys, TaskCompletionSource Signal);
+    private CloseWait? closeWait;
     internal sealed record Binding(string Key, Instrument Instrument, int SignedStrike);
     internal sealed record Panel(long Generation, DateOnly Expiry, Dictionary<int, Binding> Contracts,
         Dictionary<int, Premium[]> Prices);
+
+    // Observe the actual chain lookups without duplicating the engine's choice
+    // of side, ATM, confirmation or comparison strikes in the feed.
+    internal sealed class ObservedChain(Panel panel) : IReadOnlyDictionary<int, Premium[]>
+    {
+        private readonly HashSet<int> missing = [];
+        internal IReadOnlySet<int> Missing => missing;
+        public bool TryGetValue(int key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out Premium[] value)
+        {
+            if (!panel.Prices.TryGetValue(key, out value)) return false;
+            if (!value[^1].Valid) missing.Add(key);
+            return true;
+        }
+        public Premium[] this[int key] => TryGetValue(key, out var rows) ? rows : throw new KeyNotFoundException();
+        public IEnumerable<int> Keys => panel.Prices.Keys;
+        public IEnumerable<Premium[]> Values => panel.Prices.Values;
+        public int Count => panel.Prices.Count;
+        public bool ContainsKey(int key) => panel.Prices.ContainsKey(key);
+        public IEnumerator<KeyValuePair<int, Premium[]>> GetEnumerator() => panel.Prices.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
     internal sealed record Tick(long Sequence, DateTimeOffset At, DateTimeOffset Received, GrowwQuote Quote);
     internal sealed record Fill(EntryIntent Intent, Tick Tick, long Generation);
     internal sealed class WatchTrace
@@ -64,6 +87,9 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
                 else next.Add(binding.Key, new(binding with { }));
             }
             if (contracts.Count != 0 && !contracts.Values.Any(next.ContainsValue)) generation++;
+            if (closeWait != null && (contracts.Count != next.Count ||
+                contracts.Any(kv => !ReferenceEquals(kv.Value, next.GetValueOrDefault(kv.Key)))))
+                closeWait.Signal.TrySetResult();
             contracts = next;
         }
     }
@@ -73,6 +99,7 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
         lock (sync)
         {
             generation++;
+            closeWait?.Signal.TrySetResult();
             foreach (var series in contracts.Values)
             {
                 series.Prints.Clear();
@@ -103,7 +130,10 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
                 return;
             }
             var oi = series.Interest.GetValueOrDefault(start, series.Bars.GetValueOrDefault(start).Oi);
+            var firstClose = !series.Bars.ContainsKey(start);
             series.Bars[start] = bar with { Oi = oi };
+            if (firstClose && closeWait?.Start == start && closeWait.Keys.Contains(series.Contract.SignedStrike))
+                closeWait.Signal.TrySetResult();
             if (series.Bars.Count > 20) series.Bars.Remove(series.Bars.Keys.Min());
             if (pendingPanel != null && pendingOpen == start && Ready(start, pendingStrike))
             {
@@ -184,6 +214,35 @@ internal sealed class SensexContinuationFeed(TimeProvider clock)
             }
             return new(generation, expiry, bindings, prices);
         }
+    }
+
+    internal async Task<Panel?> NextClosedPanelAsync(Panel panel, DateTimeOffset open, int r,
+        IReadOnlySet<int> missing, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var start = open.AddMinutes(r - 1);
+        var deadline = open.AddMinutes(r).AddSeconds(4);
+        bool SamePanel() => generation == panel.Generation && contracts.Count == panel.Contracts.Count &&
+            panel.Contracts.Values.All(b => ReferenceEquals(contracts.GetValueOrDefault(b.Key)?.Contract, b));
+        bool ReadyNow() => missing.Any(k => panel.Contracts.TryGetValue(k, out var b) &&
+            !panel.Prices[k][^1].Valid && contracts[b.Key].Bars.ContainsKey(start));
+        CloseWait wait;
+        TimeSpan remaining;
+        lock (sync)
+        {
+            remaining = deadline - clock.GetUtcNow();
+            if (remaining <= TimeSpan.Zero || missing.Count == 0 || !SamePanel()) return null;
+            // A final can arrive during scoring. Check and register atomically.
+            if (ReadyNow()) return Snapshot(open, r);
+            if (closeWait != null) return null; // One serial entry lane.
+            closeWait = wait = new(start, missing, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        }
+        try { await wait.Signal.Task.WaitAsync(remaining, clock, token); }
+        catch (TimeoutException) { return null; }
+        finally { lock (sync) closeWait = null; }
+        token.ThrowIfCancellationRequested();
+        lock (sync)
+            return clock.GetUtcNow() < deadline && SamePanel() && ReadyNow() ? Snapshot(open, r) : null;
     }
 
     internal bool Current(Panel panel, Binding binding, EntryPlan plan, Fill fill, DateTimeOffset now)

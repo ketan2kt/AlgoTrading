@@ -1,6 +1,14 @@
-# Current handover — 22 December 2026
+# Current handover — 23 December 2026
+
+## 23 December — Nifty and Sensex close delivery
+
+- Production f80a316 through 14:06 IST (partial session): at 11:53 both Nifty streams lacked a verified futures bar, Groww failed its chain check and Upstox history missed at +120/+418ms. Still waiting for futures at +18.345s; evaluation began +47.140s. The exact later publication time is unknown. The +4s retry can reuse the early cached miss. A separate control-read timeout occurred at 13:37. Sensex had 511 option-input waits over 214 of 276 eligible minutes; first completed selection was 2–4s after close for 197 of those 214.
+- Nifty: rearm an invalidated stream wake, bypass only incomplete cached responses at scheduled retries, allow bounded near/late Upstox pair repairs on verified misses, and keep zero-volume futures placeholders out of both normal and continuity imports. Add last native retry evidence for slow evaluations. Sensex: observe subscribed strikes read by the existing scorer; check arrivals during scoring and wake only for needed finals within the original 4s input window. Restore pre-signal state, recheck route, bindings, generation and inputs. Serial fallback retained. No trading, risk, stop or exit changes.
+- Local regression checks passed: 1,337 unit, 752 contract, 4 architecture. Rebuilt final targeted tests 53/53 including both delayed-vs-on-time CE and PE plan comparisons, reconnect, rollover, expiry, cancellation and Nifty retry timing. PostgreSQL integration coverage runs in CI. Release authorized after CI. Broker publication and DB response time remain external constraints; actual production latency unverified.
 
 ## 22 December — broker stop verification and lifecycle delivery
+
+- Published f80a316. [CI 51128533611](https://github.com/ketan2kt/AlgoTrading/actions/runs/51128533611) passed including PostgreSQL and verified release package. [Deployment 51129945512](https://github.com/ketan2kt/AlgoTrading/actions/runs/51129945512) dispatched once. Completion and production behavior unverified. Temporary local cluster stopped and removed.
 
 - Local backend and policy checks passed. Focused PostgreSQL tests with fake brokers passed, including the expanded 21-case lifecycle matrix per market/broker after isolating mock stop lists, both exit wakeups and injected pre-decision write timeouts (including Sensex CE and PE). Of the original 20 adverse stop snapshots all now request verification, with no false alerts on the four healthy controls. Live execution not exercised.
 
