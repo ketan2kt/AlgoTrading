@@ -2,8 +2,14 @@ import {chartIndicatorDefaults, readChartIndicators} from './chart-indicator-pre
 
 describe('chart indicator preferences',()=>{
   it('starts the index terminal clean without removing core indicators',()=>{
-    expect(chartIndicatorDefaults(true)).toEqual({day:true,previous:false,openingRange:false,vwap:true,ema:true,structure:true,structureHistory:false,adx:true,chandelier:false});
+    expect(chartIndicatorDefaults(true)).toEqual({day:true,previous:false,openingRange:false,vwap:true,ema:true,structure:true,structureHistory:false,adx:true,chandelier:false,
+      direction:true,phase:true,strength:true,zones:true,trendStrip:true});
     expect(chartIndicatorDefaults(false).chandelier).toBe(true);
+  });
+  it('keeps existing choices when adding the five optional direction overlays',()=>{
+    expect(readChartIndicators('{"adx":false,"zones":false}',true)).toMatchObject({
+      adx:false,zones:false,direction:true,phase:true,strength:true,trendStrip:true});
+    expect(chartIndicatorDefaults(false)).toMatchObject({direction:false,phase:false,strength:false,zones:false,trendStrip:false});
   });
   it('retains explicit selections and ignores invalid stored preferences',()=>{
     expect(readChartIndicators('{"chandelier":true,"adx":false,"day":"false"}',true)).toMatchObject({chandelier:true,adx:false,day:true});

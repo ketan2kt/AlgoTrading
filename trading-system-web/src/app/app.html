@@ -336,6 +336,7 @@
           } @else if (view.chartDisplay; as chart) {
             <div class="feed-notice" role="status">Upstox · chart only · Price {{(chart.quoteIsFresh ?? chart.isFresh) ? 'Live' : 'Stale'}} · Candles {{(chart.candlesAreFresh ?? chart.isFresh) ? 'current' : 'delayed'}}@if (chart.latestCandleEndUtc; as candleEnd) { ({{candleEnd | date:'HH:mm:ss':'Asia/Kolkata'}})}. Trading still uses Groww. Futures volume/VWAP unavailable.</div>
           }
+          <ng-template #quoteHeader>
           <div class="desk-chart-toolbar desk-quote-header">
             <div class="desk-index-quote">
               <strong class="desk-chart-title">{{ preparedMarketName() }} <small>· {{chartTimeframeMinutes}}m</small></strong>
@@ -357,11 +358,20 @@
             @if (selectedMarket === 'natural-gas') { <div class="desk-safety-tools"><ng-container [ngTemplateOutlet]="paperStop" /></div> }
           </div>
 
+          </ng-template>
+          @if (selectedMarket === 'natural-gas') { <ng-container [ngTemplateOutlet]="quoteHeader" /> }
           @if (chartHistoryMessage) { <small class="desk-history-message" role="status">{{ chartHistoryMessage }}</small> }
           @defer (on immediate) {
-            <app-nifty-chart [snapshot]="view" [displayNow]="marketClockNow" [timeframeMinutes]="chartTimeframeMinutes" [terminal]="selectedMarket !== 'natural-gas'" [controlsOpen]="chartToolsOpen" />
-          } @placeholder { <div style="height:clamp(280px,50dvh,440px)">Loading chart…</div> }
-          @error { <p role="alert">Chart could not load. Refresh the page to retry.</p> }
+            <app-nifty-chart [snapshot]="view" [displayNow]="marketClockNow" [timeframeMinutes]="chartTimeframeMinutes" [terminal]="selectedMarket !== 'natural-gas'" [controlsOpen]="chartToolsOpen">
+              @if (selectedMarket !== 'natural-gas') { <ng-container [ngTemplateOutlet]="quoteHeader" /> }
+            </app-nifty-chart>
+          } @placeholder {
+            @if (selectedMarket !== 'natural-gas') { <ng-container [ngTemplateOutlet]="quoteHeader" /> }
+            <div style="height:clamp(280px,50dvh,440px)">Loading chart…</div>
+          } @error {
+            @if (selectedMarket !== 'natural-gas') { <ng-container [ngTemplateOutlet]="quoteHeader" /> }
+            <p role="alert">Chart could not load. Refresh the page to retry.</p>
+          }
           <p class="chart-attribution">
             Charts by TradingView Lightweight Charts™. Market data source: {{view.chartDisplay?.source || view.paperMarketDataSource || 'Groww'}}{{view.chartDisplay ? ' · display only' : ''}}.
           </p>

@@ -1,5 +1,10 @@
 # Current handover — 23 December 2026
 
+## Nifty and Sensex compact direction indicators
+
+- Shared index chart only. Five saved toggles in Indicators: 1m/5m/15m, phase, strength, repeated swing zones and five-pixel trend strip. Three complete candles per reading, not a trade score. The second confirmed swing starts a zone; a closing break removes it. No API, order, strategy, stop, risk or feed changes.
+- Production frontend build and 191 tests passed. Isolated browser checks used simulated candles, both markets, saved choices and clean defaults, 320–1366px. No market-session or profitability claim. [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) must pass for [deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml).
+
 ## 23 December — Nifty and Sensex close delivery
 
 - Production f80a316 through 14:06 IST (partial session): at 11:53 both Nifty streams lacked a verified futures bar, Groww failed its chain check and Upstox history missed at +120/+418ms. Still waiting for futures at +18.345s; evaluation began +47.140s. The exact later publication time is unknown. The +4s retry can reuse the early cached miss. A separate control-read timeout occurred at 13:37. Sensex had 511 option-input waits over 214 of 276 eligible minutes; first completed selection was 2–4s after close for 197 of those 214.

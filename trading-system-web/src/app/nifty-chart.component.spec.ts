@@ -40,6 +40,37 @@ describe('shared index chart indicators',()=>{
     candles:Array.from({length:60},(_,i)=>({openTimeUtc:new Date(Date.parse('2026-11-19T03:45:00Z')+i*60000).toISOString(),
       intervalSeconds:60,open:100+offset+i,close:100+offset+i,high:101+offset+i,low:99+offset+i,volume:0,isClosed:true}))
   } as unknown as TradingWorkspaceSnapshot);
+  it.each(['nifty','sensex'])('toggles each direction feature independently on %s and clears prior readings',market=>{
+    const fixture=TestBed.createComponent(NiftyChartComponent);
+    const view=snapshot(market);
+    fixture.componentRef.setInput('terminal',true);
+    fixture.componentRef.setInput('snapshot',view);
+    fixture.detectChanges();
+    const el:HTMLElement=fixture.nativeElement;
+    const toggle=(name:string)=>{
+      const button=Array.from(el.querySelectorAll('button')).find(b=>b.textContent.trim()===name)!;
+      button.click();fixture.detectChanges();
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+    };
+    expect(el.querySelector('.frames')?.textContent).toContain('15m');
+    toggle('1m / 5m / 15m');
+    expect(el.querySelector('.frames')).toBeNull();
+    expect(el.querySelector('.phase')?.textContent).toContain('Bullish');
+    toggle('Market phase');
+    expect(el.querySelector('.phase')).toBeNull();
+    expect(el.querySelector('.strength')?.textContent).toContain('/100');
+    toggle('Trend strength');
+    expect(el.querySelector('.direction-row')).toBeNull();
+    expect(el.querySelector('.trend-key')).not.toBeNull();
+    toggle('Trend history');
+    expect(el.querySelector('.trend-key')).toBeNull();
+    toggle('Support / resistance');
+    expect(JSON.parse(localStorage.getItem(terminalIndicatorKey)!)).toMatchObject({
+      direction:false,phase:false,strength:false,zones:false,trendStrip:false,ema:true,adx:true});
+    fixture.componentRef.setInput('snapshot',null);fixture.detectChanges();
+    expect(el.querySelectorAll('.indicator-legend-row')).toHaveLength(0);
+    fixture.destroy();
+  });
   it.each(['nifty','sensex'])('updates %s live price without rebuilding candles; expires and reconnects honestly',market=>{
     const fixture=TestBed.createComponent(NiftyChartComponent),now=Date.parse('2026-11-19T05:00:00Z');
     const view=snapshot(market);fixture.componentRef.setInput('snapshot',view);

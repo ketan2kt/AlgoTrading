@@ -25,7 +25,7 @@ type DailyNavigation = {
   dailyAnalysisTradesCopied:boolean; dailyMarketNet(report:DailyDiagnostics, market:string):number;
 };
 
-@Component({ selector: 'app-nifty-chart', standalone: true, template: '' })
+@Component({ selector: 'app-nifty-chart', standalone: true, template: '<ng-content />' })
 class MockNiftyChartComponent {
   @Input() displayNow=0;
   @Input({ required: true }) snapshot!: TradingWorkspaceSnapshot;
