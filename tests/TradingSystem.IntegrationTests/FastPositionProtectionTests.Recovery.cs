@@ -67,7 +67,8 @@ public sealed partial class FastPositionProtectionTests
               (1, "late"), (-1, "late"), (-1, "between"), (1, "between"),
               (1, "quote"), (-1, "quote"), (1, "final"), (-1, "final"), (1, "peer"),
               (-1, "disconnect"), (1, "expired"), (-1, "missingContext"),
-              (1, "firstSelected"), (1, "firstSame"), (1, "firstSwitch"), (1, "firstExpired"),
+              (1, "firstSelected"), (-1, "firstSelected"), (1, "firstSame"), (1, "firstSwitch"), (1, "firstExpired"),
+              (1, "secondRebound"), (-1, "secondRebound"),
               (-1, "firstSwitch"), (-1, "firstExpired"), (-1, "firstSame"),
               (1, "waitStrike"), (-1, "waitStrike"), (1, "waitPeer"), (-1, "waitPeer"),
         (1, "waitCash"), (-1, "waitCash"), (1, "waitLeaders"), (-1, "waitLeaders"),
@@ -178,7 +179,8 @@ public sealed partial class FastPositionProtectionTests
             var target = bindings.Single(b => b.SignedStrike == side*80000-300);
             var selected = bindings.Single(b => b.SignedStrike == side*80000-200);
             var earlySwitch = scenario is "firstSwitch" or "firstExpired";
-            var newStrike = scenario == "firstSelected" || (earlySwitch || scenario == "waitComparison") && side == 1;
+            var newStrike = scenario is "firstSelected" or "secondRebound" ||
+                (earlySwitch || scenario == "waitComparison") && side == 1;
             if (awaitingStrike)
             {
                 f.Clock.Now = now.AddSeconds(5);
@@ -191,11 +193,14 @@ public sealed partial class FastPositionProtectionTests
                     feed.Bar(target.Key, now.AddMinutes(-1), f.Clock.Now, new(1649,1660,1640,1650,1400,12000));
                 else feed.Bar(origin.Key, now.AddMinutes(-1), f.Clock.Now, new(1549,1560,1540,1550,150,12000));
             }
-            if (side == 1 && !firstSame)
+            if (!firstSame && !(side < 0 && earlySwitch))
             {
-                // In the fallback cases this contract has already rebounded before
-                // the signal. Its old offer must never fill the initial opportunity.
-                foreach (var (ms, price) in new[] { (110,1600m), (620,1594m), (newStrike ? 1300 : 950,1597m) })
+                // The selected contract may cross before the signal at 1200ms.
+                // Only a new, independent post-signal recovery is actionable.
+                (int Ms, decimal Price)[] prints = scenario == "secondRebound"
+                    ? [(110,1600m), (620,1594m), (950,1597m), (1220,1600m), (1250,1594m), (1300,1597m)]
+                    : [(110,1600m), (620,1594m), (newStrike ? 1300 : 950,1597m)];
+                foreach (var (ms, price) in prints)
                 {
                     var at = now.AddMilliseconds(ms + (awaitingStrike ? 5000 : delayed ? 2521 : 0));
                     feed.Print(selected.Key, at, at, new(price,at.ToUnixTimeMilliseconds(),price-.05m,200,
@@ -209,6 +214,17 @@ public sealed partial class FastPositionProtectionTests
                     price+.05m,200,30000,12000,null) { Source = "Upstox", ObservedAtUtc = at });
             }
             if (newStrike) f.Clock.Now = now.AddMilliseconds(awaitingStrike ? 6300 : 1300);
+            // After the watcher consumes all queued prints, advance the frozen
+            // fixture clock to the real expiry of an unfilled first opportunity.
+            // No advance for a pending quote, missing input, or next-minute watch.
+            if (!firstSame && !earlySwitch && !newStrike)
+                f.Clock.BeforeTimer = () =>
+                {
+                    if (feed.DisplayWatch(f.Clock.Now) is not { Stage: "Rebound" } watch ||
+                        watch.StartUtc != now) return;
+                    f.Clock.BeforeTimer = null;
+                    f.Clock.Now = now.AddMinutes(1);
+                };
             if (scenario is "kill" or "killDuringWatch")
             {
                 Task? running = null;
@@ -252,6 +268,7 @@ public sealed partial class FastPositionProtectionTests
                 var opened = await db.MarketPaperPositions.SingleAsync();
                 Assert.Equal((newStrike ? selected : target).Instrument.Id, opened.ExecutionInstrumentId);
                 Assert.Equal(newStrike ? 1597.05m : 1647.05m, opened.EntryPrice);
+                if (scenario == "secondRebound") Assert.True(opened.OpenedAtUtc >= now.AddMilliseconds(1300));
                 Assert.Equal(SensexContinuationEngine.Strategy, opened.Strategy);
                 Assert.True(opened.OpenedAtUtc < now.AddMinutes(1));
                 continue;

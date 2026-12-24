@@ -307,6 +307,12 @@ public sealed partial class FastPositionProtectionTests
     {
         public DateTimeOffset Now { get; set; } = new(2026, 12, 4, 4, 33, 0, TimeSpan.Zero);
         public override DateTimeOffset GetUtcNow() => Now;
+        public Action? BeforeTimer { get; set; }
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            BeforeTimer?.Invoke();
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
     }
     private sealed class Journal : IPaperBrokerJournal
     {
