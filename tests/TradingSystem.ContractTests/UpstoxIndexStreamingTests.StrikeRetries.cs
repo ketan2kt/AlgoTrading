@@ -1,0 +1,122 @@
+using TradingSystem.Application.Broker;
+using TradingSystem.Application.Execution.SensexContinuation;
+using TradingSystem.Infrastructure.MarketData;
+using Binding = TradingSystem.Infrastructure.MarketData.SensexContinuationFeed.Binding;
+using TradeStamp = TradingSystem.Infrastructure.MarketData.SensexContinuationFeed.TradeStamp;
+
+namespace TradingSystem.ContractTests;
+
+public sealed partial class UpstoxIndexStreamingTests
+{
+    private sealed class RetryStrip : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck
+    {
+        internal List<int[]> Requests { get; } = [];
+        internal required Func<Binding, int, bool> CanStamp;
+        internal required Func<Binding, int, Premium?> Read;
+        public Task<Dictionary<string, TradeStamp>> ReadStampsAsync(Binding[] keys, DateTimeOffset end,
+            CancellationToken token)
+        {
+            Requests.Add(keys.Select(b => b.SignedStrike).ToArray());
+            return Task.FromResult(keys.Where(b => CanStamp(b,Requests.Count)).ToDictionary(b => b.Key,
+                _ => new TradeStamp(end.AddMilliseconds(-500 + Requests.Count).ToUnixTimeMilliseconds(),655.85m,9400)));
+        }
+
+        public Task<Dictionary<string, Premium>> ReadUnrolledAsync(Binding[] keys, DateTimeOffset end,
+            IReadOnlyDictionary<string, TradeStamp> first, CancellationToken token)
+        {
+            var rows = new Dictionary<string,Premium>();
+            foreach (var b in keys)
+                if (Read(b,Requests.Count) is { } candle) rows.Add(b.Key,candle);
+            return Task.FromResult(rows);
+        }
+
+        public async Task<Dictionary<string, Premium>> ClosesAsync(Binding[] keys, DateTimeOffset end,
+            CancellationToken token)
+        {
+            await Task.Delay(Timeout.Infinite,token);
+            return [];
+        }
+        public Task<GrowwQuote?> TradeAsync(Binding binding, CancellationToken token) => throw new NotSupportedException();
+    }
+
+    // Reproduce the observed timing and strike. The intermediate responses
+    // are fixtures: archived summaries did not contain per-strike timestamps.
+    [Theory]
+    [InlineData(82200,8744,true)]
+    [InlineData(-82000,1208,false)]
+    [InlineData(-82300,1220,false)]
+    [InlineData(-82300,1136,true)]
+    public async Task RecheckUsesOnlyTheMissingStrikeInsideTheSameSecond(int strike, int priorDelay, bool missingStamp)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(50) };
+        var premium = new Premium(662,664,652,655.85m,920,0);
+        var source = new RetryStrip
+        {
+            CanStamp = (b,n) => b.SignedStrike != strike || !missingStamp || n > 1,
+            Read = (b,n) => b.SignedStrike == strike && n == 1 ? null : premium
+        };
+        var feed = new SensexContinuationFeed(clock,source);
+        feed.Track([Strike(strike),Strike(-strike)]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        feed.CheckQuietStrikes(At,stop.Token);
+        var open = At.AddMinutes(-16);
+        var panel = feed.Snapshot(open,16)!;
+        Assert.False(panel.Prices[strike][^1].Valid);
+        Assert.True(panel.Prices[-strike][^1].Valid);
+        clock.Now = At.AddMilliseconds(164);
+        var required = new HashSet<int> { strike };
+        feed.RequestBatch(At,panel,required,stop.Token);
+        var waiting = feed.NextClosedPanelAsync(panel,open,16,required,stop.Token);
+        Assert.False(waiting.IsCompleted);
+        clock.Now = At.AddMilliseconds(300);
+        feed.CheckQuietStrikes(At,stop.Token,retry:true);
+        var closed = await waiting.WaitAsync(stop.Token);
+        Assert.NotNull(closed);
+        Assert.Equal(premium,closed.Prices[strike][^1]);
+        Assert.True(clock.Now < At.AddMilliseconds(Math.Min(1000,priorDelay)));
+        clock.Now = At.AddMilliseconds(650);
+        feed.CheckQuietStrikes(At,stop.Token,retry:true);
+        Assert.Equal(2,source.Requests.Count);
+        Assert.Equal([strike],source.Requests[1]);
+        var report = feed.BatchReport(At)!;
+        Assert.Empty(report.Pending);
+        Assert.Contains(missingStamp ? "NoPriorStamp" : "NoMatch",report.StrikeProof![strike]);
+        Assert.Contains("300:Matched",report.StrikeProof[strike]);
+        await stop.CancelAsync();
+    }
+
+    [Theory]
+    [InlineData(82200,true)]
+    [InlineData(-82300,true)]
+    [InlineData(82200,false)]
+    [InlineData(-82300,false)]
+    public async Task NewerTradeRequiresRevalidationAndRetryBudgetIsPerMinute(int strike, bool catchesUp)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(50) };
+        var b = Strike(strike);
+        var source = new RetryStrip
+        {
+            CanStamp = (_,_) => true,
+            Read = (_,_) => new Premium(662,664,652,655.85m,920,0)
+        };
+        var feed = new SensexContinuationFeed(clock,source);
+        feed.Track([b]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var trade = At.AddMilliseconds(catchesUp ? -497 : -496);
+        feed.Print(b.Key,trade,clock.Now,Book(trade,655.85m));
+        feed.CheckQuietStrikes(At,stop.Token);
+        feed.RequestBatch(At,null,[strike],stop.Token);
+        foreach (var delay in new[] { 300,300,450,650,825,920,1000 })
+        {
+            clock.Now = At.AddMilliseconds(delay);
+            feed.CheckQuietStrikes(At,stop.Token,retry:true);
+        }
+        var report = feed.BatchReport(At)!;
+        Assert.Equal(3,source.Requests.Count);
+        Assert.Equal(3,report.VerifiedReads);
+        Assert.Contains("NewerPrint",report.StrikeProof![strike]);
+        Assert.Equal(catchesUp,feed.Snapshot(At.AddMinutes(-16),16)!.Prices[strike][^1].Valid);
+        Assert.Equal(catchesUp,report.Pending.Length == 0);
+        await stop.CancelAsync();
+    }
+}

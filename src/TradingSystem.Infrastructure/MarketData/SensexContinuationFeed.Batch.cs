@@ -4,7 +4,7 @@ internal sealed partial class SensexContinuationFeed
 {
     // One series of non-blocking reads per minute across all scorer passes and
     // route changes. One response can cover both sides and the comparison strip.
-    private static readonly int[] CloseSlotsMs = [0, 325, 700, 1300, 2700, 5200, 9500, 17000, 30500, 46000];
+    private static readonly int[] CloseSlotsMs = [0, 325, 700, 865, 1300, 2700, 5200, 9500, 17000, 30500, 46000];
     private DateTimeOffset batchEnd;
     private bool batchRunning, needsLiquid;
     private int batchSlot, batchReads, batchRecovered;
@@ -27,13 +27,15 @@ internal sealed partial class SensexContinuationFeed
     }
 
     internal sealed record CloseReport(int Reads, int Recovered, string? Result, int[] Pending,
-        int Verified, int VerifiedReads, string? ProofStatus);
+        int Verified, int VerifiedReads, string? ProofStatus, Dictionary<int,string>? StrikeProof);
     internal CloseReport? BatchReport(DateTimeOffset end)
     {
         lock (sync) return batchEnd != end ? null :
             new(batchReads, batchRecovered, batchResult, lateNeeded.Order().ToArray(),
                 verifiedEnd == end ? verified : 0, verifiedEnd == end ? verifiedReads : 0,
-                verifiedEnd == end ? proofStatus : null);
+                verifiedEnd == end ? proofStatus : null,
+                verifiedEnd == end ? strikeProof.Where(p => !p.Value.EndsWith(":Matched;", StringComparison.Ordinal) ||
+                    p.Value.Count(c => c == ';') > 2).ToDictionary() : null);
     }
 
     internal void RequestBatch(DateTimeOffset end, Panel? panel, IReadOnlyCollection<int> required,
@@ -82,7 +84,7 @@ internal sealed partial class SensexContinuationFeed
                     var now = clock.GetUtcNow();
                     if (batchSlot >= CloseSlotsMs.Length ||
                         (!needsLiquid && lateNeeded.Count == 0 && (primed != end ||
-                            CloseSlotsMs[batchSlot] >= 1000 || now >= end.AddSeconds(1))) ||
+                            CloseSlotsMs[batchSlot] > 700 || now >= end.AddSeconds(1))) ||
                         now < end || now >= end.AddMinutes(1))
                     {
                         batchRunning = false;

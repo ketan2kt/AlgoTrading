@@ -22,6 +22,8 @@ internal sealed partial class SensexContinuationFeed
     private int verified, verifiedReads;
     private string? proofStatus;
     private bool proofBusy;
+    private DateTimeOffset nextProof;
+    private readonly Dictionary<int, string> strikeProof = [];
 
     // Retain the broker I1, never reconstruct OHLC from sampled LTPs. A timer
     // or a book refresh alone cannot make a forming row eligible for scoring.
@@ -62,9 +64,14 @@ internal sealed partial class SensexContinuationFeed
         verified = verifiedReads = 0;
         proofStatus = null;
         proofBusy = false;
+        nextProof = default;
+        strikeProof.Clear();
     }
 
-    internal void CheckQuietStrikes(DateTimeOffset end, CancellationToken token)
+    // Only retry outstanding scorer demand. The first full quote can precede
+    // the exchange rollover, or disagree with a trade arriving during the read.
+    // Re-read all three legs; never carry evidence across attempts.
+    internal void CheckQuietStrikes(DateTimeOffset end, CancellationToken token, bool retry = false)
     {
         if (snapshots is not ISensexVolumeCheck reader || token.IsCancellationRequested) return;
         Binding[] keys;
@@ -74,17 +81,29 @@ internal sealed partial class SensexContinuationFeed
             var now = clock.GetUtcNow();
             if (end < verifiedEnd || now < end || now >= end.AddSeconds(1)) return;
             BeginProof(end);
-            if (proofBusy || verifiedReads != 0) return;
+            if (proofBusy || verifiedReads >= 3 || now < nextProof ||
+                (!retry && verifiedReads != 0) || (retry && (batchEnd != end || now >= end.AddMilliseconds(900)))) return;
             var start = end.AddMinutes(-1);
+            var needAny = retry && needsLiquid && !Ready(start, null);
             keys = contracts.Values.Where(s => (reader is ISensexUnrolledCheck || s.Tail?.Start == start) &&
+                    (!retry || needAny || lateNeeded.Contains(s.Contract.SignedStrike)) &&
                     !s.Bars.ContainsKey(start))
                 .Select(s => s.Contract).ToArray();
             if (keys.Length == 0) return;
             version = generation;
             proofBusy = true;
             verifiedReads++;
+            nextProof = now.AddMilliseconds(210);
+            foreach (var b in keys) TraceProof(b, "Reading");
         }
         _ = ConfirmQuietAsync(reader, keys, version, end, token);
+    }
+
+    private void TraceProof(Binding b, string outcome)
+    {
+        var strike = b.SignedStrike;
+        var elapsed = (int)(clock.GetUtcNow() - verifiedEnd).TotalMilliseconds;
+        strikeProof[strike] = $"{strikeProof.GetValueOrDefault(strike)}{elapsed}:{outcome};";
     }
 
     private async Task ConfirmQuietAsync(ISensexVolumeCheck reader, Binding[] keys, long version,
@@ -93,7 +112,9 @@ internal sealed partial class SensexContinuationFeed
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromMilliseconds(850));
+            var budget = end.AddSeconds(1) - clock.GetUtcNow();
+            if (budget <= TimeSpan.Zero) return;
+            timeout.CancelAfter(budget < TimeSpan.FromMilliseconds(850) ? budget : TimeSpan.FromMilliseconds(850));
             var rows = await reader.ReadStampsAsync(keys, end, timeout.Token).WaitAsync(timeout.Token);
             lock (sync)
             {
@@ -103,11 +124,14 @@ internal sealed partial class SensexContinuationFeed
                 proofStatus = rows.Count == 0 ? "NoFreshStamp" : "Checked";
                 foreach (var b in keys)
                 {
-                    if (!contracts.TryGetValue(b.Key, out var series) || !ReferenceEquals(b, series.Contract) ||
-                        series.Tail is not { } tail || tail.Start.AddMinutes(1) != end ||
-                        !rows.TryGetValue(b.Key, out var trade) || trade != tail.Stamp ||
+                    if (!contracts.TryGetValue(b.Key, out var series) || !ReferenceEquals(b, series.Contract))
+                    { TraceProof(b, "ChangedContract"); continue; }
+                    if (series.Bars.ContainsKey(end.AddMinutes(-1))) { TraceProof(b,"AlreadyClosed"); continue; }
+                    if (!rows.TryGetValue(b.Key, out var trade)) { TraceProof(b, "NoPriorStamp"); continue; }
+                    if (series.Tail is not { } tail || tail.Start.AddMinutes(1) != end || trade != tail.Stamp ||
                         series.LatestTrade.ToUnixTimeMilliseconds() > trade.Epoch) continue;
                     ConfirmTail(series, tail, end);
+                    TraceProof(b,"Tail");
                 }
                 keys = keys.Where(b => rows.ContainsKey(b.Key) && contracts.TryGetValue(b.Key, out var s) &&
                     ReferenceEquals(b, s.Contract) && !s.Bars.ContainsKey(end.AddMinutes(-1))).ToArray();
@@ -122,10 +146,15 @@ internal sealed partial class SensexContinuationFeed
                 proofStatus = $"Unrolled:{candles.Count}/{keys.Length}";
                 foreach (var b in keys)
                 {
-                    if (!contracts.TryGetValue(b.Key, out var s) || !ReferenceEquals(b, s.Contract) ||
-                        !candles.TryGetValue(b.Key, out var bar) || !bar.Valid || bar.Volume <= 0 ||
-                        s.LatestTrade.ToUnixTimeMilliseconds() > rows[b.Key].Epoch) continue;
+                    if (!contracts.TryGetValue(b.Key, out var s) || !ReferenceEquals(b, s.Contract))
+                    { TraceProof(b, "ChangedContract"); continue; }
+                    if (s.Bars.ContainsKey(end.AddMinutes(-1))) { TraceProof(b,"AlreadyClosed"); continue; }
+                    if (!candles.TryGetValue(b.Key, out var bar) || !bar.Valid || bar.Volume <= 0)
+                    { TraceProof(b,"NoMatch"); continue; }
+                    if (s.LatestTrade.ToUnixTimeMilliseconds() > rows[b.Key].Epoch)
+                    { TraceProof(b,s.LatestTrade >= end ? "NextPrint" : "NewerPrint"); continue; }
                     ConfirmTail(s, new(end.AddMinutes(-1), bar, rows[b.Key]), end);
+                    TraceProof(b,"Matched");
                 }
             }
         }

@@ -1,5 +1,10 @@
 # Current handover — 24 December 2026
 
+## Sensex CE / PE delivery — outstanding strike recovery
+
+- [Previous CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/51540920508) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/51541723538) succeeded. Between 13:38 and 14:14 IST, 28/32 paired decisions took <1s. Four latenesses: 13:45 82000 PE +1208ms, 13:59 and 14:03 82300 PE +1220/+1136ms, 14:08 82200 CE +8744ms. The last began at +41ms. 18/18 unrolled matches but only 16 were applied, six normal batched reads, explicit history missing, and only one verification pass. The exact original per-key mismatch was not recorded. Upstox later showed the 82200 CE minute closed at 655.85 on volume 920.
+- Recheck outstanding demand on close clock pulses using at most two new independent proofs, no overlap or stale observations; one last demand-only native batch slot at +865 ms. Record per-strike outcomes in OptionBatch.StrikeProof. No rule, offer, stop or broker execution changes. Validate via SensexSelection, signed ReadStrikes, elapsed from close and missing inputs; distinguish startup and skipped minutes. Reproduction uses simulated transitions, not recorded exchange ticks.
+
 ## Sensex option delivery — active session follow-up
 
 - [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/51537401522) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/51538543129) passed for c3db782. Only 1/7 full post-restart minutes 13:17–13:23 IST completed both sides under 1s. At the 13:24 close, 82200 PE was still missing at +23.883s; a separate read-only probe showed the completed 13:23 I1 under live_ohlc, between two Upstox quotes at +426 and +879 ms with identical trade time, volume and price. The stream had no qualifying same-frame proof.

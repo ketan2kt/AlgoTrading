@@ -150,6 +150,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 var wait = close.AddMilliseconds(ms) - timeProvider.GetUtcNow();
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
                 nifty.WakeStandby(close);
+                optionFeed?.CheckQuietStrikes(close, token, retry: true);
             }
             var until = close.AddSeconds(1) - timeProvider.GetUtcNow();
             if (until > TimeSpan.Zero) await Task.Delay(until, timeProvider, token);
