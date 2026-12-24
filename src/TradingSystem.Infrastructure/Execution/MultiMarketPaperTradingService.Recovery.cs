@@ -128,9 +128,13 @@ internal sealed partial class MultiMarketPaperTradingService
             await Task.WhenAll(primary, secondary);
             if (other.ScheduledWait > trace.ScheduledWait) trace.ScheduledWait = other.ScheduledWait;
             var offer = await secondary;
-            if (trace.Signal is not { } signal || offer == null || offer.Generation != signal.Generation ||
-                offer.Intent.At < signal.Intent.At) return null;
-            return offer;
+            if (trace.Signal is not { } signal || offer == null || offer.Generation != signal.Generation) return null;
+            if (offer.Intent.At >= signal.Intent.At) return offer;
+            if (Engine.RestartFirstRebound(signal.Intent, offer.Intent) is not { } restarted) return null;
+            var retry = new SensexContinuationFeed.WatchTrace();
+            var fresh = await Feed.WatchAsync(Panel, Early.Binding, restarted, Early.Plan, token, retry);
+            trace.ScheduledWait += retry.ScheduledWait;
+            return fresh?.Generation == signal.Generation && fresh.Intent.At > signal.Intent.At ? fresh : null;
         }
 
         internal SensexEntrySelection Select(decimal confidence)

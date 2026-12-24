@@ -17,7 +17,7 @@ public sealed class OpeningRangeBreakoutOptions
 public sealed class OpeningRangeBreakoutStrategy(OpeningRangeBreakoutOptions options) : ITradingStrategy
 {
     public string StrategyId => "opening-range-breakout";
-    public string Version => "1.0.0";
+    public string Version => "1.1.0";
     public string ConfigurationManifest =>
         System.Text.Json.JsonSerializer.Serialize(options);
 
@@ -71,6 +71,14 @@ public sealed class OpeningRangeBreakoutStrategy(OpeningRangeBreakoutOptions opt
                 ["Price and regime direction do not form a confirmed opening-range breakout."]);
 
         var direction = bullish ? Direction.Buy : Direction.Sell;
+        // An opening break is not new evidence on every subsequent close.
+        // In an exhausted move it must actually be crossing now. Independent
+        // retests still qualify on their own evidence, without a spurious vote.
+        if (context.RelaxedNiftyEntries && context.RecentCandles.Count >= 12 &&
+            (bullish ? context.RecentCandles[^2].Close > context.OpeningRangeHigh + buffer
+                     : context.RecentCandles[^2].Close < context.OpeningRangeLow - buffer) &&
+            NiftyRangeEntry.Exhausted(context, direction))
+            return new(null, ["Opening break already spent at zero timing; wait for a fresh crossing or held retest."]);
         var entry = context.CurrentPrice;
         var stop = bullish ? context.OpeningRangeLow : context.OpeningRangeHigh;
         var risk = Math.Abs(entry - stop);

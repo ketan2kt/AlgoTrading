@@ -1,0 +1,39 @@
+{
+  "source": "read-only diagnostics",
+  "generatedAtUtc": "2026-12-24T15:55:37.4209285+00:00",
+  "market": "sensex",
+  "from": "2026-12-21",
+  "to": "2026-12-24",
+  "removeStrategies": [
+    "__no_removed_path__"
+  ],
+  "historicalRegularEntries": 2,
+  "historicallyRemoved": 0,
+  "historicallyRetained": 2,
+  "sessions": [
+    {
+      "Date": "2026-12-21",
+      "RegularEntries": 0
+    },
+    {
+      "Date": "2026-12-22",
+      "RegularEntries": 0
+    },
+    {
+      "Date": "2026-12-23",
+      "RegularEntries": 2
+    },
+    {
+      "Date": "2026-12-24",
+      "RegularEntries": 0
+    }
+  ],
+  "strategyBreakdown": [
+    {
+      "strategy": "Sensex option dip recovery",
+      "count": 2,
+      "removed": false
+    }
+  ],
+  "limitation": "Historical path use is not proof of future signals, executable fills, or profitability."
+}

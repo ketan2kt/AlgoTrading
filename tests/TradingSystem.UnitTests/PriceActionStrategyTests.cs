@@ -247,9 +247,9 @@ public sealed class PriceActionStrategyTests
     {
         var start = Now.AddMinutes(-20);
         var bars = Enumerable.Range(0, 18).Select(i => new StrategyPriceBar(start.AddMinutes(i),
-            i % 2 == 0 ? 100m : 101m, i == 5 ? 105m : 102m, 99.5m,
+            i % 2 == 0 ? 100m : 101m, i == 5 ? 103m : 102m, 99.5m,
             i % 2 == 0 ? 101m : 100m)).Concat([
-                new(start.AddMinutes(18), 102.3m, 102.4m, 101.95m, 102.2m),
+                new(start.AddMinutes(18), 101.8m, 102.4m, 101.75m, 102.2m),
                 new StrategyPriceBar(start.AddMinutes(19), 102.2m, 102.8m, 102.1m, 102.7m)]).ToArray();
         if (sell) bars = bars.Select(b => b with { Open = 200m-b.Open, High = 200m-b.Low,
             Low = 200m-b.High, Close = 200m-b.Close }).ToArray();
@@ -262,11 +262,16 @@ public sealed class PriceActionStrategyTests
         var blocked = strategy.EvaluateDetailed(context with { RelaxedNiftyEntries = true });
         Assert.Null(blocked.Signal);
         Assert.Contains(blocked.FailedConditions, reason => reason.Contains("rotating five-minute", StringComparison.Ordinal));
-        var breakout = sell ? 94.5m : 105.5m;
+        var breakout = sell ? 96.5m : 103.5m;
         bars[^1] = bars[^1] with { Close = breakout, High = sell ? bars[^1].High : breakout,
             Low = sell ? breakout : bars[^1].Low };
         Assert.NotNull(strategy.Evaluate(context with { RelaxedNiftyEntries = true,
             RecentCandles = bars, CurrentPrice = breakout }));
+        var extended = sell ? 94.5m : 105.5m;
+        bars[^1] = bars[^1] with { Close = extended, High = sell ? bars[^1].High : extended,
+            Low = sell ? extended : bars[^1].Low };
+        Assert.Null(strategy.Evaluate(context with { RelaxedNiftyEntries = true,
+            RecentCandles = bars, CurrentPrice = extended }));
     }
 
     [Fact]

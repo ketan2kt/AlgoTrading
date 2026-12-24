@@ -110,6 +110,12 @@ public sealed partial class UpstoxIndexStreamingTests
     public void FirstReboundRequiresTheRightPutSetupOrBroadCallSupport(int side, int kind,
         int rising, bool peerUp, bool expected)
     {
+        var forecast = FixedRecoveryHead(kind);
+        CheckRecoveryHead(forecast, side, kind, rising, peerUp, expected);
+    }
+
+    private static ContinuationForecast FixedRecoveryHead(int kind)
+    {
         // Isolate timing from changes to the monthly forecast by fixing the winning head.
         using var model = typeof(ContinuationForecast).Assembly.GetManifestResourceStream("SensexContinuation.Model")!;
         using var json = System.Text.Json.JsonDocument.Parse(model);
@@ -122,7 +128,12 @@ public sealed partial class UpstoxIndexStreamingTests
                 trees = new[] { new[] { new int[6] } }
             })
         }));
-        var forecast = ContinuationForecast.Load(source);
+        return ContinuationForecast.Load(source);
+    }
+
+    private static void CheckRecoveryHead(ContinuationForecast forecast, int side, int kind,
+        int rising, bool peerUp, bool expected)
+    {
         var engine = new SensexContinuationEngine(forecast, Day);
         var start = IndexEntrySession.Start(Day);
         var minutes = Enumerable.Range(0, 31).ToArray();
@@ -158,6 +169,42 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.Equal(kind, plan.Setup.Kind);
         var first = engine.FirstOpportunity(data);
         Assert.Equal(expected, first.HasValue);
+        // The time-premium winner is neither the original nor the signal contract.
+        // Provide only the signed side: PE must never read the CE book.
+        var strip = Enumerable.Range(0, 5).ToDictionary(j => side * 80000 - j * 100, j =>
+            path.Select(p => new Premium(p.Open + 60*j, p.High + 60*j, p.Low + 60*j,
+                p.Close + 60*j, j == 3 ? 150 : 1400, p.Oi)).ToArray());
+        var multi = data with { Chain = strip };
+        var primary = new SensexContinuationEngine(forecast, Day);
+        var signal = Assert.IsType<EntryPlan>(primary.BeginMinute(multi, 30, false, .05m));
+        Assert.Equal(80000 - side * 300, signal.Strike);
+        var selected = primary.FirstOpportunity(multi);
+        Assert.Equal(expected, selected.HasValue);
+        Assert.True(primary.Watching);
+        if (selected is { } early)
+        {
+            var p = early.Plan;
+            Assert.NotSame(primary, early.Engine);
+            Assert.Equal(80000 - side * 200, p.Strike);
+            Assert.Equal(signal.Strike, p.SignalStrike);
+            Assert.Equal(RecoveryStage.Rebound, p.Stage);
+            Assert.True(p.FirstRebound);
+            Assert.Equal(strip[side * p.Strike][29].Close, p.ReferenceClose);
+            EntryIntent? Print(int second, int strike, decimal price)
+            {
+                var at = p.Start.AddSeconds(second);
+                return early.Engine.Observe(new OptionPrint(p.Expiry, strike, side, "Groww", at, price, price),
+                    at, TimeSpan.FromSeconds(2), true);
+            }
+            Assert.Null(Print(1, p.Strike, p.ReferenceClose));
+            Assert.Null(Print(2, signal.Strike, p.ReferenceClose - 5));
+            Assert.Null(Print(3, p.Strike, p.ReferenceClose));
+            Assert.Null(Print(4, p.Strike, p.ReferenceClose - 5));
+            var intent = Assert.IsType<EntryIntent>(Print(5, p.Strike, p.ReferenceClose - 2));
+            Assert.Equal(p, intent.Plan);
+            Assert.True(primary.Watching);
+            Assert.Null(Print(6, p.Strike, p.ReferenceClose));
+        }
         foreach (var r in new[] { 343, 344, 345 })
         {
             var boundary = new SensexContinuationEngine(forecast, Day);
@@ -332,6 +379,12 @@ public sealed partial class UpstoxIndexStreamingTests
     [InlineData(-1, "lateBook")]
     [InlineData(1, "staleBook")]
     [InlineData(-1, "staleBook")]
+    [InlineData(1, "firstSelected")]
+    [InlineData(-1, "firstSelected")]
+    [InlineData(1, "prematureThenFresh")]
+    [InlineData(-1, "prematureThenFresh")]
+    [InlineData(1, "prematureOnly")]
+    [InlineData(-1, "prematureOnly")]
     public async Task RecoveryUsesExactSideStrikeAndAnObservedRebound(int side, string scenario)
     {
         const int count = 30;
@@ -374,7 +427,8 @@ public sealed partial class UpstoxIndexStreamingTests
         }
         var panel = Assert.IsType<SensexContinuationFeed.Panel>(feed.Snapshot(start, count));
         var data = new SessionData(Day, 2, bars, peer, Symbols.ToDictionary(name => name, _ => peer), panel.Prices);
-        var engine = new SensexContinuationEngine(ContinuationForecast.Packaged, Day);
+        bool checkSelected = scenario is "firstSelected" or "prematureThenFresh" or "prematureOnly";
+        var engine = new SensexContinuationEngine(checkSelected ? FixedRecoveryHead(2) : ContinuationForecast.Packaged, Day);
         if (scenario == "delayedClose")
         {
             var prior = engine.CopyBeforeSignal();
@@ -413,6 +467,37 @@ public sealed partial class UpstoxIndexStreamingTests
             clock.Now = plan.Start.AddMilliseconds(ms);
             UpstoxIndexStreamCodec.ObserveMinutes(RecoveryFrame(key, clock.Now, (double)price, (double)ask, live),
                 clock.Now, null, null, continuation: feed);
+        }
+        if (checkSelected)
+        {
+            var first = engine.FirstOpportunity(data)!.Value;
+            var choice = panel.Contracts[side * first.Plan.Strike];
+            Assert.NotEqual(binding, choice);
+            var dual = watch with { Early = watch with { Plan = first.Plan, Binding = choice, Engine = first.Engine } };
+            SendPrint(100, 1650, 1650.05m, binding.Key);
+            SendPrint(120, 1600, 1600.05m, choice.Key);
+            SendPrint(200, 1644, 1644.05m, binding.Key);
+            SendPrint(220, 1594, 1594.05m, choice.Key);
+            if (scenario != "firstSelected") SendPrint(300, 1597, 1597.05m, choice.Key);
+            SendPrint(400, 1647, 1647.05m, binding.Key);
+            if (scenario == "prematureThenFresh")
+            {
+                SendPrint(500, 1600, 1600.05m, choice.Key);
+                SendPrint(600, 1594, 1594.05m, choice.Key);
+            }
+            if (scenario != "prematureOnly") SendPrint(700, 1597, 1597.05m, choice.Key);
+            var dualTrace = new SensexContinuationFeed.WatchTrace();
+            var selected = await dual.WatchSignalAsync(dualTrace, CancellationToken.None);
+            Assert.Equal(plan.Start.AddMilliseconds(400), dualTrace.Signal?.Intent.At);
+            Assert.Equal(first.Plan.Strike, engine.AwaitingStrike);
+            if (scenario == "prematureOnly") Assert.Null(selected);
+            else
+            {
+                Assert.NotNull(selected);
+                Assert.Equal(plan.Start.AddMilliseconds(700), selected.Intent.At);
+                Assert.True(feed.Current(panel,choice,first.Plan,selected,clock.Now));
+            }
+            return;
         }
         var retry = scenario is "restart" or "reconnectRestart" or "badThenGood" or "firstLate" or "expiredMinute";
         if (scenario != "firstLate")

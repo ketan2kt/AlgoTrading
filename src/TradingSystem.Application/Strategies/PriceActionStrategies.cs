@@ -200,9 +200,9 @@ public sealed class EmaPullbackContinuationStrategy(PriceActionStrategyOptions o
 public sealed class RangeBreakoutRetestStrategy(PriceActionStrategyOptions options)
     : PriceActionStrategyBase(options)
 {
-    public const string ChoppyEntryVersion = "nifty-range-escape-v1";
+    public const string ChoppyEntryVersion = "nifty-range-escape-v2-held-edge";
     public override string StrategyId => "intraday-range-breakout-retest";
-    public override string Version => "2.0.0";
+    public override string Version => "2.1.0";
 
     public override StrategyEvaluationResult EvaluateDetailed(StrategyEvaluationContext context)
     {
@@ -211,19 +211,33 @@ public sealed class RangeBreakoutRetestStrategy(PriceActionStrategyOptions optio
         if (failures.Count > 0) return new(null, failures);
         var bars = context.RecentCandles;
         if (bars.Count < 8) return new(null, ["At least eight candles are required to define an intraday range."]);
-        var rangeBars = bars.TakeLast(8).Take(6).ToArray();
-        var retest = bars[^2];
-        var confirmation = bars[^1];
-        var rangeHigh = rangeBars.Max(x => x.High);
-        var rangeLow = rangeBars.Min(x => x.Low);
         var tolerance = context.CurrentPrice * context.AtrPercent / 100m * 0.25m;
-        var bullish = retest.Low <= rangeHigh + tolerance && retest.Close >= rangeHigh &&
-            confirmation.Close > retest.High;
-        var bearish = retest.High >= rangeLow - tolerance && retest.Close <= rangeLow &&
-            confirmation.Close < retest.Low;
-        if (!bullish && !bearish)
-            return new(null, ["No intraday consolidation breakout, retest and continuation sequence."]);
-        var direction = bullish ? Direction.Buy : Direction.Sell;
+        Direction direction;
+        StrategyPriceBar retest;
+        NiftyRangeEntry? accepted = null;
+        if (context.RelaxedNiftyEntries)
+        {
+            accepted = NiftyRangeEntry.Find(context);
+            if (accepted is null)
+                return new(null, ["Wait for a held break of a tested range or a separate rejection at the broken level."]);
+            direction = accepted.Side;
+            retest = accepted.Anchor;
+        }
+        else
+        {
+            var rangeBars = bars.TakeLast(8).Take(6).ToArray();
+            retest = bars[^2];
+            var confirmation = bars[^1];
+            var rangeHigh = rangeBars.Max(x => x.High);
+            var rangeLow = rangeBars.Min(x => x.Low);
+            var bullish = retest.Low <= rangeHigh + tolerance && retest.Close >= rangeHigh &&
+                confirmation.Close > retest.High;
+            var bearish = retest.High >= rangeLow - tolerance && retest.Close <= rangeLow &&
+                confirmation.Close < retest.Low;
+            if (!bullish && !bearish)
+                return new(null, ["No intraday consolidation breakout, retest and continuation sequence."]);
+            direction = bullish ? Direction.Buy : Direction.Sell;
+        }
         // A short shelf can break while still inside a rotating larger range.
         // Tighten this setup only, not independently confirmed trend pullbacks.
         if (context.RelaxedNiftyEntries && MiddayChopConfirmationPolicy.IsRangeLike(bars) &&
@@ -235,8 +249,12 @@ public sealed class RangeBreakoutRetestStrategy(PriceActionStrategyOptions optio
             ? context.CurrentPrice > context.Vwap : context.CurrentPrice < context.Vwap;
         if (!trendAligned) return new(null, ["Range breakout is not aligned with VWAP."]);
         var stop = direction == Direction.Buy ? retest.Low - tolerance : retest.High + tolerance;
-        return Signal(context, direction, stop, Score(context, true, true),
-            "A six-candle intraday range broke and held on retest.", "VWAP confirms breakout direction.");
+        var result = Signal(context, direction, stop, Score(context, true, true),
+            accepted?.Reason ?? "A six-candle intraday range broke and held on retest.", "VWAP confirms breakout direction.");
+        return accepted is not null && result.Signal is { } signal
+            ? result with { Signal = signal with { IndexConfirmationLevel = accepted.Level,
+                RetestChaseBoundary = accepted.Boundary } }
+            : result;
     }
 }
 
@@ -342,6 +360,9 @@ public sealed class CompositeTradingStrategy(IReadOnlyList<ITradingStrategy> str
         if (consensus is not null && consensus.Count() >= 2)
         {
             var selected = consensus.OrderByDescending(value => value.Confidence)
+                // Prefer the independently confirmed, price-bounded level to
+                // an equally scored unbounded setup, before the name tiebreak.
+                .ThenByDescending(value => context.RelaxedNiftyEntries && value.RetestChaseBoundary.HasValue)
                 .ThenBy(value => value.StrategyId, StringComparer.Ordinal).First();
             var members = string.Join(", ", consensus.Select(value => value.StrategyId)
                 .OrderBy(value => value, StringComparer.Ordinal));
@@ -394,8 +415,19 @@ public sealed class CompositeTradingStrategy(IReadOnlyList<ITradingStrategy> str
             ? result : null;
     }
 
-    public IReadOnlyList<StrategySignal> ConfirmedAlternatives(StrategyEvaluationContext context,StrategySignal selected)=>
-        selected.StrategyId!=NiftyBreakoutRetestStrategy.Id && Retest(context,selected.Direction)?.Signal is {} signal?[signal]:[];
+    public IReadOnlyList<StrategySignal> ConfirmedAlternatives(StrategyEvaluationContext context, StrategySignal selected)
+    {
+        if (!context.RelaxedNiftyEntries || selected.StrategyId == NiftyBreakoutRetestStrategy.Id) return [];
+        var alternatives = new List<StrategySignal>();
+        // The consensus winner can still fail its own timing check. Keep the
+        // independent, same-side level available for full admission in that case.
+        if (selected.StrategyId is not ("intraday-range-breakout-retest" or "exploration-intraday-range-breakout-retest") &&
+            strategies.OfType<RangeBreakoutRetestStrategy>().FirstOrDefault()?.Evaluate(context) is { } range &&
+            range.Direction == selected.Direction)
+            alternatives.Add(range);
+        if (Retest(context, selected.Direction)?.Signal is { } retest) alternatives.Add(retest);
+        return alternatives;
+    }
 
     private static bool IsExplorationEligible(StrategySignal signal,
         StrategyEvaluationContext context)

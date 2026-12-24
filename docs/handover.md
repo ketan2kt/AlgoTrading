@@ -1,5 +1,12 @@
 # Current handover — 24 December 2026
 
+## Earlier regular entries — baseline 9df4a94
+
+- Full local backend check: 2,270 passed, 49 integration tests skipped (PostgreSQL coverage not run), no failures. Working-tree entry review, strategy validator tests and whitespace check passed.
+- Nifty CE/PE: use a twice-tested six-bar edge for first-close acceptance or require a distinct return to the pre-break level. A weak test must clear its pivot. Freeze the range and extension allowance before the break, including for execution. At zero timing, do not count a spent opening break again or a rolling extreme as a new shelf. Prefer a bounded range on a score tie and retain it as a same-side alternative subject to normal admission.
+- Sensex CE/PE: qualify the setup before choosing the first-rebound path. Preserve the existing call breadth and put setup criteria even if the chosen strike differs. Use signed chains and independent prints. If the chosen contract crosses too early, require a new post-confirmation dip and rebound before the original deadline. Preserve the ordinary next-minute fallback, generation, liquidity, quote and risk checks.
+- Tests: Nifty 09:47/10:56 IST spot windows from 24 Dec with controlled context, mirror cases, separate 10:51 candidate, 10:57–58 non-resets and synthetic portfolio admission through quote selection. Sensex synthetic CE/PE books include early-before-signal, fresh second opportunity and no second rebound. The 10:51 candidate is not evidence of an executable fill; the original evaluation logged a chop rejection. Historical path reviews cover 21–24 Dec and only count strategy labels. No verified P&L change or broker actions. Release: [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) then [Azure deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) for the exact package. Follow-up: check decision reasons, signed option identity and timestamps against actual session evidence.
+
 ## Sensex constituent close delivery
 
 - [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/51550931767) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/51551857676) passed for 2d7c028. At 14:53 and 14:54 IST closes, both sides including 82200 were read, but the stock panel took 1605/1604ms while the option strip took 381/148ms. Index source switched Groww to Upstox. No pending option strike in either case. Old logs did not distinguish individual waiting stocks.

@@ -53,21 +53,37 @@ public sealed class SensexContinuationEngine(ContinuationForecast forecast, Date
     public SensexContinuationEngine? CopyConfirmation() => confirmed is null ? null :
         new(forecast, session) { last = last, confirmed = confirmed };
 
+    // A different option can rebound before the signal contract. That offer
+    // is unusable, but a new dip after confirmation still has this minute.
+    public SensexContinuationEngine? RestartFirstRebound(EntryIntent signal, EntryIntent earlier)
+    {
+        var plan = earlier.Plan;
+        if (confirmed is not { Choice: { } choice } original || original != signal.Plan ||
+            earlier.At >= signal.At || plan is not { FirstRebound: true, Stage: RecoveryStage.Rebound } ||
+            plan.Setup != original.Setup || plan.SignalStrike != original.Strike || plan.Strike != choice.Strike ||
+            plan.Start != original.Start || plan.Expiry != original.Expiry || plan.Tick != original.Tick)
+            return null;
+        return new(forecast, session) { last = last, watching = plan, observed = signal.At };
+    }
+
     // Freeze the opportunity before observing any prints. The primary watch always
-    // owns next-minute confirmation, even when a different call is being watched.
+    // owns next-minute confirmation, even when a different strike is being watched.
     public (EntryPlan Plan, SensexContinuationEngine Engine)? FirstOpportunity(SessionData data)
     {
         if (watching is not { Stage: RecoveryStage.Signal, Choice: { } choice } signal ||
             data.Session != session || signal.Expiry != session.AddDays(data.DaysToExpiry)) return null;
         var r = signal.Minute;
+        // Qualification belongs to the directional setup, not to which strike won
+        // the time-premium comparison. The selected contract must earn its own dip.
+        var side = signal.Setup.Side;
+        if (!(side < 0 ? signal.Setup.Kind == 2 : MarketFeatures.SupportsFirstCall(data, r)))
+            return null;
         if (choice.Strike == signal.Strike)
         {
-            var eligible = signal.Setup.Side < 0 ? signal.Setup.Kind == 2 : MarketFeatures.SupportsFirstCall(data, r);
-            if (!eligible) return null;
             watching = signal with { FirstRebound = true };
             return (watching, this);
         }
-        if (signal.Setup.Side != 1 || !data.Chain.TryGetValue(choice.Strike, out var bars) ||
+        if (!data.Chain.TryGetValue(side * choice.Strike, out var bars) ||
             bars.Length < r || bars[r-1].Volume < 100 ||
             bars[(r-10)..r].Count(b => b.Valid && b.Volume > 0) < 9) return null;
         var selected = signal with

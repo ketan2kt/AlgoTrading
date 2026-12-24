@@ -1,0 +1,13 @@
+{
+  "kind": "strategy",
+  "reason": "Nifty: distinguish an accepted first break and a separate held retest from repeat votes on an extended move. Sensex: apply the existing directional first-rebound criteria consistently when the selected contract differs, with a fresh same-minute opportunity after an out-of-order crossing.",
+  "affected": ["nifty", "sensex"],
+  "tests": [
+    "tests/TradingSystem.UnitTests/NiftyRangeEntryTests.cs",
+    "tests/TradingSystem.UnitTests/PriceActionStrategyTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs"
+  ],
+  "baseline": "9df4a946c847417b257ae1e69d2f3c9851f18b59",
+  "financialStatus": "UNVERIFIED",
+  "limitations": "The historical path reports count strategy labels, not retained fills. Nifty uses recorded spot windows and controlled contexts. Sensex uses deterministic setups and synthetic option prints. No complete after-cost simulation, live-fill evidence or unseen-date validation. Stops, exits, sizing and live switches are unchanged."
+}
