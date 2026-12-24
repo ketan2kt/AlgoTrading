@@ -6,6 +6,37 @@ namespace TradingSystem.ContractTests;
 public sealed class WorkspaceOptionStreamCacheTests
 {
     [Theory]
+    [InlineData("nifty", "NSE", 26000)]
+    [InlineData("sensex", "BSE", 83000)]
+    public void DisplayPairNeedsTwoSynchronousFreshLegsAndCannotDisplaceAHeldContract(
+        string market, string exchange, int strike)
+    {
+        var now = new DateTimeOffset(2026,12,24,5,0,0,TimeSpan.Zero);
+        var ce = new WorkspacePremiumDisplay.Leg(exchange + "_FO|1", new(exchange,"FNO", market + "CE"));
+        var pe = new WorkspacePremiumDisplay.Leg(exchange + "_FO|2", new(exchange,"FNO", market + "PE"));
+        var selection = new WorkspacePremiumDisplay.Selection(new(new DateOnly(2026,12,29), strike, ce, pe),
+            new(market, strike, "Groww", now, now));
+        var stream = new WorkspaceOptionStreamCache();
+        var active = new List<(string, GrowwQuoteRequest)> { (pe.Key, ce.Request) };
+        Assert.False(selection.Include(active));
+        Assert.Single(active);
+        active[0] = (ce.Key, ce.Request);
+        Assert.True(selection.Include(active));
+        stream.SetActive(market, active);
+        Assert.Equal(2, stream.Active().Count);
+        stream.Observe(ce.Request,110,now,now);
+        Assert.Null(selection.Sample(stream,now));
+        stream.Observe(pe.Request,120,now.AddSeconds(-3),now);
+        Assert.Null(selection.Sample(stream,now));
+        stream.Observe(pe.Request,118,now,now);
+        Assert.Equal(118,selection.Sample(stream,now)!.Put);
+        Assert.Null(selection.Sample(stream,now.AddSeconds(5)));
+        stream.SetActive(market, [(ce.Key,ce.Request)]);
+        Assert.Null(selection.Sample(stream,now));
+        Assert.Equal(110,stream.Read(ce.Request,now,now)!.Price);
+    }
+
+    [Theory]
     [InlineData("nifty", "NSE", "NIFTYCE")]
     [InlineData("sensex", "BSE", "SENSEXCE")]
     public void TokenRotationDropsThePreviousMarkEvenWhenTheDisplaySymbolHasNotChanged(

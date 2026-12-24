@@ -10,6 +10,12 @@ export interface WorkspacePositionValuation {
 export interface WorkspaceValuationSnapshot {
   market:string; readAtUtc:string; observedAtUtc:string; positions:WorkspacePositionValuation[];
   indexQuote?:WorkspaceIndexQuote|null;
+  premiumPair?:WorkspacePremiumPair|null;
+  entryWatch?:{startUtc:string;strike:number;side:'CE'|'PE';stage:string}|null;
+}
+export interface WorkspacePremiumPair {
+  expiry:string; strike:number; spot:number; call:number; put:number;
+  oldestSourceUtc:string; newestSourceUtc:string;
 }
 export interface WorkspaceIndexQuote {
   market:string;price:number;provider:string;sourceAtUtc:string;receivedAtUtc:string;
@@ -49,6 +55,7 @@ export function quoteLabel(t:WorkspaceTradeOverlay, now=Date.now()):string {
 export function applyWorkspaceValuation(view:TradingWorkspaceSnapshot, value:WorkspaceValuationSnapshot|undefined):TradingWorkspaceSnapshot {
   if(!['nifty','sensex'].includes(view.marketCode ?? ''))return view;
   const rows=new Map(value?.positions.map(p=>[p.tradeId,p]) ?? []);
+  if(!view.overlays.some(t=>!t.exitTimeUtc&&t.entryTimeUtc))return view;
   return {...view,overlays:view.overlays.map(t=>{
     if(t.exitTimeUtc || !t.entryTimeUtc)return t;
     const row=rows.get(t.signalId);

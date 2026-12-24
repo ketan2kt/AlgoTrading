@@ -81,7 +81,13 @@ public sealed record WorkspaceValuationSnapshot(string Market, DateTimeOffset Re
     DateTimeOffset ObservedAtUtc, IReadOnlyList<WorkspacePositionValuation> Positions)
 {
     public WorkspaceIndexQuote? IndexQuote { get; init; }
+    public WorkspacePremiumPair? PremiumPair { get; init; }
+    public WorkspaceEntryWatch? EntryWatch { get; init; }
 }
+// The three prices are a synchronous display sample, not an execution quote.
+public sealed record WorkspacePremiumPair(DateOnly Expiry, decimal Strike, decimal Spot, decimal Call,
+    decimal Put, DateTimeOffset OldestSourceUtc, DateTimeOffset NewestSourceUtc);
+public sealed record WorkspaceEntryWatch(DateTimeOffset StartUtc, int Strike, string Side, string Stage);
 public sealed record WorkspaceIndexQuote(string Market, decimal Price, string Provider,
     DateTimeOffset SourceAtUtc, DateTimeOffset ReceivedAtUtc);
 public interface IWorkspaceIndexQuoteSink

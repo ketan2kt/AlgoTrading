@@ -60,7 +60,11 @@ main.terminal-main { width:100%; max-width:none; margin:0; padding:0; background
   .terminal-position-heading { display:flex; align-items:center; gap:7px; min-height:20px; flex:none; }
   .terminal-position-heading button { padding:0; border:0; border-radius:0; background:none; color:#274c3b; font-size:11px; }
   .terminal-position-heading small { font-size:10px; color:#708075; }
-  .terminal-position-list { overflow:auto; min-height:0; }
+  .terminal-position-list { overflow:auto; min-height:0;container-type:inline-size; }
+  @container (max-width:460px) {
+    .terminal-position-list .terminal-position {flex-wrap:wrap;gap:4px 8px;font-size:11px}
+    .terminal-position .trade-health {flex-direction:row;align-items:baseline;gap:3px}
+  }
   .terminal-position { display:flex; align-items:center; gap:12px; width:100%; text-align:left; border:1px solid var(--ui-edge); border-radius:4px; background:var(--ui-surface); color:#2a4336; padding:5px 7px; margin:2px 0; font-size:12px; font-variant-numeric:tabular-nums; }
   .terminal-position:hover { background:var(--ui-hover); border-color:var(--ui-edge); }
   .terminal-position > span { display:flex; flex-direction:column; gap:2px; white-space:nowrap; }
@@ -80,6 +84,7 @@ main.terminal-main { width:100%; max-width:none; margin:0; padding:0; background
 }
 @media(max-width:800px) {
   .workspace-layout.chart-terminal {
+    .chart-attribution {position:static;flex:none;line-height:12px;padding-left:5px}
     .market-tabs { gap:4px; padding:4px; height:44px; min-height:44px; }
     .market-tabs button { padding:4px 6px; }
     .market-tab-group { gap:3px; }

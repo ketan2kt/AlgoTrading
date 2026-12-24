@@ -3,7 +3,8 @@ import {chartIndicatorDefaults, readChartIndicators} from './chart-indicator-pre
 describe('chart indicator preferences',()=>{
   it('starts the index terminal clean without removing core indicators',()=>{
     expect(chartIndicatorDefaults(true)).toEqual({day:true,previous:false,openingRange:false,vwap:true,ema:true,structure:true,structureHistory:false,adx:true,chandelier:false,
-      direction:true,phase:true,strength:true,zones:true,trendStrip:true});
+      direction:true,phase:true,strength:true,zones:true,trendStrip:true,
+      maturity:true,pullback:true,breakout:true,premium:true,agreement:true,opportunity:true,tradeHealth:true});
     expect(chartIndicatorDefaults(false).chandelier).toBe(true);
   });
   it('keeps existing choices when adding the five optional direction overlays',()=>{

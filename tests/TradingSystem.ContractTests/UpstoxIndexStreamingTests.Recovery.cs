@@ -423,6 +423,11 @@ public sealed partial class UpstoxIndexStreamingTests
                 scenario == "otherStrike" ? bindings[0].Key : binding.Key);
         if (retry) clock.OnPoll = () =>
         {
+            var watching = feed.DisplayWatch(clock.Now);
+            Assert.NotNull(watching);
+            Assert.Equal(side > 0 ? "CE" : "PE", watching.Side);
+            Assert.Equal(plan.Strike, watching.Strike);
+            Assert.Null(feed.DisplayWatch(plan.Start.AddMinutes(1)));
             if (scenario == "reconnectRestart") feed.Disconnect();
             SendPrint(21716, 1650, 1650.05m, binding.Key);
             SendPrint(22216, 1644, 1644.05m, binding.Key);
@@ -434,6 +439,7 @@ public sealed partial class UpstoxIndexStreamingTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var trace = new SensexContinuationFeed.WatchTrace();
         Assert.Null(await feed.WatchAsync(panel, binding, engine, plan, deadline.Token, trace));
+        Assert.Null(feed.DisplayWatch(plan.Start.AddSeconds(1)));
         if (scenario == "reconnectRestart") Assert.Equal(1, trace.Reconnects);
         if (scenario == "badThenGood") Assert.Equal(1, engine.RejectedOffers);
         if (scenario == "firstLate") Assert.Equal(21716, trace.FirstMs);

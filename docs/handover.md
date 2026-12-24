@@ -1,9 +1,15 @@
 # Current handover — 24 December 2026
 
+## Market read — Nifty and Sensex
+
+- Seven saved display toggles under Indicators: trend maturity, pullback vs reversal, breakout quality, premium confirmation, index agreement, opportunity tracker and active trade health. The compact chart panel uses forming candles, the existing valuation stream and polling fallback. No trading, order, stop or risk-rule changes.
+- Premium confirmation compares synchronized near-ATM CE and PE on the same expiry and strike over ~15 seconds; not necessarily the held strike. A gap or strike change resets the comparison. The existing display stream can subscribe to two extra prices per index. The Sensex watcher exposes its pending state read-only.
+- Local backend checks, production web build and 207 frontend tests passed. Isolated browser checks used simulated prices for both markets at widths from 320 to 1366 pixels, including toggles, open positions and stale data. Not live-session verification. Deploy authorized after successful main CI.
+
 ## Live chart direction — index dashboard
 
 - Nifty and Sensex: shared chart now previews the forming candle on fresh index quotes. A Live label, temporary strip end and dashed zones distinguish provisional values from closed readings. Stale quotes restore the snapshot; only actual closed candles update history. No broker requests, trading logic, settings or backend changes.
-- Production frontend build and 199 tests passed with two workers after a default worker exited. Local browser with simulated Groww/Upstox quotes: both indexes, 1m/5m/15m, intrabar reversals, stale rollback, reconnect and compact layout passed. Deployment authorized after successful main CI; the workflow verifies the running revision.
+- Production frontend build and 199 tests passed with two workers after a default worker exited. Local browser with simulated Groww/Upstox quotes: both indexes, 1m/5m/15m, intrabar reversals, stale rollback, reconnect and compact layout passed. [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/51521133588) passed; [deployment dispatched](https://github.com/ketan2kt/AlgoTrading/actions/runs/51522116502).
 
 ## Nifty and Sensex compact direction indicators
 

@@ -5,6 +5,8 @@ import { RouterOutlet } from '@angular/router';
 import { catchError, finalize, of, startWith, Subscription } from 'rxjs';
 import { AuthService, CurrentUser } from './auth.service';
 import { NiftyChartComponent } from './nifty-chart.component';
+import { MarketReads } from './market-read';
+import { savedChartIndicators } from './chart-indicator-preferences';
 import { TradeExitPriceComponent } from './trade-exit-price.component';
 import { CompactTradeLedgerComponent } from './compact-trade-ledger.component';
 import {DailyConfidenceComponent,EntryConfidenceComponent,confidenceText} from './entry-confidence';
@@ -50,6 +52,8 @@ export class App implements OnInit, OnDestroy {
   private readonly valuationRequests=new Set<string>();
   private readonly valuationAttempts=new Map<string,number>();
   private readonly indexQuotes=new Map<string,WorkspaceIndexQuote>();
+  protected marketReads=new MarketReads();
+  protected chartOptions=savedChartIndicators(true);
   protected readonly quoteFresh=quoteFresh;
   protected readonly quoteLabel=quoteLabel;
   protected tradeNet(t:WorkspaceTradeOverlay):number|null {
@@ -283,6 +287,7 @@ export class App implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.marketClockTimer = setInterval(() => {
       this.marketClockNow = Date.now();
+      if(this.user)this.marketReads.update(this.marketViews,this.valuations,this.marketClockNow);
       if(this.user)this.loadValuations();
       this.refreshView();
     }, 1000);
@@ -929,6 +934,7 @@ export class App implements OnInit, OnDestroy {
     const merged=older ? prior : mergeWorkspaceSnapshot(prior??null,snapshot);
     const view=applyWorkspaceValuation({...merged,indexQuote:this.indexQuotes.get(market)},this.valuations.get(market));
     this.marketViews.set(market,view);
+    this.marketReads.update(this.marketViews,this.valuations,this.marketClockNow);
     if (!older) this.completedPortfolio.update(market,snapshot);
     if(notify && !older){this.processMarketNarrator(market,view);this.detectTradeAlerts(market,view);}
     if(this.selectedMarket!==market){this.refreshView();return;}
@@ -946,9 +952,11 @@ export class App implements OnInit, OnDestroy {
     if(!Number.isFinite(read+observed) || (prior && (Date.parse(prior.readAtUtc)>read ||
       (Date.parse(prior.readAtUtc)===read && Date.parse(prior.observedAtUtc)>=observed))))return;
     this.valuations.set(value.market,value);
+    this.marketReads.observe(value);
     const market=value.market as TradingMarketCode, view=this.marketViews.get(market);
     if(view){const next=applyWorkspaceValuation(view,value);this.marketViews.set(market,next);
       if(this.selectedMarket===market)this.workspace=this.withHistory(next);}
+    this.marketReads.update(this.marketViews,this.valuations,this.marketClockNow);
     this.refreshView();
   }
   private acceptIndexQuote(value:WorkspaceIndexQuote):void {
@@ -961,6 +969,7 @@ export class App implements OnInit, OnDestroy {
     const market=value.market as TradingMarketCode, view=this.marketViews.get(market);
     if(view){const next={...view,indexQuote:value};this.marketViews.set(market,next);
       if(this.selectedMarket===market)this.workspace=this.workspace ? {...this.workspace,indexQuote:value} : next;}
+    this.marketReads.update(this.marketViews,this.valuations,this.marketClockNow);
     this.refreshView();
   }
   private loadValuations():void {
@@ -991,6 +1000,7 @@ export class App implements OnInit, OnDestroy {
           if (error?.status === 401) {
             this.user = null;
             this.marketViews.clear();
+            this.marketReads=new MarketReads();
             this.valuations.clear();
             this.indexQuotes.clear();
             this.valuationAttempts.clear();

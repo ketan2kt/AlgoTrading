@@ -362,7 +362,8 @@
           @if (selectedMarket === 'natural-gas') { <ng-container [ngTemplateOutlet]="quoteHeader" /> }
           @if (chartHistoryMessage) { <small class="desk-history-message" role="status">{{ chartHistoryMessage }}</small> }
           @defer (on immediate) {
-            <app-nifty-chart [snapshot]="view" [displayNow]="marketClockNow" [timeframeMinutes]="chartTimeframeMinutes" [terminal]="selectedMarket !== 'natural-gas'" [controlsOpen]="chartToolsOpen">
+            <app-nifty-chart [snapshot]="view" [displayNow]="marketClockNow" [timeframeMinutes]="chartTimeframeMinutes" [terminal]="selectedMarket !== 'natural-gas'" [controlsOpen]="chartToolsOpen"
+              [marketRead]="marketReads.get(selectedMarket)" (indicatorChange)="chartOptions=$event">
               @if (selectedMarket !== 'natural-gas') { <ng-container [ngTemplateOutlet]="quoteHeader" /> }
             </app-nifty-chart>
           } @placeholder {
@@ -391,6 +392,11 @@
                       <span><small>E</small>{{trade.fillPrice | number:'1.2-2'}}</span>
                       <span><small>LTP</small>{{quoteFresh(trade) && trade.currentOptionPrice !== null ? (trade.currentOptionPrice | number:'1.2-2') : '—'}}</span>
                       <span><small>SL</small>{{(trade.strategyPremiumStop ?? trade.executionStopLoss) | number:'1.2-2'}}</span>
+                      @if (chartOptions.tradeHealth) {
+                        @if (marketReads.get(market.code)?.health?.get(trade.signalId); as health) {
+                          <span class="trade-health" [class.good]="health.tone==='up'" [class.bad]="health.tone==='down'" [title]="health.detail"><small>Health</small>{{health.text}}</span>
+                        }
+                      }
                       <span class="terminal-position-profit" [class.good]="quoteFresh(trade) && (trade.openPnlEstimate?.net ?? 0) > 0" [class.bad]="quoteFresh(trade) && (trade.openPnlEstimate?.net ?? 0) < 0"><small>Net · {{quoteLabel(trade)}}</small>{{quoteFresh(trade) && trade.openPnlEstimate ? '₹' + (trade.openPnlEstimate.net | number:'1.2-2') : '—'}}</span>
                     </button>
                   }

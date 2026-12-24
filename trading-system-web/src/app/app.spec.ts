@@ -27,6 +27,7 @@ type DailyNavigation = {
 
 @Component({ selector: 'app-nifty-chart', standalone: true, template: '<ng-content />' })
 class MockNiftyChartComponent {
+  @Input() marketRead?:import('./market-read').MarketRead;
   @Input() displayNow=0;
   @Input({ required: true }) snapshot!: TradingWorkspaceSnapshot;
   @Input() timeframeMinutes = 5;

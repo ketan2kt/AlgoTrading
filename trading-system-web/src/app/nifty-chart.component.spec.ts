@@ -5,6 +5,7 @@ import {TradingWorkspaceSnapshot} from './trading-workspace';
 import {terminalIndicatorKey} from './chart-indicator-preferences';
 import {chartPalette} from './chart-palette';
 import {ChartTradeMarkers} from './chart-trade-markers';
+import {marketOptions} from './market-read.component';
 
 const mocks=vi.hoisted(()=>({series:[] as any[],chartOptions:vi.fn(),markers:vi.fn(),removed:vi.fn(),destroy:vi.fn(),paneHeight:vi.fn()}));
 // Keep the factory synchronous: Angular's split test bundles can hoist an
@@ -40,6 +41,28 @@ describe('shared index chart indicators',()=>{
     candles:Array.from({length:60},(_,i)=>({openTimeUtc:new Date(Date.parse('2026-11-19T03:45:00Z')+i*60000).toISOString(),
       intervalSeconds:60,open:100+offset+i,close:100+offset+i,high:101+offset+i,low:99+offset+i,volume:0,isClosed:true}))
   } as unknown as TradingWorkspaceSnapshot);
+  it.each(['nifty','sensex'])('persists the seven independent %s panel settings and resets cleanly',market=>{
+    const fixture=TestBed.createComponent(NiftyChartComponent);
+    fixture.componentRef.setInput('terminal',true);
+    fixture.componentRef.setInput('snapshot',snapshot(market));
+    fixture.detectChanges();
+    const el:HTMLElement=fixture.nativeElement;
+    const click=(label:string)=>{
+      Array.from(el.querySelectorAll('button')).find(b=>b.textContent.trim()===label)!.click();
+      fixture.detectChanges();
+    };
+    expect(el.querySelectorAll('app-market-read .item')).toHaveLength(5);
+    expect(marketOptions).toHaveLength(7);
+    for(const option of marketOptions){
+      click(option.label);
+      expect(JSON.parse(localStorage.getItem(terminalIndicatorKey)!)[option.key]).toBe(false);
+    }
+    expect(el.querySelector('app-market-read')).toBeNull();
+    expect(el.querySelector('.frames')).not.toBeNull();
+    click('Clean defaults');
+    expect(el.querySelector('app-market-read .tracker')).not.toBeNull();
+    expect(el.querySelectorAll('app-market-read .item')).toHaveLength(5);
+  });
   it.each(['nifty','sensex'])('toggles each direction feature independently on %s and clears prior readings',market=>{
     const fixture=TestBed.createComponent(NiftyChartComponent);
     const view=snapshot(market);

@@ -1,4 +1,5 @@
 using TradingSystem.Application.Broker;
+using TradingSystem.Application.MarketData;
 using TradingSystem.Application.Execution.SensexContinuation;
 using TradingSystem.Domain.Trading;
 
@@ -262,6 +263,17 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock)
     private static bool Tradable(GrowwQuote q) => q.Source == "Upstox" &&
         q.OfferQuantity > 0 && q.BidQuantity > 0 && q.BidPrice > 0 && q.OfferPrice >= q.BidPrice;
 
+    // Read-only mirror of the lifetime of a watch. Parallel signal and offer
+    // watches own separate leases, including on early return or cancellation.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<DisplayLease, WorkspaceEntryWatch> display = new();
+    private sealed class DisplayLease(SensexContinuationFeed owner) : IDisposable
+    {
+        public void Dispose() => owner.display.TryRemove(this, out _);
+    }
+    internal WorkspaceEntryWatch? DisplayWatch(DateTimeOffset now) => display.Values
+        .Where(x => x.StartUtc <= now && now - x.StartUtc < TimeSpan.FromMinutes(1))
+        .OrderByDescending(x => x.StartUtc).ThenBy(x => x.Stage == "Signal").FirstOrDefault();
+
     internal async Task<Fill?> WatchAsync(Panel panel, Binding binding, SensexContinuationEngine engine,
         EntryPlan plan, CancellationToken token, WatchTrace? trace = null)
     {
@@ -273,6 +285,8 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock)
             return null;
 
         var end = plan.Start.AddMinutes(1);
+        using var lease = new DisplayLease(this);
+        display[lease] = new(plan.Start, plan.Strike, plan.Setup.Side > 0 ? "CE" : "PE", plan.Stage.ToString());
         long cursor = 0;
         var last = plan.Start;
         var received = plan.Start;

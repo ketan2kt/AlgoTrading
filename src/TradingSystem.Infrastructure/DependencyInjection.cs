@@ -194,6 +194,7 @@ public static class DependencyInjection
         services.AddSingleton<IBrokerBookReceiptSink>(p => p.GetRequiredService<ProtectionQuoteCache>());
         services.AddHostedService<HeldPositionBookWorker>();
         services.AddSingleton<WorkspaceOptionStreamCache>();
+        services.AddSingleton<WorkspacePremiumDisplay>();
         services.AddScoped<IWorkspaceValuationReader, WorkspaceValuationReader>();
         services.AddSingleton<WorkspaceValuationSnapshots>();
         services.AddSingleton<IWorkspaceValuationSnapshots>(p => p.GetRequiredService<WorkspaceValuationSnapshots>());

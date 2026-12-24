@@ -9,6 +9,7 @@ import {
   OnChanges,
   OnDestroy,
   SimpleChanges,
+  output,
   signal,
   ViewChild,
 } from '@angular/core';
@@ -49,13 +50,16 @@ import {chartDirection, confirmedZones, directionHistory, zoneColor, type PriceZ
 import {FormingMinute,formingDirection,formingZones,type FormingQuote} from './chart-forming';
 import type {WorkspaceCandle} from './trading-workspace';
 import {ChartDirectionLayer} from './chart-direction-layer';
-import {chartIndicatorDefaults, readChartIndicators, terminalIndicatorKey, ChartOverlayVisibility} from './chart-indicator-preferences';
+import {chartIndicatorDefaults, savedChartIndicators, terminalIndicatorKey, ChartOverlayVisibility} from './chart-indicator-preferences';
+import {MarketReadComponent, marketFields, marketOptions} from './market-read.component';
+import type {MarketRead} from './market-read';
 
 @Component({
   selector: 'app-nifty-chart',
   standalone: true,
+  imports:[MarketReadComponent],
   template: `
-    <div class="chart-shell" [class.terminal-chart]="terminal" [class.tools-open]="controlsOpen">
+    <div class="chart-shell" [class.terminal-chart]="terminal" [class.tools-open]="controlsOpen" [class.has-read]="showRead">
       @if (terminal) {
         <div class="market-row">
           <ng-content />
@@ -116,6 +120,11 @@ import {chartIndicatorDefaults, readChartIndicators, terminalIndicatorKey, Chart
                 [title]="option.tip" (click)="toggle(option.key)">{{option.label}}</button>
             }
             <button type="button" [class.active]="visibility.structureHistory" [attr.aria-pressed]="visibility.structureHistory" (click)="toggle('structureHistory')" title="Show historical swing lines, dots and HH/HL/LH/LL/break annotations. CE/PE trade markers are always retained.">Structure history</button>
+            <span>Market read · display only</span>
+            @for (option of marketOptions;track option.key) {
+              <button type="button" [class.active]="visibility[option.key]" [attr.aria-pressed]="visibility[option.key]"
+                [title]="option.tip" (click)="toggle(option.key)">{{option.label}}</button>
+            }
             <button type="button" (click)="resetIndicators()">Clean defaults</button>
           }
           @if(trendText){<span title="Display-only · completed candles · trading rules unchanged">{{trendText}}</span>}
@@ -123,11 +132,23 @@ import {chartIndicatorDefaults, readChartIndicators, terminalIndicatorKey, Chart
         </div>
       </div>
       <div class="chart-stage">
+        <div class="plot-area">
         <div #chart class="chart" [attr.aria-label]="'Live ' + snapshot?.instrument + ' candlestick chart'"></div>
+        <div class="volume-label" [style.bottom.px]="(visibility.adx ? 115 : 25) + (visibility.trendStrip ? 6 : 0)">FUTURES VOLUME</div>
+        @if (!snapshot?.candles?.length) {
+          <div class="chart-empty">
+            <strong>Waiting for live {{ snapshot?.instrument || 'market' }} candles</strong>
+            <span>{{ snapshot?.statusMessage || 'The chart starts only after verified live data arrives.' }}</span>
+          </div>
+        }
+        </div>
         @if (terminal) {
           <aside class="indicator-legend" aria-label="Indicator values, separate from price scale">
+            @if (showRead) {
+              <app-market-read [data]="marketRead" [options]="visibility" />
+            }
+            <div class="level-list">
             <strong>INDICATOR LEVELS</strong>
-            <small>Latest values · not axis labels</small>
             @for (label of legendLevels(); track label.title) {
               <div class="indicator-legend-row" [title]="label.title" [style.border-left-color]="label.color">
                 <span>{{axisCaption(label.title)}}</span><b>{{label.price.toFixed(2)}}</b>
@@ -140,14 +161,8 @@ import {chartIndicatorDefaults, readChartIndicators, terminalIndicatorKey, Chart
                 <span class="rising">Bullish</span><span>Sideways</span><span class="falling">Bearish</span>
               </div>
             }
+            </div>
           </aside>
-        }
-        <div class="volume-label" [style.bottom.px]="(visibility.adx ? 115 : 25) + (visibility.trendStrip ? 6 : 0)">FUTURES VOLUME</div>
-        @if (!snapshot?.candles?.length) {
-          <div class="chart-empty">
-            <strong>Waiting for live {{ snapshot?.instrument || 'market' }} candles</strong>
-            <span>{{ snapshot?.statusMessage || 'The chart starts only after verified live data arrives.' }}</span>
-          </div>
         }
       </div>
       @if (fills().length) {
@@ -236,25 +251,29 @@ import {chartIndicatorDefaults, readChartIndicators, terminalIndicatorKey, Chart
         .movement { overflow:hidden; width:1em; }
       }
       .terminal-chart { height:100%; min-height:0; display:flex; flex-direction:column; align-items:stretch; position:relative; background:var(--ui-surface); }
-      .terminal-chart .chart-stage { flex:1; min-height:0; width:100%; }
-      .terminal-chart .chart { position:absolute; inset:0 148px 0 0; width:calc(100% - 148px); height:100%; }
+      .terminal-chart .chart-stage { flex:1; min-height:0; width:100%; display:flex; }
+      .plot-area {flex:1;min-width:0;min-height:0;position:relative}
+      .terminal-chart .chart { position:absolute; inset:0; width:100%; height:100%; }
+      .terminal-chart {--rail:148px}
+      .terminal-chart.has-read {--rail:202px}
       .terminal-chart .chart-tools { display:none; position:absolute; z-index:8; right:8px; top:8px; width:min(500px,calc(100% - 16px)); border:1px solid var(--ui-edge); border-radius:6px; background:var(--ui-surface); box-shadow:0 6px 25px #203b3326; overflow:auto; max-height:70%; }
       .terminal-chart.tools-open .chart-tools { display:block; }
       .terminal-chart .overlay-controls { flex-wrap:wrap; background:var(--ui-surface); overflow:visible; }
       .terminal-chart .overlay-controls span { white-space:normal; width:100%; margin:0; padding:2px 0; }
       .terminal-chart .engine-read { background:var(--ui-surface); }
       .terminal-chart .fill-key { display:none; }
-      .terminal-chart.tools-open .fill-key { display:block; position:absolute; bottom:28px; left:8px; right:165px; z-index:8; max-height:30%; overflow:auto; border:1px solid var(--ui-edge); background:var(--ui-surface); }
-      .terminal-chart .fill-readout { position:absolute; z-index:7; left:8px; right:165px; bottom:125px; max-height:100px; overflow:auto; background:#b9d4b2f2; border:1px solid var(--ui-edge); border-radius:4px; }
-      .indicator-legend { position:absolute; right:0; top:0; bottom:0; width:148px; box-sizing:border-box; padding:12px 7px; border-left:1px solid var(--ui-edge); background:var(--ui-surface); overflow:auto; color:#3d5748; font:11px system-ui,sans-serif; font-variant-numeric:tabular-nums; }
-      .indicator-legend > strong { display:block; font-size:10px; letter-spacing:.04em; }
-      .indicator-legend > small { display:block; font-size:9px; color:#718277; margin:5px 0 12px; }
-      .indicator-legend-row { display:flex; align-items:center; justify-content:space-between; gap:5px; min-height:29px; padding:4px; border-left:2px solid; border-bottom:1px solid var(--ui-edge); }
-      .indicator-legend-row span { font-size:9px; }.indicator-legend-row b { font-size:11px; font-weight:600; }
+      .terminal-chart.tools-open .fill-key { display:block; position:absolute; bottom:28px; left:8px; right:calc(var(--rail) + 10px); z-index:8; max-height:30%; overflow:auto; border:1px solid var(--ui-edge); background:var(--ui-surface); }
+      .terminal-chart .fill-readout { position:absolute; z-index:7; left:8px; right:calc(var(--rail) + 10px); bottom:125px; max-height:100px; overflow:auto; background:#b9d4b2f2; border:1px solid var(--ui-edge); border-radius:4px; }
+      .indicator-legend { flex:none; width:var(--rail); box-sizing:border-box; padding:9px 8px; border-left:1px solid var(--ui-edge); background:var(--ui-surface); overflow:auto; color:var(--ui-ink); font:11px system-ui,sans-serif; font-variant-numeric:tabular-nums; }
+      .level-list > strong { display:block; font-size:10px; letter-spacing:.04em;margin-bottom:6px }
+      .indicator-legend-row { display:flex; align-items:center; justify-content:space-between; gap:5px; min-height:23px; padding:3px 4px; border-left:2px solid; border-bottom:1px solid var(--ui-edge); }
+      .indicator-legend-row span { font-size:10px; }.indicator-legend-row b { font-size:11px; font-weight:600; }
       @media(max-width:700px) {
-        .terminal-chart .chart { inset:0; width:100%; }
-        .indicator-legend { display:none; }
-        .terminal-chart.tools-open .indicator-legend { display:block; z-index:8; top:72%; bottom:28px; width:148px; border:1px solid var(--ui-edge); border-radius:4px; }
+        .terminal-chart .chart-stage {flex-direction:column}
+        .indicator-legend {width:100%;padding:0;max-height:32%;border:0}
+        .level-list {display:none}
+        .terminal-chart.tools-open .level-list {display:block;position:absolute;right:0;z-index:8;bottom:0;max-height:26%;width:148px;overflow:auto;padding:5px;background:var(--ui-surface);border:1px solid var(--ui-edge)}
+        .terminal-chart .fill-readout {right:8px}
       }
     `,
   ],
@@ -265,6 +284,10 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   @Input() terminal = false;
   @Input() controlsOpen = false;
   @Input() displayNow = Date.now();
+  @Input() marketRead?:MarketRead;
+  readonly indicatorChange=output<ChartOverlayVisibility>();
+  protected readonly marketOptions=marketOptions;
+  protected get showRead(){return this.terminal && (this.visibility.opportunity||marketFields.some(f=>this.visibility[f.key]));}
   private livePriceLine:IPriceLine|null=null;
   @ViewChild('chart', { static: true }) chartElement!: ElementRef<HTMLDivElement>;
 
@@ -384,6 +407,7 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   ngOnChanges(changes: SimpleChanges): void {
+    if (changes['marketRead'] && Object.keys(changes).length===1) return;
     if (changes['terminal']) { this.visibility=this.readVisibility(); this.layoutVolume(); }
     if (changes['timeframeMinutes']) this.hasFittedContent = false;
     const prior=changes['snapshot']?.previousValue as TradingWorkspaceSnapshot|undefined;
@@ -700,11 +724,12 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
     });
   }
   private saveVisibility():void {
+    if(this.terminal)this.indicatorChange.emit(this.visibility);
     try { localStorage.setItem(this.terminal ? terminalIndicatorKey : 'sarthi.chartOverlays',JSON.stringify(this.visibility)); } catch { /* Keep in-memory controls usable. */ }
   }
 
   private readVisibility():ChartOverlayVisibility {
-    try{return readChartIndicators(localStorage.getItem(this.terminal ? terminalIndicatorKey : 'sarthi.chartOverlays'),this.terminal);}catch{return chartIndicatorDefaults(this.terminal);}
+    return savedChartIndicators(this.terminal);
   }
 
   private latestOverlay(): WorkspaceTradeOverlay | null {

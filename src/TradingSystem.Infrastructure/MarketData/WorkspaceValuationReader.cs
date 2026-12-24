@@ -15,7 +15,8 @@ namespace TradingSystem.Infrastructure.MarketData;
 // policy evaluation, recording writes or mutation of authoritative trading marks.
 internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQuoteCache quotes,
     TimeProvider clock, IOptions<AutomatedPaperTradingOptions> options, WorkspaceOptionStreamCache? stream = null,
-    UpstoxPaperDataClient? upstox = null) : IWorkspaceValuationReader
+    UpstoxPaperDataClient? upstox = null, WorkspacePremiumDisplay? premiums = null,
+    SensexContinuationFeed? continuation = null) : IWorkspaceValuationReader
 {
     public async Task<WorkspaceValuationSnapshot> GetAsync(string market, CancellationToken token)
     {
@@ -97,8 +98,15 @@ internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQu
                 .Max(x => x.Value.UpdatedAtUtc);
             rows.Add(new(id, positionAt, closed, closed is null ? mark.Price : null, pnl, mark.Quote, units, averageEntry));
         }
+        var pair = premiums?.ForDisplay(market, now);
+        if (pair != null && !pair.Include(active)) pair = null;
         stream?.SetActive(market, active, readAt);
-        return new(market, readAt, clock.GetUtcNow(), rows);
+        var observed = clock.GetUtcNow();
+        return new(market, readAt, observed, rows)
+        {
+            PremiumPair = pair?.Sample(stream, observed),
+            EntryWatch = market == "sensex" ? continuation?.DisplayWatch(observed) : null
+        };
 
         void Track(Instrument instrument)
         {
