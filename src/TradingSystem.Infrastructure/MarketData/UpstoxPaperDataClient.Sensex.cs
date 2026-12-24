@@ -1,0 +1,66 @@
+using System.Text.Json;
+using TradingSystem.Application.Broker;
+using TradingSystem.Application.Execution.SensexContinuation;
+using Binding = TradingSystem.Infrastructure.MarketData.SensexContinuationFeed.Binding;
+
+namespace TradingSystem.Infrastructure.MarketData;
+
+internal interface ISensexOptionSnapshots
+{
+    Task<Dictionary<string, Premium>> ClosesAsync(Binding[] contracts, DateTimeOffset end, CancellationToken token);
+    Task<GrowwQuote?> TradeAsync(Binding binding, CancellationToken token);
+}
+
+internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots
+{
+    private bool Verified(Binding b) => Enabled && b.Instrument.Exchange == "BSE" &&
+        b.Instrument.TradingSymbol.StartsWith("SENSEX", StringComparison.Ordinal) &&
+        CachedOptionKey(b.Instrument) == b.Key;
+
+    async Task<Dictionary<string, Premium>> ISensexOptionSnapshots.ClosesAsync(Binding[] contracts,
+        DateTimeOffset end, CancellationToken token)
+    {
+        if (clock.GetUtcNow() < end || clock.GetUtcNow() >= end.AddMinutes(1)) return [];
+        var keys = contracts.Where(Verified).Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        if (keys.Count is 0 or > 22) return [];
+        using var response = await GetAsync("https://api.upstox.com/v3/market-quote/ohlc?interval=I1&instrument_key=" +
+            Uri.EscapeDataString(string.Join(',', keys)), token);
+        var result = ParseOptionCloses(response.RootElement, keys, end);
+        foreach (var b in contracts)
+            if (!Verified(b)) result.Remove(b.Key);
+        return result;
+    }
+
+    internal static Dictionary<string, Premium> ParseOptionCloses(JsonElement root,
+        IReadOnlySet<string> requested, DateTimeOffset end)
+    {
+        Dictionary<string, Premium> result = new(StringComparer.Ordinal);
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        var expected = end.AddMinutes(-1).ToUnixTimeMilliseconds();
+        foreach (var field in Data(root).EnumerateObject())
+        {
+            var value = field.Value;
+            if (Text(value, "instrument_token") is not { } key || !requested.Contains(key)) continue;
+            if (!seen.Add(key)) { result.Remove(key); continue; }
+            if (!value.TryGetProperty("prev_ohlc", out var bar) || bar.ValueKind != JsonValueKind.Object ||
+                Number(bar, "ts") != expected) continue;
+            var p = new Premium(Number(bar, "open"), Number(bar, "high"), Number(bar, "low"),
+                Number(bar, "close"), Number(bar, "volume"), 0);
+            if (p.Valid && p.Volume > 0 && decimal.IsInteger(p.Volume)) result.Add(key, p);
+        }
+        return result;
+    }
+
+    async Task<GrowwQuote?> ISensexOptionSnapshots.TradeAsync(Binding binding, CancellationToken token)
+    {
+        if (!Verified(binding)) return null;
+        using var response = await GetAsync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=" +
+            Uri.EscapeDataString(binding.Key), token);
+        if (!Verified(binding)) return null;
+        var received = clock.GetUtcNow();
+        var rows = Data(response.RootElement).EnumerateObject().ToArray();
+        return rows.Length == 1 && UpstoxReplayBackupCapture.TryRead(rows[0].Value, received,
+            out var key, out var quote, out var published) && key == binding.Key
+            ? quote with { Source = "Upstox", ObservedAtUtc = published } : null;
+    }
+}

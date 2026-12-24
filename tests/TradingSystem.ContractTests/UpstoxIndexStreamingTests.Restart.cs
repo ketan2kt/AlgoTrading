@@ -219,6 +219,8 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.True(chain.TryGetValue(side * 80100, out _));
         Assert.False(chain.TryGetValue(-side * 80100, out _));
         Assert.Equal(side * 80100, Assert.Single(chain.Missing));
+        Assert.Equal(side * 80000, Assert.Single(chain.ReadStrikes));
+        Assert.Equal(new[] { -80100, 80100 }, chain.UnavailableStrikes);
         Publish(2, start, clock.Now); // An unrelated close during scoring.
         if (scenario == "whileScoring") Publish(1, start, clock.Now);
         if (scenario == "timeout") clock.Now = At.AddSeconds(4);

@@ -58,6 +58,7 @@ internal sealed partial class NiftyDecisionFeed
 
 
     internal ValueTask<bool> WaitSensexAsync(CancellationToken token) => sensexReady.Reader.ReadAsync(token);
+    internal void WakeSensex() => sensexReady.Writer.TryWrite(true);
 
     internal void ResetSensex()
     {

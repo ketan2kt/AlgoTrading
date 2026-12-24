@@ -5,8 +5,10 @@ using TradingSystem.Domain.Trading;
 
 namespace TradingSystem.Infrastructure.MarketData;
 
-// Only catalog-verified contracts from the direct full feed. No dashboard snapshots or synthetic fills.
-internal sealed partial class SensexContinuationFeed(TimeProvider clock)
+// Only catalog-verified contracts from the direct full feed and same-source recovery.
+// No dashboard quotes or synthetic fills.
+internal sealed partial class SensexContinuationFeed(TimeProvider clock, ISensexOptionSnapshots? snapshots = null,
+    NiftyDecisionFeed? wake = null)
 {
     internal static readonly TimeSpan Fresh = TimeSpan.FromSeconds(2);
     private readonly Lock sync = new();
@@ -27,11 +29,18 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock)
     internal sealed class ObservedChain(Panel panel) : IReadOnlyDictionary<int, Premium[]>
     {
         private readonly HashSet<int> missing = [];
+        private readonly HashSet<int> available = [];
+        private readonly HashSet<int> absent = [];
+        // Diagnostic only. Include only lookups actually made by the current
+        // scoring pass, not every subscribed strike or a previous retry.
+        internal int[] ReadStrikes => available.Order().ToArray();
+        internal int[] UnavailableStrikes => missing.Concat(absent).Order().ToArray();
         internal IReadOnlySet<int> Missing => missing;
         public bool TryGetValue(int key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out Premium[] value)
         {
-            if (!panel.Prices.TryGetValue(key, out value)) return false;
+            if (!panel.Prices.TryGetValue(key, out value)) { absent.Add(key); return false; }
             if (!value[^1].Valid) missing.Add(key);
+            else available.Add(key);
             return true;
         }
         public Premium[] this[int key] => TryGetValue(key, out var rows) ? rows : throw new KeyNotFoundException();
@@ -50,12 +59,15 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock)
         internal long Generation;
         internal int? FirstMs;
         internal int StartedMs;
+        internal int BookReads, BookTrades;
+        internal string? BookResult;
         internal TimeSpan ScheduledWait;
         internal Fill? Signal;
         internal string Result = "ContractChanged";
         internal string Describe(EntryPlan plan, SensexContinuationEngine engine) =>
             $"{plan.Stage}: {Result}; start={StartedMs}ms, first={FirstMs?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"}ms, " +
-            $"fresh={Prints}, gaps={Gaps}, stale={Stale}, reconnects={Reconnects}, rejectedOffers={engine.RejectedOffers}.";
+            $"fresh={Prints}, gaps={Gaps}, stale={Stale}, reconnects={Reconnects}, rejectedOffers={engine.RejectedOffers}, " +
+            $"backupReads={BookReads}, backupTrades={BookTrades}, backupResult={BookResult ?? "none"}.";
     }
     private sealed class Series(Binding contract)
     {
@@ -63,6 +75,7 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock)
         internal readonly Dictionary<DateTimeOffset, Premium> Bars = [];
         internal readonly Queue<Tick> Prints = new();
         internal DateTimeOffset LatestTrade;
+        internal DateTimeOffset NextBookRead;
         internal readonly Dictionary<DateTimeOffset, DateTimeOffset> Publications = [];
         internal GrowwQuote? CurrentBook;
         internal readonly Dictionary<DateTimeOffset, decimal> Interest = [];
@@ -133,6 +146,9 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock)
             var oi = series.Interest.GetValueOrDefault(start, series.Bars.GetValueOrDefault(start).Oi);
             var firstClose = !series.Bars.ContainsKey(start);
             series.Bars[start] = bar with { Oi = oi };
+            if (firstClose && batchEnd == start.AddMinutes(1) && lateNeeded.Remove(series.Contract.SignedStrike)
+                && clock.GetUtcNow() >= batchEnd.AddSeconds(4) && clock.GetUtcNow() < batchEnd.AddMinutes(1))
+                wake?.WakeSensex();
             if (firstClose && closeWait?.Start == start && closeWait.Keys.Contains(series.Contract.SignedStrike))
                 closeWait.Signal.TrySetResult();
             if (series.Bars.Count > 20) series.Bars.Remove(series.Bars.Keys.Min());
@@ -266,9 +282,16 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock)
     // Read-only mirror of the lifetime of a watch. Parallel signal and offer
     // watches own separate leases, including on early return or cancellation.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<DisplayLease, WorkspaceEntryWatch> display = new();
-    private sealed class DisplayLease(SensexContinuationFeed owner) : IDisposable
+    private sealed class DisplayLease(SensexContinuationFeed owner, CancellationToken token) : IDisposable
     {
-        public void Dispose() => owner.display.TryRemove(this, out _);
+        private readonly CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        internal CancellationToken Token => stop.Token;
+        public void Dispose()
+        {
+            owner.display.TryRemove(this, out _);
+            stop.Cancel();
+            stop.Dispose();
+        }
     }
     internal WorkspaceEntryWatch? DisplayWatch(DateTimeOffset now) => display.Values
         .Where(x => x.StartUtc <= now && now - x.StartUtc < TimeSpan.FromMinutes(1))
@@ -285,7 +308,7 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock)
             return null;
 
         var end = plan.Start.AddMinutes(1);
-        using var lease = new DisplayLease(this);
+        using var lease = new DisplayLease(this, token);
         display[lease] = new(plan.Start, plan.Strike, plan.Setup.Side > 0 ? "CE" : "PE", plan.Stage.ToString());
         long cursor = 0;
         var last = plan.Start;
@@ -349,6 +372,9 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock)
             var at = clock.GetUtcNow();
             if (at - last > Fresh) Gap();
             if (!engine.Watching || at >= end) break;
+            // A REST snapshot cannot prove that its trade was the opening trade.
+            if (plan.Stage != RecoveryStage.OpeningOffer && snapshots != null)
+                _ = RecoverTradeAsync(binding, plan.Start, snapshots, trace, lease.Token);
             var remaining = end - at;
             var delay = remaining < Poll ? remaining : Poll;
             await Task.Delay(delay, clock, token);

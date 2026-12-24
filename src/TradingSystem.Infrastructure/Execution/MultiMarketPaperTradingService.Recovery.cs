@@ -29,6 +29,9 @@ internal sealed partial class MultiMarketPaperTradingService
         public int Waits { get; set; }
         public int StrikeRechecks { get; set; }
         public Dictionary<int,string>? OptionRepairs { get; set; }
+        public SensexContinuationFeed.CloseReport? OptionBatch { get; set; }
+        public int[]? ReadStrikes { get; set; }
+        public int[]? UnavailableStrikes { get; set; }
         public bool RouteChanged { get; set; }
         public bool WaitingForInputs { get; set; }
     }
@@ -215,6 +218,8 @@ internal sealed partial class MultiMarketPaperTradingService
             }
             var waitingFor = recoveryEngine?.AwaitingKeyFor(r);
             var optionsWait = feed.MissingOptions(lastOpen, waitingFor);
+            if (optionsWait != null && inputTiming.Waits == 0)
+                feed.RequestBatch(end, null, waitingFor is { } keyToClose ? [keyToClose] : [], token);
             if (optionsWait != null && waitingFor is { } pending && inputTiming.Waits == 0)
                 RequestClose(pending, null);
             var stockWait = leaders.MissingCloses(lastOpen);
@@ -252,6 +257,7 @@ internal sealed partial class MultiMarketPaperTradingService
             streamReference is { } version && decisionFeed?.For(peer).CurrentReference(version) != true;
         inputTiming.RouteChanged = RouteChanged();
         inputTiming.OptionRepairs = feed.Repairs(end);
+        inputTiming.OptionBatch = feed.BatchReport(end);
         if (inputTiming.RouteChanged)
             return Skip("Index feed changed while collecting the closing minute.");
         if (closes[^1] <= 0)
@@ -286,14 +292,24 @@ internal sealed partial class MultiMarketPaperTradingService
         var evaluator = beforeSignal ?? recoveryEngine;
         var confirmation = evaluator.CopyConfirmation();
         var snapshot = evaluator.CopyBeforeSignal();
-        var plan = evaluator.BeginMinute(data, r, false, .05m);
+        var timing = inputTiming;
+        EntryPlan? ScoreMinute()
+        {
+            var result = evaluator.BeginMinute(data, r, false, .05m);
+            timing.ReadStrikes = chain.ReadStrikes;
+            timing.UnavailableStrikes = chain.UnavailableStrikes;
+            return result;
+        }
+        var plan = ScoreMinute();
         while (plan == null && evaluator.WaitingForStrike && beforeSignal == null)
         {
             recoveryEngine = snapshot;
             inputTiming.WaitingForInputs = true;
+            feed.RequestBatch(end, panel, chain.Missing, token);
             foreach (var strike in chain.Missing) RequestClose(strike, panel);
             var next = await feed.NextClosedPanelAsync(panel, open, r, chain.Missing, token);
             inputTiming.OptionRepairs = feed.Repairs(end);
+            inputTiming.OptionBatch = feed.BatchReport(end);
             inputTiming.RouteChanged = RouteChanged();
             if (inputTiming.RouteChanged)
                 return Skip("Index feed changed while waiting for a setup strike.");
@@ -309,7 +325,7 @@ internal sealed partial class MultiMarketPaperTradingService
             data = new SessionData(day, panel.Expiry.DayNumber - day.DayNumber, cash, closes, stocks, chain);
             // Rescore the same minute from its untouched pre-signal state.
             evaluator = recoveryEngine = snapshot.CopyBeforeSignal();
-            plan = evaluator.BeginMinute(data, r, false, .05m);
+            plan = ScoreMinute();
         }
         if (plan is null) return Skip("No qualifying CE or PE option recovery setup on the closed data.");
         if (!panel.Contracts.TryGetValue(plan.Strike * plan.Setup.Side, out var binding) ||

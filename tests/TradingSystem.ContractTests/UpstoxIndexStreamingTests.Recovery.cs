@@ -328,12 +328,17 @@ public sealed partial class UpstoxIndexStreamingTests
     [InlineData(-1, "expiredMinute")]
     [InlineData(1, "delayedClose")]
     [InlineData(-1, "delayedClose")]
+    [InlineData(1, "lateBook")]
+    [InlineData(-1, "lateBook")]
+    [InlineData(1, "staleBook")]
+    [InlineData(-1, "staleBook")]
     public async Task RecoveryUsesExactSideStrikeAndAnObservedRebound(int side, string scenario)
     {
         const int count = 30;
         var start = IndexEntrySession.Start(Day);
         var clock = new WatchClock { Now = start.AddMinutes(count) };
-        var feed = new SensexContinuationFeed(clock);
+        var recovery = scenario is "lateBook" or "staleBook" ? new OptionSnapshots() : null;
+        var feed = new SensexContinuationFeed(clock, recovery);
         var bars = Enumerable.Range(0, count).Select(i =>
         {
             decimal c = 80000 + side * (i + 1 - count) * 10;
@@ -418,7 +423,7 @@ public sealed partial class UpstoxIndexStreamingTests
         if (scenario == "reconnect") feed.Disconnect();
         if (scenario == "oldLow")
             clock.OnPoll = () => SendPrint(21716, 1647, 1647.05m, binding.Key);
-        else if (!retry || scenario == "badThenGood")
+        else if (recovery == null && (!retry || scenario == "badThenGood"))
             SendPrint(scenario == "gap" ? 3500 : 1200, 1647, scenario is "badAsk" or "badThenGood" ? 1690 : 1647.05m,
                 scenario == "otherStrike" ? bindings[0].Key : binding.Key);
         if (retry) clock.OnPoll = () =>
@@ -438,6 +443,36 @@ public sealed partial class UpstoxIndexStreamingTests
         if (scenario == "bookOnly") SendPrint(1200, 1647, 1648.05m, binding.Key);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var trace = new SensexContinuationFeed.WatchTrace();
+        if (recovery != null)
+        {
+            // Two early prints already stale when the Dec 24 watch opened.
+            // A subsequent recovery is synthetic, not a claim about that trade.
+            clock.Now = plan.Start.AddMilliseconds(24634);
+            var i = 0;
+            recovery.ReadBook = (b, _) =>
+            {
+                var price = (++i) switch { 1 => 1650m, 2 => 1644m, _ => 1647m };
+                var at = scenario == "lateBook" ? clock.Now : plan.Start.AddMilliseconds(700);
+                return Task.FromResult<TradingSystem.Application.Broker.GrowwQuote?>(Book(at, price));
+            };
+            Assert.Null(await feed.WatchAsync(panel, binding, engine, plan, deadline.Token, trace));
+            Assert.Equal(24634, trace.StartedMs);
+            Assert.Equal(2, trace.Stale);
+            if (scenario == "lateBook")
+            {
+                Assert.NotNull(engine.AwaitingStrike);
+                Assert.Equal(3, trace.BookTrades);
+                Assert.Equal(24634, trace.FirstMs);
+                Assert.Equal("Confirmed", trace.Result);
+            }
+            else
+            {
+                Assert.Null(engine.AwaitingStrike);
+                Assert.Equal(0, trace.BookTrades);
+                Assert.Equal("NoFreshTrades", trace.Result);
+            }
+            return;
+        }
         Assert.Null(await feed.WatchAsync(panel, binding, engine, plan, deadline.Token, trace));
         Assert.Null(feed.DisplayWatch(plan.Start.AddSeconds(1)));
         if (scenario == "reconnectRestart") Assert.Equal(1, trace.Reconnects);

@@ -199,7 +199,8 @@ public static class DependencyInjection
         services.AddSingleton<WorkspaceValuationSnapshots>();
         services.AddSingleton<IWorkspaceValuationSnapshots>(p => p.GetRequiredService<WorkspaceValuationSnapshots>());
         services.AddSingleton<PeerTurnVolumeCache>();
-        services.AddSingleton<SensexContinuationFeed>();
+        services.AddSingleton(p => new SensexContinuationFeed(p.GetRequiredService<TimeProvider>(),
+            p.GetRequiredService<UpstoxPaperDataClient>(), p.GetRequiredService<NiftyDecisionFeed>()));
         services.AddSingleton<NativeMinuteTimings>();
         services.AddSingleton<SensexMinuteCache>();
         services.AddSingleton<NiftyDecisionFeed>();

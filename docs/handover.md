@@ -1,5 +1,11 @@
 # Current handover — 24 December 2026
 
+## Sensex option delivery — release after main CI
+
+- 24 Dec, 09:30–12:17 IST candle opens: 167 of 168 selections completed, 82 minutes waiting for strike closes; both original targeted reads reported Missing for 56 of those. The 11:38 and 11:39 82600 PE candidates started evaluation at +99/+66 ms, completed selection at +18.143/+23.990 s. First rejected by chop rule; second watch started +24.634 s, two stale trades and no fresh print. This does not prove an available fill.
+- Added bounded Upstox I1 previous-minute batch recovery for missing tracked contracts, late Sensex wake and same-contract fresh full-book recovery during a quiet rebound watch. Original two-second freshness, minute deadlines, opening-offer, entry, stop and risk rules retained. Check OptionBatch and backupReads/backupTrades/backupResult alongside closeToSignalMs after a future authorized deployment. Separate from the market-read display release.
+- Local backend: 2,217 passed, 49 integration tests skipped. CE/PE stale-only and fresh restart, timing, catalog and simulated HTTP responses, roll, reconnect, duplicate, deadline and stream-wins races covered. Added diagnostic ReadStrikes and UnavailableStrikes (positive CE, negative PE) for the last scoring pass. Verify complete selection times against each closed minute after deployment. Do not count a fast initial wake, a skipped side or a missing minute as a verified sub-second decision.
+
 ## Market read — Nifty and Sensex
 
 - Seven saved display toggles under Indicators: trend maturity, pullback vs reversal, breakout quality, premium confirmation, index agreement, opportunity tracker and active trade health. The compact chart panel uses forming candles, the existing valuation stream and polling fallback. No trading, order, stop or risk-rule changes.
