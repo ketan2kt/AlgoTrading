@@ -43,6 +43,31 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.Empty(Parse(new { wrong = row with { instrument_token = Strike(-82300).Key } }));
     }
 
+    [Theory]
+    [InlineData(82200)]
+    [InlineData(-82200)]
+    public void DelayedRolloverNeedsExactMinuteAndUnchangedPostCloseEvidence(int side)
+    {
+        var b = Strike(side);
+        var ts = At.AddMinutes(-1).ToUnixTimeMilliseconds();
+        var stamp = new TradeStamp(ts+59113,349.5m,220480);
+        var before = new Dictionary<string, TradeStamp> { [b.Key] = stamp };
+        var row = new { instrument_token = b.Key, last_price = 349.5m, prev_ohlc = new { ts = ts-60000 },
+            live_ohlc = new { ts, open = 358.05, high = 363.3, low = 349.5, close = 349.5, volume = 900 } };
+        Dictionary<string, Premium> Parse(object data, TradeStamp after) => UpstoxPaperDataClient.ParseUnrolled(
+            JsonSerializer.SerializeToElement(new { status = "success", data }),before,
+            new Dictionary<string, TradeStamp> { [b.Key] = after },At);
+        Assert.Equal(349.5m,Parse(new { row },stamp)[b.Key].Close);
+        Assert.Empty(Parse(new { row, copy = row },stamp));
+        Assert.Empty(Parse(new { row },stamp with { Total = 220500 }));
+        Assert.Empty(Parse(new { row },stamp with { Epoch = stamp.Epoch + 1 }));
+        Assert.Empty(Parse(new { row },stamp with { Price = 349.55m }));
+        Assert.Empty(Parse(new { other = row with { last_price = 350 } },stamp));
+        Assert.Empty(Parse(new { other = row with { prev_ohlc = new { ts } } },stamp));
+        Assert.Empty(Parse(new { other = row with { live_ohlc = row.live_ohlc with { ts = ts+60000 } } },stamp));
+        Assert.Empty(Parse(new { other = row with { live_ohlc = row.live_ohlc with { volume = 0 } } },stamp));
+    }
+
     private sealed class StampSource : ISensexOptionSnapshots, ISensexVolumeCheck
     {
         public required Func<Dictionary<string, TradeStamp>> Read;

@@ -39,6 +39,7 @@ public sealed partial class UpstoxIndexStreamingTests
     private sealed class OptionApi(Clock clock, Binding b) : HttpMessageHandler, IHttpClientFactory
     {
         public int Quotes, Bars;
+        public bool Unrolled;
         public HttpClient CreateClient(string name) => new(this, false);
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -65,6 +66,14 @@ public sealed partial class UpstoxIndexStreamingTests
                 Assert.Contains("interval=I1", uri.Query, StringComparison.Ordinal);
                 item = new { instrument_token = b.Key, prev_ohlc = new { ts = At.AddMinutes(-1).ToUnixTimeMilliseconds(),
                     open = 107, high = 112, low = 95, close = 109, volume = 330 } };
+                if (Unrolled)
+                {
+                    clock.Now = At.AddMilliseconds(581);
+                    item = new { instrument_token = b.Key, last_price = 349.5,
+                        prev_ohlc = new { ts = At.AddMinutes(-2).ToUnixTimeMilliseconds() },
+                        live_ohlc = new { ts = At.AddMinutes(-1).ToUnixTimeMilliseconds(),
+                            open = 358.05, high = 363.3, low = 349.5, close = 349.5, volume = 900 } };
+                }
             }
             else
             {
@@ -74,10 +83,40 @@ public sealed partial class UpstoxIndexStreamingTests
                     last_trade_time = clock.Now.AddMilliseconds(-15).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
                     depth = new { buy = new[] { new { price = 101, quantity = 150 } },
                         sell = new[] { new { price = 103, quantity = 120 } } } };
+                if (Unrolled)
+                {
+                    clock.Now = At.AddMilliseconds(Quotes == 1 ? 426 : 879);
+                    item = new { instrument_token = b.Key, timestamp = clock.Now, last_price = 349.5, volume = 220480,
+                        last_trade_time = At.AddMilliseconds(-887).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture) };
+                }
             }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content =
                 new StringContent(JsonSerializer.Serialize(new { status = "success", data = new { item } })) });
         }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public async Task PostCloseQuotesBracketTheUnrolledNativeCandleEvenWithoutStreamTail(int side)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(50) };
+        var b = Strike(82600 * side);
+        using var factory = new OptionApi(clock, b) { Unrolled = true };
+        using var services = new ServiceCollection().BuildServiceProvider();
+        using var client = new UpstoxPaperDataClient(factory, Config(), services.GetRequiredService<IServiceScopeFactory>(),
+            new UpstoxPaperQuoteCache(), clock);
+        await client.PrepareAsync(default);
+        var feed = new SensexContinuationFeed(clock, client);
+        feed.Track([b]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var ready = feed.MissingOptions(At.AddMinutes(-1), b.SignedStrike);
+        feed.CheckQuietStrikes(At, stop.Token);
+        await ready!.WaitAsync(stop.Token);
+        feed.CheckQuietStrikes(At,stop.Token);
+        Assert.Equal(349.5m,feed.Snapshot(At.AddMinutes(-16),16)!.Prices[b.SignedStrike][^1].Close);
+        Assert.Equal((1,2),(factory.Bars,factory.Quotes));
+        Assert.Equal(At.AddMilliseconds(879),clock.Now);
     }
 
     [Theory]

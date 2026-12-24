@@ -12,7 +12,7 @@ internal interface ISensexOptionSnapshots
     Task<GrowwQuote?> TradeAsync(Binding binding, CancellationToken token);
 }
 
-internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, ISensexVolumeCheck
+internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck
 {
     private bool Verified(Binding b) => Enabled && b.Instrument.Exchange == "BSE" &&
         b.Instrument.TradingSymbol.StartsWith("SENSEX", StringComparison.Ordinal) &&
@@ -67,7 +67,7 @@ internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, IS
     }
 
     internal static Dictionary<string, SensexContinuationFeed.TradeStamp> ParseStamps(JsonElement root,
-        IReadOnlySet<string> keys, DateTimeOffset end, DateTimeOffset received)
+        IReadOnlySet<string> keys, DateTimeOffset end, DateTimeOffset received, DateTimeOffset? notBefore = null)
     {
         Dictionary<string, SensexContinuationFeed.TradeStamp> result = new(StringComparer.Ordinal);
         HashSet<string> seen = new(StringComparer.Ordinal);
@@ -78,12 +78,60 @@ internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, IS
             if (!seen.Add(key)) { result.Remove(key); continue; }
             if (!DateTimeOffset.TryParse(Text(row, "timestamp"), CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal, out var published) || published < end || published > received ||
+                notBefore.HasValue && published < notBefore.Value ||
                 !long.TryParse(Text(row, "last_trade_time"), CultureInfo.InvariantCulture, out var last) ||
                 last < end.AddMinutes(-1).ToUnixTimeMilliseconds() || last >= end.ToUnixTimeMilliseconds()) continue;
             var price = Number(row, "last_price");
             var total = Number(row, "volume");
             if (price > 0 && total is > 0 and <= long.MaxValue && decimal.IsInteger(total))
                 result[key] = new(last, price, (long)total);
+        }
+        return result;
+    }
+
+    // Until its next print Upstox can leave the completed I1 under live_ohlc.
+    // Bracket that exact row with two post-boundary provider observations.
+    async Task<Dictionary<string, Premium>> ISensexUnrolledCheck.ReadUnrolledAsync(Binding[] contracts,
+        DateTimeOffset end, IReadOnlyDictionary<string, SensexContinuationFeed.TradeStamp> first, CancellationToken token)
+    {
+        if (clock.GetUtcNow() < end || clock.GetUtcNow() >= end.AddSeconds(1)) return [];
+        var keys = contracts.Where(Verified).Select(b => b.Key).Where(first.ContainsKey).ToHashSet(StringComparer.Ordinal);
+        if (keys.Count is 0 or > 22) return [];
+        var query = Uri.EscapeDataString(string.Join(',', keys));
+        using var bars = await GetAsync("https://api.upstox.com/v3/market-quote/ohlc?interval=I1&instrument_key=" + query, token);
+        var after = clock.GetUtcNow();
+        if (after >= end.AddSeconds(1)) return [];
+        using var quotes = await GetAsync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=" + query, token);
+        var second = ParseStamps(quotes.RootElement, keys, end, clock.GetUtcNow(), after);
+        var verified = ParseUnrolled(bars.RootElement, first, second, end);
+        foreach (var b in contracts)
+            if (!Verified(b)) verified.Remove(b.Key);
+        return verified;
+    }
+
+    internal static Dictionary<string, Premium> ParseUnrolled(JsonElement root,
+        IReadOnlyDictionary<string, SensexContinuationFeed.TradeStamp> first,
+        IReadOnlyDictionary<string, SensexContinuationFeed.TradeStamp> second, DateTimeOffset end)
+    {
+        Dictionary<string, Premium> result = new(StringComparer.Ordinal);
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        var start = end.AddMinutes(-1).ToUnixTimeMilliseconds();
+        foreach (var field in Data(root).EnumerateObject())
+        {
+            var row = field.Value;
+            if (Text(row, "instrument_token") is not { } key ||
+                !first.TryGetValue(key, out var stamp) || !second.TryGetValue(key, out var match) ||
+                stamp != match || stamp.Epoch < start || stamp.Epoch >= end.ToUnixTimeMilliseconds()) continue;
+            if (!seen.Add(key)) { result.Remove(key); continue; }
+            if (!row.TryGetProperty("live_ohlc", out var bar) || bar.ValueKind != JsonValueKind.Object ||
+                Number(bar, "ts") != start || !row.TryGetProperty("prev_ohlc", out var prior) ||
+                prior.ValueKind != JsonValueKind.Object || Number(prior, "ts") <= 0 ||
+                Number(prior, "ts") >= start) continue;
+            var p = new Premium(Number(bar,"open"), Number(bar,"high"), Number(bar,"low"),
+                Number(bar,"close"), Number(bar,"volume"), 0);
+            if (p.Valid && p.Volume > 0 && decimal.IsInteger(p.Volume) && p.Volume <= stamp.Total &&
+                p.Close == stamp.Price && Number(row, "last_price") == stamp.Price)
+                result[key] = p;
         }
         return result;
     }

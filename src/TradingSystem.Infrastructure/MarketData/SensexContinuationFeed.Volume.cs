@@ -8,6 +8,12 @@ internal interface ISensexVolumeCheck
         SensexContinuationFeed.Binding[] contracts, DateTimeOffset end, CancellationToken token);
 }
 
+internal interface ISensexUnrolledCheck
+{
+    Task<Dictionary<string, Premium>> ReadUnrolledAsync(SensexContinuationFeed.Binding[] contracts,
+        DateTimeOffset end, IReadOnlyDictionary<string, SensexContinuationFeed.TradeStamp> first, CancellationToken token);
+}
+
 internal sealed partial class SensexContinuationFeed
 {
     internal readonly record struct TradeStamp(long Epoch, decimal Price, long Total);
@@ -68,9 +74,10 @@ internal sealed partial class SensexContinuationFeed
             var now = clock.GetUtcNow();
             if (end < verifiedEnd || now < end || now >= end.AddSeconds(1)) return;
             BeginProof(end);
-            if (proofBusy || verifiedReads >= 2) return;
+            if (proofBusy || verifiedReads != 0) return;
             var start = end.AddMinutes(-1);
-            keys = contracts.Values.Where(s => s.Tail?.Start == start && !s.Bars.ContainsKey(start))
+            keys = contracts.Values.Where(s => (reader is ISensexUnrolledCheck || s.Tail?.Start == start) &&
+                    !s.Bars.ContainsKey(start))
                 .Select(s => s.Contract).ToArray();
             if (keys.Length == 0) return;
             version = generation;
@@ -86,7 +93,7 @@ internal sealed partial class SensexContinuationFeed
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromMilliseconds(300));
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(850));
             var rows = await reader.ReadStampsAsync(keys, end, timeout.Token).WaitAsync(timeout.Token);
             lock (sync)
             {
@@ -101,6 +108,24 @@ internal sealed partial class SensexContinuationFeed
                         !rows.TryGetValue(b.Key, out var trade) || trade != tail.Stamp ||
                         series.LatestTrade.ToUnixTimeMilliseconds() > trade.Epoch) continue;
                     ConfirmTail(series, tail, end);
+                }
+                keys = keys.Where(b => rows.ContainsKey(b.Key) && contracts.TryGetValue(b.Key, out var s) &&
+                    ReferenceEquals(b, s.Contract) && !s.Bars.ContainsKey(end.AddMinutes(-1))).ToArray();
+            }
+            if (keys.Length == 0 || reader is not ISensexUnrolledCheck verifier) return;
+            var candles = await verifier.ReadUnrolledAsync(keys, end, rows, timeout.Token).WaitAsync(timeout.Token);
+            lock (sync)
+            {
+                var now = clock.GetUtcNow();
+                if (timeout.IsCancellationRequested || now < end || now >= end.AddSeconds(1) ||
+                    end != verifiedEnd || generation != version) return;
+                proofStatus = $"Unrolled:{candles.Count}/{keys.Length}";
+                foreach (var b in keys)
+                {
+                    if (!contracts.TryGetValue(b.Key, out var s) || !ReferenceEquals(b, s.Contract) ||
+                        !candles.TryGetValue(b.Key, out var bar) || !bar.Valid || bar.Volume <= 0 ||
+                        s.LatestTrade.ToUnixTimeMilliseconds() > rows[b.Key].Epoch) continue;
+                    ConfirmTail(s, new(end.AddMinutes(-1), bar, rows[b.Key]), end);
                 }
             }
         }

@@ -144,12 +144,12 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             nifty.Pulse();
             nifty.For("Groww").Pulse();
             optionFeed?.Prime(close, token);
+            optionFeed?.CheckQuietStrikes(close, token);
             foreach (var ms in new[] { 300, 450, 650, 825 })
             {
                 var wait = close.AddMilliseconds(ms) - timeProvider.GetUtcNow();
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
                 nifty.WakeStandby(close);
-                if (ms is 300 or 650) optionFeed?.CheckQuietStrikes(close, token);
             }
             var until = close.AddSeconds(1) - timeProvider.GetUtcNow();
             if (until > TimeSpan.Zero) await Task.Delay(until, timeProvider, token);
