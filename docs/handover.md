@@ -1,4 +1,9 @@
-# Current handover — 23 December 2026
+# Current handover — 24 December 2026
+
+## Live chart direction — index dashboard
+
+- Nifty and Sensex: shared chart now previews the forming candle on fresh index quotes. A Live label, temporary strip end and dashed zones distinguish provisional values from closed readings. Stale quotes restore the snapshot; only actual closed candles update history. No broker requests, trading logic, settings or backend changes.
+- Production frontend build and 199 tests passed with two workers after a default worker exited. Local browser with simulated Groww/Upstox quotes: both indexes, 1m/5m/15m, intrabar reversals, stale rollback, reconnect and compact layout passed. Deployment authorized after successful main CI; the workflow verifies the running revision.
 
 ## Nifty and Sensex compact direction indicators
 

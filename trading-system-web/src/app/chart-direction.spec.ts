@@ -1,6 +1,7 @@
 import {chartDirection,confirmedZones,directionHistory} from './chart-direction';
 import {chartTrendIndicators,closedIndicatorCandles} from './chart-trend-indicators';
 import type {WorkspaceCandle} from './trading-workspace';
+import {FormingMinute,formingDirection,formingZones} from './chart-forming';
 
 const start=Date.parse('2026-12-23T03:45:00Z');
 const bars=(count:number,step=1):WorkspaceCandle[]=>Array.from({length:count},(_,i)=>{
@@ -12,6 +13,65 @@ const view=(source:WorkspaceCandle[],minutes=5)=>
   chartDirection(source,minutes,directionHistory(closedIndicatorCandles(source,minutes)));
 
 describe('display-only chart direction',()=>{
+  it.each([1,5,15])('updates the partial %im bar, not the closed candles',minutes=>{
+    const b=bars(63);
+    const originals=structuredClone(b);
+    const history=directionHistory(closedIndicatorCandles(b,minutes));
+    const minute=new FormingMinute();
+    const time=start+63*60000+1000;
+    const read=(price:number,at:number)=>formingDirection(b,minute.update(b,{price,time:at})!,minutes,history,at);
+    const up=read(1070,time);
+    expect(up.read.frames.map(frame=>frame.arrow)).toEqual(['↑','↑','↑']);
+    const down=read(920,time+400);
+    expect(down.read.frames.map(frame=>frame.arrow)).toEqual(['↓','↓','↓']);
+    expect(down.read.phase).toBe('Bearish · Trend');
+    expect(down.tail?.bias).toBe('Bearish');
+    expect(down.candle).toMatchObject({high:1070,low:920,close:920,isClosed:false});
+    expect(down.read.strength).not.toBe(up.read.strength);
+    expect(b).toEqual(originals);
+    expect(history).toEqual(directionHistory(closedIndicatorCandles(originals,minutes)));
+  });
+  it('merges a broker candle with observed quotes and isolates new minutes and gaps',()=>{
+    const b=bars(61),last=b[60],time=start+60*60000+2000;
+    last.isClosed=false;
+    const minute=new FormingMinute();
+    expect(minute.update(b,{time,price:1088})).toMatchObject({open:1060,high:1088,low:1060});
+    expect(minute.update(b,{time:time-1,price:800})).toBeNull();
+    expect(minute.update(b,{time:time+1,price:1055})).toMatchObject({open:1060,high:1088,low:1055});
+    expect(minute.update(b,{time:time+60000,price:1099})).toBeNull();
+    last.isClosed=true;
+    expect(minute.update(b,{time:time+1,price:1055})).toBeNull();
+    expect(minute.update(b,{time:time+60000,price:1080})).toMatchObject({open:1080,high:1080,low:1080});
+    expect(minute.update(b,{time:time+86400000,price:1080})).toBeNull();
+    expect(new FormingMinute().update(bars(375),{time:start+375*60000,price:1010})).toBeNull();
+  });
+  it('only computes complete paths up to the current minute for each timeframe',()=>{
+    const b=bars(68).filter((_,i)=>i!==61);
+    const time=start+68*60000;
+    const current=new FormingMinute().update(b,{time,price:1069})!;
+    const read=formingDirection(b,current,15,[],time);
+    expect(read.read.frames.map(f=>f.arrow)).toEqual(['↑','—','—']);
+    expect(read.candle).toBeNull();
+    expect(read.tail).toBeNull();
+    expect(read.read.strength).toBeUndefined();
+  });
+  it('previews a second test and distinguishes touching from crossing without retiring the zone',()=>{
+    const b=bars(11,0);
+    for(const i of [2,7])b[i].high+=10;
+    const prior=b.slice(0,9);
+    const marks=chartTrendIndicators(prior).marks;
+    const live={...b[9],isClosed:false};
+    expect(formingZones(prior,marks,[],live)).toMatchObject([{title:'Resistance',preview:'Forming'}]);
+    expect(formingZones(prior,marks,[],{...live,high:1011})).toEqual([]);
+    const closed=b.slice(0,10);
+    const confirmed=chartTrendIndicators(closed).marks;
+    const zones=confirmedZones(closed,confirmed);
+    const preview=(close:number)=>formingZones(closed,confirmed,zones,{...b[10],high:1020,close,isClosed:false});
+    expect(preview(1010)[0].preview).toBe('Testing');
+    expect(preview(1020)[0].preview).toBe('Crossing');
+    expect(preview(1000)[0].preview).toBeUndefined();
+    expect(zones[0].preview).toBeUndefined();
+  });
   it.each([1,5,15])('uses the same closed 1m, 5m and 15m frames on a %im chart',minutes=>{
     const source=bars(60);
     const read=view(source,minutes);

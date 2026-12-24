@@ -14,7 +14,7 @@ vi.mock('lightweight-charts',()=>({
   CandlestickSeries:{},HistogramSeries:{},LineSeries:{},
   createChart:(_element:unknown,options:unknown)=>(mocks.chartOptions(options),{
     addSeries:(_type:unknown,options:any,pane=0)=>{
-      const series={options,pane,setData:vi.fn(),applyOptions:vi.fn(),
+      const series={options,pane,setData:vi.fn(),update:vi.fn(),pop:vi.fn(),applyOptions:vi.fn(),
         attachPrimitive:vi.fn(),detachPrimitive:vi.fn(),
         priceScale:()=>({applyOptions:vi.fn()}),priceToCoordinate:(p:number)=>p%200,createPriceLine:vi.fn(()=>({applyOptions:vi.fn()})),removePriceLine:vi.fn()};
       mocks.series.push(series);return series;
@@ -69,6 +69,45 @@ describe('shared index chart indicators',()=>{
       direction:false,phase:false,strength:false,zones:false,trendStrip:false,ema:true,adx:true});
     fixture.componentRef.setInput('snapshot',null);fixture.detectChanges();
     expect(el.querySelectorAll('.indicator-legend-row')).toHaveLength(0);
+    fixture.destroy();
+  });
+  it.each(['nifty','sensex'])('projects %s pulses, rolls back stale readings and accepts the actual close',market=>{
+    const fixture=TestBed.createComponent(NiftyChartComponent);
+    const view=snapshot(market), t=Date.parse('2026-11-19T04:45:02Z');
+    const el=fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('terminal',true);
+    fixture.componentRef.setInput('timeframeMinutes',1);
+    fixture.componentRef.setInput('displayNow',t);
+    fixture.componentRef.setInput('snapshot',view);
+    fixture.detectChanges();
+    const series=mocks.series[0], count=series.setData.mock.calls.length;
+    const pulse=(price:number,time:number,provider='Groww')=>{
+      fixture.componentRef.setInput('displayNow',time);
+      fixture.componentRef.setInput('snapshot',{...view,indexQuote:{market,price,provider,
+        sourceAtUtc:new Date(time).toISOString(),receivedAtUtc:new Date(time).toISOString()}});
+      fixture.detectChanges();
+    };
+    const state=()=>el.querySelector('.reading-state')?.textContent;
+    const arrows=()=>el.querySelector('.frames')?.textContent;
+    pulse(200,t);
+    expect(state()).toBe('Live');
+    expect(arrows()?.match(/↑/g)).toHaveLength(3);
+    pulse(60,t+100,'Upstox');
+    expect(arrows()?.match(/↓/g)).toHaveLength(3);
+    expect(series.update).toHaveBeenLastCalledWith(expect.objectContaining({open:200,high:200,low:60,close:60}));
+    expect(series.setData).toHaveBeenCalledTimes(count);
+    fixture.componentRef.setInput('displayNow',t+5000);fixture.detectChanges();
+    expect(state()).toBe('Closed');
+    expect(series.pop).toHaveBeenCalledWith(1);
+    pulse(205,t+5050);
+    expect(state()).toBe('Live');
+    expect(series.update).toHaveBeenLastCalledWith(expect.objectContaining({high:205,low:60}));
+    const final={...view,candles:[...view.candles,{...view.candles.at(-1)!,openTimeUtc:'2026-11-19T04:45:00Z',
+      open:160,high:180,low:150,close:170}]};
+    fixture.componentRef.setInput('snapshot',final);fixture.detectChanges();
+    expect(state()).toBe('Closed');
+    expect(series.setData.mock.lastCall![0].at(-1).close).toBe(170);
+    expect(view.candles).toHaveLength(60);
     fixture.destroy();
   });
   it.each(['nifty','sensex'])('updates %s live price without rebuilding candles; expires and reconnects honestly',market=>{

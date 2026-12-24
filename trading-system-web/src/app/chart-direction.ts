@@ -4,7 +4,10 @@ import {closedIndicatorCandles, type StructureMark} from './chart-trend-indicato
 
 type Bias = 'Bullish' | 'Bearish' | 'Sideways';
 export interface DirectionBar {time: number; bias: Bias; strength: number;}
-export interface PriceZone {title: 'Support' | 'Resistance'; price: number; radius: number; since: number;}
+export interface PriceZone {
+  title: 'Support' | 'Resistance'; price: number; radius: number; since: number;
+  preview?: 'Forming' | 'Testing' | 'Crossing';
+}
 export const trendColors = {Bullish:'#08794b', Bearish:'#ba3547', Sideways:'#798985'};
 export const zoneColor = (zone: PriceZone) => zone.title === 'Support' ? trendColors.Bullish : trendColors.Bearish;
 
@@ -14,7 +17,7 @@ function contiguous(previous: WorkspaceCandle, bar: WorkspaceCandle): boolean {
     istSessionDate(previous.openTimeUtc) === istSessionDate(bar.openTimeUtc);
 }
 
-// Three complete candles. Net displacement / total distance covered by their
+// Three candles. Net displacement / total distance covered by their
 // ranges (including opening gaps within the window). Not a win probability.
 export function directionHistory(bars: WorkspaceCandle[]): DirectionBar[] {
   const history: DirectionBar[] = [];
@@ -40,6 +43,21 @@ function phaseOf(short?: Bias, medium?: Bias, long?: Bias): string {
   return short===medium && long===medium ? medium+' · Trend' : medium;
 }
 
+export function directionFrame(width:number, current:DirectionBar|null) {
+  const bias=current?.bias;
+  const arrow=!bias ? '—' : bias==='Bullish' ? '↑' : bias==='Bearish' ? '↓' : '→';
+  return {width, current, arrow, color:bias ? trendColors[bias] : undefined};
+}
+
+export function summarizeDirection(frames:ReturnType<typeof directionFrame>[], minutes:number,
+    prior:DirectionBar|undefined, asOf:number, live:boolean) {
+  const phase=phaseOf(frames[0].current?.bias,frames[1].current?.bias,frames[2].current?.bias);
+  const selected=frames.find(f=>f.width===minutes)?.current;
+  const change=selected && prior && selected.time-prior.time===minutes*60 ? selected.strength-prior.strength : null;
+  const movement=change===null ? '' : change>3 ? '↗ Rising' : change< -3 ? '↘ Easing' : '→ Stable';
+  return {frames,phase,strength:selected?.strength,movement,asOf,live};
+}
+
 export function chartDirection(source: WorkspaceCandle[], minutes: number, history: DirectionBar[]) {
   const last=source.at(-1);
   const end=last ? stamp(last)+(last.isClosed ? last.intervalSeconds : 0) : 0;
@@ -51,15 +69,9 @@ export function chartDirection(source: WorkspaceCandle[], minutes: number, histo
     // Don't fall back to an older bucket when the latest completed one has a gap.
     const current=last && point && point.time+seconds===cutoff &&
       istSessionDate(new Date(point.time*1000).toISOString())===istSessionDate(last.openTimeUtc) ? point : null;
-    const bias=current?.bias;
-    const arrow=!bias ? '—' : bias==='Bullish' ? '↑' : bias==='Bearish' ? '↓' : '→';
-    return {width, current, arrow, color:bias ? trendColors[bias] : undefined};
+    return directionFrame(width,current);
   });
-  const phase=phaseOf(frames[0].current?.bias,frames[1].current?.bias,frames[2].current?.bias);
-  const selected=frames.find(f=>f.width===minutes)?.current, prior=history.at(-2);
-  const change=selected && prior && selected.time-prior.time===minutes*60 ? selected.strength-prior.strength : null;
-  const movement=change===null ? '' : change>3 ? '↗ Rising' : change< -3 ? '↘ Easing' : '→ Stable';
-  return {frames,phase,strength:selected?.strength,movement,asOf:end};
+  return summarizeDirection(frames,minutes,history.at(-2),end,false);
 }
 
 // Use the chart's own two-left/two-right swing confirmations. A band starts
