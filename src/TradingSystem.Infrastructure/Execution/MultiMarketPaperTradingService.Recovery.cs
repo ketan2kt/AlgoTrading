@@ -25,6 +25,7 @@ internal sealed partial class MultiMarketPaperTradingService
         public int? ReferenceMs { get; set; }
         public int? OptionsMs { get; set; }
         public int? LeadersMs { get; set; }
+        public string[]? WaitingOnStocks { get; set; }
         public int SnapshotMs { get; set; }
         public int Waits { get; set; }
         public int StrikeRechecks { get; set; }
@@ -223,6 +224,7 @@ internal sealed partial class MultiMarketPaperTradingService
             if (optionsWait != null && waitingFor is { } pending && inputTiming.Waits == 0)
                 RequestClose(pending, null);
             var stockWait = leaders.MissingCloses(lastOpen);
+            if (stockWait != null) inputTiming.WaitingOnStocks = leaders.MissingSymbols(lastOpen);
             if (closes[^1] > 0) inputTiming.ReferenceMs ??= Offset();
             if (optionsWait == null) inputTiming.OptionsMs ??= Offset();
             if (stockWait == null) inputTiming.LeadersMs ??= Offset();

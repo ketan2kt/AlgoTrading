@@ -20,7 +20,52 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
     private DateTimeOffset waitingOpen;
     private TaskCompletionSource? waiting;
 
-    internal void ResetPrints() { lock (sync) prints.Clear(); }
+    // Snapshot closes can supplement Sensex price reads only. Never insert them
+    // into the Nifty volume series, or resurrect a socket reading after reset.
+    internal sealed record Request(long Generation, DateTimeOffset End, HashSet<string> Missing);
+    private long generation;
+    private readonly Dictionary<string,(DateTimeOffset End,decimal Close)> recovered = new();
+    internal void ResetPrints()
+    {
+        lock (sync) { prints.Clear(); recovered.Clear(); generation++; }
+    }
+
+    internal Request? RequestMissing(DateTimeOffset end)
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            var open = end.AddMinutes(-1);
+            if (end.Ticks % TimeSpan.TicksPerMinute != 0 || !IndexEntrySession.Regular(open) ||
+                now < end || now >= end.AddSeconds(1)) return null;
+            var missing = Keys.Where(k => !volumes[k].ContainsKey(open) && Latest(k,open) <= 0)
+                .ToHashSet(StringComparer.Ordinal);
+            return missing.Count == 0 ? null : new(generation,end,missing);
+        }
+    }
+
+    internal void Supply(Request request, string key, decimal close, DateTimeOffset? trade = null)
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            var open = request.End.AddMinutes(-1);
+            if (request.Generation != generation || now < request.End || now >= request.End.AddSeconds(1) ||
+                !request.Missing.Contains(key) || !volumes.TryGetValue(key,out var series) ||
+                series.ContainsKey(open) || close <= 0) return;
+            if (trade is { } stamp)
+            {
+                if (stamp < open || stamp >= request.End || Latest(key,open) > 0) return;
+                Print(key, stamp, close, now);
+                return;
+            }
+            // Exact prev_ohlc from a request started after the boundary.
+            if (recovered.TryGetValue(key,out var prior) && prior.End == request.End && prior.Close != close)
+                close = 0;
+            recovered[key] = (request.End,close);
+            SignalIfReady(open);
+        }
+    }
 
     internal void Print(string key, DateTimeOffset at, decimal price, DateTimeOffset? published = null)
     {
@@ -70,14 +115,20 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
     private static readonly string[] Symbols =
         ["hdfcbank","icicibank","sbin","axisbank","kotakbank","reliance","infy","tcs","lt","bhartiartl"];
 
+    internal string[] MissingSymbols(DateTimeOffset open)
+    {
+        lock (sync) return Symbols.Where((_,i) => Latest(Keys[i],open) <= 0).ToArray();
+    }
+
     private double Latest(string key, DateTimeOffset open)
     {
         if (volumes[key].TryGetValue(open, out var sample))
             return sample.Close is > 0 ? (double)sample.Close.Value : 0;
         var end = open.AddMinutes(1);
         var now = clock.GetUtcNow();
-        return now >= end && now - end <= SensexMinuteCache.Deadline &&
-            prints.TryGetValue(key, out var print) && print.Time >= open && print.Time < end
+        if (now < end || now - end > SensexMinuteCache.Deadline) return 0;
+        if (recovered.TryGetValue(key,out var row) && row.End == end) return (double)row.Close;
+        return prints.TryGetValue(key, out var print) && print.Time >= open && print.Time < end
             ? (double)print.Price : 0;
     }
 

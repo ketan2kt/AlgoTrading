@@ -24,9 +24,11 @@ internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, IS
         if (clock.GetUtcNow() < end || clock.GetUtcNow() >= end.AddMinutes(1)) return [];
         var keys = contracts.Where(Verified).Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
         if (keys.Count is 0 or > 22) return [];
+        var repair = leaderCache?.RequestMissing(end);
         using var response = await GetAsync("https://api.upstox.com/v3/market-quote/ohlc?interval=I1&instrument_key=" +
-            Uri.EscapeDataString(string.Join(',', keys)), token);
+            WithLeaders(keys, repair), token);
         var result = ParseOptionCloses(response.RootElement, keys, end);
+        if (!token.IsCancellationRequested) SupplyLeaders(leaderCache, repair, response.RootElement, false, clock.GetUtcNow());
         foreach (var b in contracts)
             if (!Verified(b)) result.Remove(b.Key);
         return result;
@@ -58,12 +60,39 @@ internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, IS
         if (clock.GetUtcNow() < end || clock.GetUtcNow() >= end.AddSeconds(1)) return [];
         var keys = contracts.Where(Verified).Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
         if (keys.Count is 0 or > 22) return [];
+        var repair = leaderCache?.RequestMissing(end);
         using var response = await GetAsync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=" +
-            Uri.EscapeDataString(string.Join(',', keys)), token);
+            WithLeaders(keys, repair), token);
         var result = ParseStamps(response.RootElement, keys, end, clock.GetUtcNow());
+        if (!token.IsCancellationRequested) SupplyLeaders(leaderCache, repair, response.RootElement, true, clock.GetUtcNow());
         foreach (var b in contracts)
             if (!Verified(b)) result.Remove(b.Key);
         return result;
+    }
+
+    internal static string WithLeaders(HashSet<string> keys, PeerTurnVolumeCache.Request? repair) =>
+        Uri.EscapeDataString(string.Join(',', repair == null ? keys.AsEnumerable() : keys.Concat(repair.Missing)));
+
+    // Do not couple equity recovery to option success, volume or subscription identity.
+    internal static void SupplyLeaders(PeerTurnVolumeCache? cache, PeerTurnVolumeCache.Request? repair,
+        JsonElement root, bool quotesOnly, DateTimeOffset received)
+    {
+        if (cache == null || repair == null || received < repair.End || received >= repair.End.AddSeconds(1)) return;
+        try
+        {
+            if (quotesOnly)
+            {
+                foreach (var (key,stamp) in ParseStamps(root, repair.Missing, repair.End, received))
+                    cache.Supply(repair, key, stamp.Price, DateTimeOffset.FromUnixTimeMilliseconds(stamp.Epoch));
+            }
+            else
+                foreach (var (key,bar) in ParseOptionCloses(root, repair.Missing, repair.End))
+                    cache.Supply(repair, key, bar.Close);
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or OverflowException)
+        {
+            // A bad equity row must not discard verified options. Keep the stream waiter.
+        }
     }
 
     internal static Dictionary<string, SensexContinuationFeed.TradeStamp> ParseStamps(JsonElement root,

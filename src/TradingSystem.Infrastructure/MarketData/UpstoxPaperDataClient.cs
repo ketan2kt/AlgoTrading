@@ -16,7 +16,8 @@ namespace TradingSystem.Infrastructure.MarketData;
 // Read-only API surface. No order, account, token-renewal or arming operations.
 internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, IConfiguration configuration,
     IServiceScopeFactory scopes, UpstoxPaperQuoteCache quotes, TimeProvider clock,
-    IWorkspaceIndexQuoteSink? displayQuotes = null, IBrokerBookReceiptSink? protection = null) : IDisposable
+    IWorkspaceIndexQuoteSink? displayQuotes = null, IBrokerBookReceiptSink? protection = null,
+    PeerTurnVolumeCache? leaderCache = null) : IDisposable
 {
     private readonly CancellationTokenSource catalogLifetime = new();
     private Task? catalogLoad;

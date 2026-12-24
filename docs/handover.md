@@ -1,5 +1,11 @@
 # Current handover — 24 December 2026
 
+## Sensex constituent close delivery
+
+- [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/51550931767) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/51551857676) passed for 2d7c028. At 14:53 and 14:54 IST closes, both sides including 82200 were read, but the stock panel took 1605/1604ms while the option strip took 381/148ms. Index source switched Groww to Upstox. No pending option strike in either case. Old logs did not distinguish individual waiting stocks.
+- Include only missing equities in Sensex's existing post-close Upstox quote / I1 requests. Accept the exact prior minute's final candle or validated trade last seen in that minute, never a next-minute trade. Preserve stock stream priority and conflict handling; reject stale and pre-reconnect responses. No additional requests or Nifty volume writes. InputTiming.WaitingOnStocks records the last observed gap.
+- Local checks: 305 targeted tests passed, including synthetic cases for both observed waits. Entry review reported no decision module changes. Verify production with full-session observations of SensexSelection, closeToSignalMs, LeadersMs, ReadStrikes and UnavailableStrikes. The last ordinary eligible close is 14:59 IST. Do not count skipped sides, late deployments or post-session checks as active verification.
+
 ## Sensex CE / PE delivery — outstanding strike recovery
 
 - [Previous CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/51540920508) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/51541723538) succeeded. Between 13:38 and 14:14 IST, 28/32 paired decisions took <1s. Four latenesses: 13:45 82000 PE +1208ms, 13:59 and 14:03 82300 PE +1220/+1136ms, 14:08 82200 CE +8744ms. The last began at +41ms. 18/18 unrolled matches but only 16 were applied, six normal batched reads, explicit history missing, and only one verification pass. The exact original per-key mismatch was not recorded. Upstox later showed the 82200 CE minute closed at 655.85 on volume 920.
