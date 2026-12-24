@@ -78,6 +78,7 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock, ISensex
         internal DateTimeOffset NextBookRead;
         internal readonly Dictionary<DateTimeOffset, DateTimeOffset> Publications = [];
         internal GrowwQuote? CurrentBook;
+        internal LastMinute? Tail;
         internal readonly Dictionary<DateTimeOffset, decimal> Interest = [];
     }
 
@@ -118,12 +119,14 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock, ISensex
             {
                 series.Prints.Clear();
                 series.CurrentBook = null;
+                series.Tail = null;
                 series.LatestTrade = default;
             }
         }
     }
 
-    internal void Bar(string key, DateTimeOffset start, DateTimeOffset published, Premium bar)
+    internal void Bar(string key, DateTimeOffset start, DateTimeOffset published, Premium bar,
+        TradeStamp? stamp = null)
     {
         if (!bar.Valid || start.Ticks % TimeSpan.TicksPerMinute != 0 || published < start ||
             published >= start.AddMinutes(2)) return;
@@ -139,6 +142,7 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock, ISensex
             // cannot promote one to a close. Keep only its in-minute OI.
             if (published < start.AddMinutes(1))
             {
+                SaveTail(series, start, published, bar, stamp);
                 if (bar.Oi > 0) series.Interest[start] = bar.Oi;
                 if (series.Interest.Count > 20) series.Interest.Remove(series.Interest.Keys.Min());
                 return;

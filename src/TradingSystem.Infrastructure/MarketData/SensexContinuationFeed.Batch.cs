@@ -4,22 +4,40 @@ internal sealed partial class SensexContinuationFeed
 {
     // One series of non-blocking reads per minute across all scorer passes and
     // route changes. One response can cover both sides and the comparison strip.
-    private static readonly int[] CloseSlotsMs = [0, 450, 1200, 2700, 5200, 9500, 17000, 30500, 46000];
+    private static readonly int[] CloseSlotsMs = [0, 325, 700, 1300, 2700, 5200, 9500, 17000, 30500, 46000];
     private DateTimeOffset batchEnd;
     private bool batchRunning, needsLiquid;
     private int batchSlot, batchReads, batchRecovered;
     private string? batchResult;
     private readonly HashSet<int> lateNeeded = [];
 
-    internal sealed record CloseReport(int Reads, int Recovered, string? Result, int[] Pending);
+    // Start the same bounded reader independently of cash/database delivery.
+    // The first close may have arrived for an unrelated strike.
+    private DateTimeOffset primed;
+    internal void Prime(DateTimeOffset end, CancellationToken token)
+    {
+        if (snapshots == null || token.IsCancellationRequested) return;
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            if (end <= primed || now < end || now >= end.AddSeconds(1) || contracts.Count == 0) return;
+            primed = end;
+        }
+        RequestBatch(end, null, [], token, primeOnly: true);
+    }
+
+    internal sealed record CloseReport(int Reads, int Recovered, string? Result, int[] Pending,
+        int Verified, int VerifiedReads, string? ProofStatus);
     internal CloseReport? BatchReport(DateTimeOffset end)
     {
         lock (sync) return batchEnd != end ? null :
-            new(batchReads, batchRecovered, batchResult, lateNeeded.Order().ToArray());
+            new(batchReads, batchRecovered, batchResult, lateNeeded.Order().ToArray(),
+                verifiedEnd == end ? verified : 0, verifiedEnd == end ? verifiedReads : 0,
+                verifiedEnd == end ? proofStatus : null);
     }
 
     internal void RequestBatch(DateTimeOffset end, Panel? panel, IReadOnlyCollection<int> required,
-        CancellationToken token)
+        CancellationToken token, bool primeOnly = false)
     {
         if (snapshots == null || token.IsCancellationRequested) return;
         lock (sync)
@@ -35,7 +53,7 @@ internal sealed partial class SensexContinuationFeed
                 batchResult = null;
                 lateNeeded.Clear();
             }
-            if (required.Count == 0) needsLiquid = true;
+            if (!primeOnly && required.Count == 0) needsLiquid = true;
             foreach (var k in required)
                 if (contracts.Values.Any(s => s.Contract.SignedStrike == k &&
                     !s.Bars.ContainsKey(end.AddMinutes(-1)) && (panel == null ||
@@ -62,7 +80,9 @@ internal sealed partial class SensexContinuationFeed
                     if (end != batchEnd) return;
                     if (needsLiquid && Ready(start, null)) needsLiquid = false;
                     var now = clock.GetUtcNow();
-                    if ((!needsLiquid && lateNeeded.Count == 0) || batchSlot >= CloseSlotsMs.Length ||
+                    if (batchSlot >= CloseSlotsMs.Length ||
+                        (!needsLiquid && lateNeeded.Count == 0 && (primed != end ||
+                            CloseSlotsMs[batchSlot] >= 1000 || now >= end.AddSeconds(1))) ||
                         now < end || now >= end.AddMinutes(1))
                     {
                         batchRunning = false;
@@ -90,7 +110,8 @@ internal sealed partial class SensexContinuationFeed
                 try
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    timeout.CancelAfter(TimeSpan.FromMilliseconds(600));
+                    timeout.CancelAfter(clock.GetUtcNow() < end.AddMilliseconds(600)
+                        ? TimeSpan.FromMilliseconds(320) : TimeSpan.FromMilliseconds(600));
                     var rows = await reader.ClosesAsync(missing, end, timeout.Token).WaitAsync(timeout.Token);
                     lock (sync)
                     {

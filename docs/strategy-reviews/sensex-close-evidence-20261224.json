@@ -1,0 +1,10 @@
+{
+  "kind": "strategy",
+  "affected": ["sensex"],
+  "reason": "Earlier availability of verified input data may change which Sensex decisions arrive in time. Start the existing batched closed-minute read at the boundary and verify native Upstox I1 rows using matching exchange trade and cumulative volume evidence. The evaluation owns and drains its ordered diagnostic writes without waiting on remote disk ahead of scoring. No strategy is added or removed. No changes to entry criteria, eligible times, offer freshness, sizing, risk, stops, exits or live switches. No claim of guaranteed production latency, fills or financial results.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Volume.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.SensexSnapshots.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Recovery.cs"
+  ]
+}

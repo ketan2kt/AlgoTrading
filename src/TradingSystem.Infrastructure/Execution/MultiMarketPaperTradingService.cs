@@ -350,12 +350,14 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
         entryTimings[market.Code].Enter("EvidencePersistence");
         var evaluation = timeProvider.GetUtcNow();
-        await evidenceRecorder.RecordAsync(market.Code, "regular", "CompletedCandles", "Evaluating",
-            $"Evaluating completed candle {latest.OpenTimeUtc:O}.", evaluation,
-            new { latest.OpenTimeUtc, latest.Close, interval, count = candles.Count,
+        await using var evidence = new SelectionEvidence(market == TradingMarketCatalog.Sensex && interval == 60);
+        var closedDetails = new { latest.OpenTimeUtc, latest.Close, interval, count = candles.Count,
                 closeToEvaluationMs = (long)(evaluation - latest.OpenTimeUtc.AddSeconds(interval)).TotalMilliseconds,
                 streamMinute = streamGeneration.HasValue, source = candleSource,
-                lots = lotConfiguration.ForMarket(market.Code) }, cancellationToken);
+                lots = lotConfiguration.ForMarket(market.Code) };
+        await evidence.WriteAsync(() => evidenceRecorder.RecordAsync(market.Code, "regular", "CompletedCandles",
+            "Evaluating", $"Evaluating completed candle {closedDetails.OpenTimeUtc:O}.", evaluation,
+            closedDetails, cancellationToken));
         var hadClaim = lastEvaluated.TryGetValue(market.Code, out var previousClaim);
         lastEvaluated[market.Code] = latest.OpenTimeUtc;
         if (market == TradingMarketCatalog.Sensex && handoff.Retry == null)
@@ -483,12 +485,13 @@ internal sealed partial class MultiMarketPaperTradingService(
                     return;
                 }
                 var selectedAt = timeProvider.GetUtcNow();
-                await evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection",
-                    waitingForInputs ? "AwaitingInputs" : "SelectionCompleted",
-                    $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}", selectedAt,
-                    new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
+                var selectedReason = $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}";
+                var selectedDetails = new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
                         streamMinute = streamGeneration.HasValue, source = candleSource, streamReference, inputTiming,
-                        feedRecheck = handoff.Retry != null }, cancellationToken);
+                        feedRecheck = handoff.Retry != null };
+                await evidence.WriteAsync(() => evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection",
+                    waitingForInputs ? "AwaitingInputs" : "SelectionCompleted",
+                    selectedReason, selectedAt, selectedDetails, cancellationToken));
                 // An unavailable input is not a no-trade decision. Avoid duplicate
                 // decision snapshots if more than one serial tick needs to wait.
                 if (waitingForInputs) return;

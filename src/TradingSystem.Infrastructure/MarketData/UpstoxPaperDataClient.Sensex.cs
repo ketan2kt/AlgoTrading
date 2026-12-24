@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using TradingSystem.Application.Broker;
 using TradingSystem.Application.Execution.SensexContinuation;
@@ -11,7 +12,7 @@ internal interface ISensexOptionSnapshots
     Task<GrowwQuote?> TradeAsync(Binding binding, CancellationToken token);
 }
 
-internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots
+internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, ISensexVolumeCheck
 {
     private bool Verified(Binding b) => Enabled && b.Instrument.Exchange == "BSE" &&
         b.Instrument.TradingSymbol.StartsWith("SENSEX", StringComparison.Ordinal) &&
@@ -47,6 +48,42 @@ internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots
             var p = new Premium(Number(bar, "open"), Number(bar, "high"), Number(bar, "low"),
                 Number(bar, "close"), Number(bar, "volume"), 0);
             if (p.Valid && p.Volume > 0 && decimal.IsInteger(p.Volume)) result.Add(key, p);
+        }
+        return result;
+    }
+
+    async Task<Dictionary<string, SensexContinuationFeed.TradeStamp>> ISensexVolumeCheck.ReadStampsAsync(
+        Binding[] contracts, DateTimeOffset end, CancellationToken token)
+    {
+        if (clock.GetUtcNow() < end || clock.GetUtcNow() >= end.AddSeconds(1)) return [];
+        var keys = contracts.Where(Verified).Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        if (keys.Count is 0 or > 22) return [];
+        using var response = await GetAsync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=" +
+            Uri.EscapeDataString(string.Join(',', keys)), token);
+        var result = ParseStamps(response.RootElement, keys, end, clock.GetUtcNow());
+        foreach (var b in contracts)
+            if (!Verified(b)) result.Remove(b.Key);
+        return result;
+    }
+
+    internal static Dictionary<string, SensexContinuationFeed.TradeStamp> ParseStamps(JsonElement root,
+        IReadOnlySet<string> keys, DateTimeOffset end, DateTimeOffset received)
+    {
+        Dictionary<string, SensexContinuationFeed.TradeStamp> result = new(StringComparer.Ordinal);
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        foreach (var field in Data(root).EnumerateObject())
+        {
+            var row = field.Value;
+            if (Text(row, "instrument_token") is not { } key || !keys.Contains(key)) continue;
+            if (!seen.Add(key)) { result.Remove(key); continue; }
+            if (!DateTimeOffset.TryParse(Text(row, "timestamp"), CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal, out var published) || published < end || published > received ||
+                !long.TryParse(Text(row, "last_trade_time"), CultureInfo.InvariantCulture, out var last) ||
+                last < end.AddMinutes(-1).ToUnixTimeMilliseconds() || last >= end.ToUnixTimeMilliseconds()) continue;
+            var price = Number(row, "last_price");
+            var total = Number(row, "volume");
+            if (price > 0 && total is > 0 and <= long.MaxValue && decimal.IsInteger(total))
+                result[key] = new(last, price, (long)total);
         }
         return result;
     }

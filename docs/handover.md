@@ -1,9 +1,12 @@
 # Current handover — 24 December 2026
 
-## Sensex option delivery — release after main CI
+## Sensex option delivery — active session follow-up
+
+- [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/51532593211) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/51533668604) passed for f3fdd5d. This recovered missing strikes but was not sufficient: 12:49 IST candle took 1,231 ms, 12:57 took 9,582 ms (first wake +57 ms, first scoring pass +4,065 ms). Check the first complete decision per minute, not the initial wake.
+- Follow-up: run ordered file writes alongside the Sensex evaluation and drain them before leaving it. Start one bounded batch reader from the close clock and validate a native I1 against the next full-feed cumulative volume or a matching fresh broker timestamp, last trade, price and total. Reconnects invalidate proof; no time-only promotion, fills, fresh-price or decision rule changes. Look at OptionBatch.Verified, VerifiedReads and ProofStatus; count both signed ReadStrikes, unavailable strikes and minutes without a completed decision separately. Late confirmations are not retroactive trades.
 
 - 24 Dec, 09:30–12:17 IST candle opens: 167 of 168 selections completed, 82 minutes waiting for strike closes; both original targeted reads reported Missing for 56 of those. The 11:38 and 11:39 82600 PE candidates started evaluation at +99/+66 ms, completed selection at +18.143/+23.990 s. First rejected by chop rule; second watch started +24.634 s, two stale trades and no fresh print. This does not prove an available fill.
-- Added bounded Upstox I1 previous-minute batch recovery for missing tracked contracts, late Sensex wake and same-contract fresh full-book recovery during a quiet rebound watch. Original two-second freshness, minute deadlines, opening-offer, entry, stop and risk rules retained. Check OptionBatch and backupReads/backupTrades/backupResult alongside closeToSignalMs after a future authorized deployment. Separate from the market-read display release.
+- Added bounded Upstox I1 previous-minute batch recovery for missing tracked contracts, late Sensex wake and same-contract fresh full-book recovery during a quiet rebound watch. Original two-second freshness, minute deadlines, opening-offer, entry, stop and risk rules retained.
 - Local backend: 2,217 passed, 49 integration tests skipped. CE/PE stale-only and fresh restart, timing, catalog and simulated HTTP responses, roll, reconnect, duplicate, deadline and stream-wins races covered. Added diagnostic ReadStrikes and UnavailableStrikes (positive CE, negative PE) for the last scoring pass. Verify complete selection times against each closed minute after deployment. Do not count a fast initial wake, a skipped side or a missing minute as a verified sub-second decision.
 
 ## Market read — Nifty and Sensex

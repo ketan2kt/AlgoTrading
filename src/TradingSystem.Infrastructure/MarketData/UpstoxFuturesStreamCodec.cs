@@ -155,6 +155,13 @@ internal static partial class UpstoxIndexStreamCodec
         DateTimeOffset received, SensexContinuationFeed feed, bool live)
     {
         var oi = Price(market, 7);
+        var ltpc = Message(market, 1);
+        var epoch = Number(ltpc, 2);
+        var quantity = Number(market, 6);
+        var price = Price(ltpc, 1);
+        SensexContinuationFeed.TradeStamp? stamp = live && price is > 0 &&
+            epoch > 0 && epoch <= published.ToUnixTimeMilliseconds() && quantity > 0
+            ? new(epoch, price.Value, quantity) : null;
         var rows = new Reader(Message(market, 4));
         while (rows.Next(out var field, out var wire))
         {
@@ -164,16 +171,14 @@ internal static partial class UpstoxIndexStreamCodec
             if (Price(bar, 2) is { } open && Price(bar, 3) is { } high &&
                 Price(bar, 4) is { } low && Price(bar, 5) is { } close)
                 feed.Bar(key, DateTimeOffset.FromUnixTimeMilliseconds(Number(bar, 7)), published,
-                    new(open, high, low, close, Number(bar, 6), oi ?? 0));
+                    new(open, high, low, close, Number(bar, 6), oi ?? 0), stamp);
         }
-        var ltpc = Message(market, 1);
-        if (!live || Price(ltpc, 1) is not { } last) return;
-        var epoch = Number(ltpc, 2);
+        if (!live || price is not { } last) return;
         if (epoch <= 0 || epoch > published.ToUnixTimeMilliseconds()) return;
         var book = Message(Message(market, 2), 1);
         var at = DateTimeOffset.FromUnixTimeMilliseconds(epoch);
         feed.Print(key, at, received, new(last, epoch, Price(book, 2), Number(book, 1),
-            Price(book, 4), Number(book, 3), Number(market, 6), oi, null)
+            Price(book, 4), Number(book, 3), quantity, oi, null)
             { Source = "Upstox", ObservedAtUtc = received });
     }
 
