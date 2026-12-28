@@ -10,6 +10,30 @@ internal sealed partial class SensexContinuationFeed
     private int batchSlot, batchReads, batchRecovered;
     private string? batchResult;
     private readonly HashSet<int> lateNeeded = [];
+    private readonly HashSet<int> comparisons = [];
+
+    // Optional comparisons share the first-second batch and proof budgets.
+    // They must not keep the selected-contract retries running all minute.
+    internal bool RequestComparisons(DateTimeOffset end, Panel panel, IReadOnlySet<int> missing,
+        CancellationToken token)
+    {
+        if (snapshots == null || token.IsCancellationRequested || missing.Count == 0) return false;
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            if (now < end || now >= end.AddMilliseconds(720) || generation != panel.Generation ||
+                end < batchEnd || !missing.All(k => panel.Contracts.TryGetValue(k, out var b) &&
+                    ReferenceEquals(contracts.GetValueOrDefault(b.Key)?.Contract, b))) return false;
+        }
+        Prime(end, token);
+        lock (sync)
+        {
+            if (batchEnd != end || generation != panel.Generation) return false;
+            comparisons.UnionWith(missing);
+        }
+        CheckQuietStrikes(end, token, retry: true);
+        return true;
+    }
 
     // Start the same bounded reader independently of cash/database delivery.
     // The first close may have arrived for an unrelated strike.
@@ -54,6 +78,7 @@ internal sealed partial class SensexContinuationFeed
                 batchSlot = batchReads = batchRecovered = 0;
                 batchResult = null;
                 lateNeeded.Clear();
+                comparisons.Clear();
             }
             if (!primeOnly && required.Count == 0) needsLiquid = true;
             foreach (var k in required)

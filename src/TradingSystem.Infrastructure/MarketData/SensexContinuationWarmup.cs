@@ -46,8 +46,10 @@ internal sealed partial class SensexContinuationWarmup(IServiceScopeFactory scop
                     !ContinuationForecast.Packaged.Supports(date))
                 {
                     feed.Track([]);
+                    timer.Period = TimeSpan.FromSeconds(30);
                     continue;
                 }
+                timer.Period = RefreshInterval(feed.Keys.Length);
                 await using var scope = scopes.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
                 var recent = now.AddMinutes(-4);
@@ -57,7 +59,6 @@ internal sealed partial class SensexContinuationWarmup(IServiceScopeFactory scop
                         i.IsActive && c.IntervalSeconds == 60 && c.OpenTimeUtc >= recent && c.OpenTimeUtc < now
                     orderby c.OpenTimeUtc descending select c.Close).FirstOrDefaultAsync(token);
                 if (spot <= 0) { feed.Track([]); continue; }
-                await catalog.PrepareAsync(token);
                 var centre = decimal.Round(spot / 100m, MidpointRounding.AwayFromZero) * 100m;
                 var until = date.AddDays(9);
                 var rows = await db.Instruments.AsNoTracking().Where(i => i.IsActive &&
@@ -67,6 +68,10 @@ internal sealed partial class SensexContinuationWarmup(IServiceScopeFactory scop
                     i.StrikePrice >= centre - 500 && i.StrikePrice <= centre + 500 && i.LotSize > 0)
                     .ToArrayAsync(token);
                 var expiry = rows.Min(i => i.ExpiryDate);
+                await catalog.PrepareAsync(token);
+                // The first download can span a strip move. Re-read both
+                // identity and spot rather than subscribing a stale centre.
+                if (clock.GetUtcNow() - now >= TimeSpan.FromSeconds(10)) continue;
                 var verified = rows.Where(i => i.ExpiryDate == expiry && i.StrikePrice % 100 == 0)
                     .Select(i => (Instrument:i, Key:catalog.CachedOptionKey(i)))
                     .Where(p => p.Key != null)
@@ -74,6 +79,7 @@ internal sealed partial class SensexContinuationWarmup(IServiceScopeFactory scop
                         (int)p.Instrument.StrikePrice!.Value * (p.Instrument.Type == InstrumentType.CallOption ? 1 : -1)))
                     .GroupBy(b => b.SignedStrike).Where(g => g.Count() == 1).Select(g => g.Single()).ToArray();
                 feed.Track(verified);
+                timer.Period = RefreshInterval(verified.Length);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (Exception ex)
@@ -82,4 +88,8 @@ internal sealed partial class SensexContinuationWarmup(IServiceScopeFactory scop
             }
         } while (await timer.WaitForNextTickAsync(token));
     }
+
+    // Avoid an entire half-minute asleep if the first post-restart query
+    // preceded spot delivery or the contract master was temporarily unavailable.
+    internal static TimeSpan RefreshInterval(int keys) => TimeSpan.FromSeconds(keys == 0 ? 2 : 30);
 }

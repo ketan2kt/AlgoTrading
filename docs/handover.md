@@ -1,5 +1,12 @@
 # Current handover — 28 December 2026
 
+## Restart and Sensex comparison recovery — baseline 7e07fad
+
+- [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52244955829) and [release](https://github.com/ketan2kt/AlgoTrading/actions/runs/52245984864) passed. At 12:47 IST neither stream had ticks, both Upstox preparation probes timed out, and both workers had been processing the prior close. Nifty decision 20.504s, Sensex 28.802s. Next ten minutes all below 1s but five Sensex comparison gaps. 13:07 selection 1.138s, rechecked 82200/82400 calls.
+- Precompile the Linux API at publish, start both catalog consumers earlier, reuse only a protected same-day instrument map, allow the Nifty minute reader to bind its future and retry an empty Sensex strip after 2s. No ticks, prior decisions or credentials cached. Lease, publication and trading checks unchanged.
+- If there is no valid plan and a comparison is missing, reuse the existing bounded close requests and rescore the original snapshot on verified data through +720ms. Keep the normal required-strike budget separate. Never substitute a newer minute or hold a valid opposite-side plan.
+- 332 targeted tests passed, two PostgreSQL integration cases reserved for CI. Entry review and whitespace checks passed. Check [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) by exact SHA. Measure the restart, each following close and unavailable comparison strikes separately. A same-day disk hit requires a prior successful write by this build or later.
+
 ## Closed-minute delivery and handoff — baseline 46f8281
 
 - Through 12:03 IST, 30/165 Nifty signals exceeded 1s. All 30 one-second snapshots showed both futures missing and Groww readiness expired. Sensex had 8/157 slow selections, each with an option recheck. No change to signal rules, volume requirements, execution or risk controls.

@@ -17,7 +17,7 @@ namespace TradingSystem.Infrastructure.MarketData;
 internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, IConfiguration configuration,
     IServiceScopeFactory scopes, UpstoxPaperQuoteCache quotes, TimeProvider clock,
     IWorkspaceIndexQuoteSink? displayQuotes = null, IBrokerBookReceiptSink? protection = null,
-    PeerTurnVolumeCache? leaderCache = null) : IDisposable
+    PeerTurnVolumeCache? leaderCache = null, UpstoxSessionCatalog? sessionCatalog = null) : IDisposable
 {
     private readonly CancellationTokenSource catalogLifetime = new();
     private Task? catalogLoad;
@@ -289,12 +289,18 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         timeout.CancelAfter(TimeSpan.FromSeconds(75));
         var token = timeout.Token;
+        var mapped = sessionCatalog == null ? null : await sessionCatalog.ReadAsync(date, token);
+        if (mapped != null && date == Today)
+        {
+            PublishCatalog(date, mapped);
+            return;
+        }
         using var client = clients.CreateClient(UpstoxReplayBackupCapture.CatalogClientName);
         // Buffer compressed bytes before parsing: bounded HTTP lifetime, no slow response stream held during JSON parsing.
         var bytes = await client.GetByteArrayAsync("https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz", token);
         using var compressed = new MemoryStream(bytes);
         using var gzip = new GZipStream(compressed, CompressionMode.Decompress);
-        var mapped = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        mapped = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         await foreach (var row in JsonSerializer.DeserializeAsyncEnumerable<JsonElement>(gzip, cancellationToken: token))
         {
             if (Text(row, "instrument_type") == "INDEX"
@@ -305,6 +311,12 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         }
         token.ThrowIfCancellationRequested();
         if (date != Today || mapped.Count == 0) throw new InvalidDataException("No current Upstox catalog.");
+        PublishCatalog(date, mapped);
+        if (sessionCatalog != null) _ = sessionCatalog.StoreAsync(date, mapped, lifetime);
+    }
+
+    private void PublishCatalog(DateOnly date, Dictionary<string, JsonElement> mapped)
+    {
         lock (catalogSnapshotLock) { catalog = mapped; catalogDate = date; }
         histories.Clear(); chains.Clear();
         foreach (var key in requested.Where(x => clock.GetUtcNow() - x.Value > TimeSpan.FromMinutes(1)).Select(x => x.Key))

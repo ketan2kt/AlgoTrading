@@ -307,16 +307,30 @@ internal sealed partial class MultiMarketPaperTradingService
             return result;
         }
         var plan = ScoreMinute();
-        while (plan == null && evaluator.WaitingForStrike && beforeSignal == null)
+        while (plan == null && beforeSignal == null && (evaluator.WaitingForStrike || chain.Missing.Count > 0))
         {
-            recoveryEngine = snapshot;
-            inputTiming.WaitingForInputs = true;
-            feed.RequestBatch(end, panel, chain.Missing, token);
-            foreach (var strike in chain.Missing) RequestClose(strike, panel);
-            var next = await feed.NextClosedPanelAsync(panel, open, r, chain.Missing, token);
+            var comparisonOnly = !evaluator.WaitingForStrike;
+            if (comparisonOnly)
+            {
+                if (!feed.RequestComparisons(end, panel, chain.Missing, token)) break;
+            }
+            else
+            {
+                recoveryEngine = snapshot;
+                inputTiming.WaitingForInputs = true;
+                feed.RequestBatch(end, panel, chain.Missing, token);
+                foreach (var strike in chain.Missing) RequestClose(strike, panel);
+            }
+            var next = await feed.NextClosedPanelAsync(panel, open, r, chain.Missing, token, comparisonOnly);
             inputTiming.OptionRepairs = feed.Repairs(end);
             inputTiming.OptionBatch = feed.BatchReport(end);
             inputTiming.RouteChanged = RouteChanged();
+            if (comparisonOnly && next == null && !inputTiming.RouteChanged) break;
+            if (comparisonOnly)
+            {
+                recoveryEngine = snapshot;
+                inputTiming.WaitingForInputs = true;
+            }
             if (inputTiming.RouteChanged)
                 return Skip("Index feed changed while waiting for a setup strike.");
             if (next == null) return Skip("Waiting for the setup strike's closed option minute.");

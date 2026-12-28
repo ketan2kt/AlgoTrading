@@ -48,6 +48,9 @@ public static class DependencyInjection
         services.AddHostedService<DatabaseInitializationService>();
         // Start acquiring the read-only socket lease as soon as the DB is ready.
         services.AddHostedService<UpstoxIndexStreamingService>();
+        // Start the shared catalog in parallel with identity and broker recovery.
+        services.AddHostedService<WorkspaceOptionCatalogWarmup>();
+        services.AddHostedService<SensexContinuationWarmup>();
         services
             .AddIdentity<ApplicationUser, IdentityRole<Guid>>(options =>
             {
@@ -225,8 +228,9 @@ public static class DependencyInjection
         services.AddSingleton<GrowwDecisionStream>();
         services.AddHostedService<WorkspaceValuationWorker>();
         services.AddSingleton<PositionLifecycleGate>();
+        services.AddSingleton(p => new UpstoxSessionCatalog(Environment.GetEnvironmentVariable("HOME"),
+            p.GetService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>()));
         services.AddSingleton<UpstoxPaperDataClient>();
-        services.AddHostedService<WorkspaceOptionCatalogWarmup>();
         services.AddSingleton<TradingSystem.Application.Research.Swing.ISwingScanDataSource>(p => p.GetRequiredService<UpstoxPaperDataClient>());
         services.AddSingleton<TradingSystem.Application.Research.Swing.SwingScannerBoardService>();
         services.AddSingleton<SwingAutomationService>();
@@ -471,7 +475,6 @@ public static class DependencyInjection
         services.AddSingleton<AutomatedPaperTradingService>();
         services.AddHostedService(provider => provider.GetRequiredService<AutomatedPaperTradingService>());
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<MultiMarketPaperTradingService>(provider, provider.GetRequiredService<PaperMarketDataGateway>()));
-        services.AddHostedService<SensexContinuationWarmup>();
         services.AddHostedService(provider => provider.GetRequiredService<MultiMarketPaperTradingService>());
         services.AddHostedService<PositionProtectionWorker>();
         services.AddHostedService<SelfImprovementResearchService>();

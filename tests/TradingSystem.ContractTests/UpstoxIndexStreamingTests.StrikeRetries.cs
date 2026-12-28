@@ -8,6 +8,71 @@ namespace TradingSystem.ContractTests;
 
 public sealed partial class UpstoxIndexStreamingTests
 {
+    [Theory]
+    [InlineData(82200)]
+    [InlineData(-82100)]
+    public async Task ComparisonRetryCannotMixAReconnectedStripWithItsPreviousPanel(int strike)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(210) };
+        var source = new RetryStrip { CanStamp = (_,_) => false, Read = (_,_) => null };
+        var feed = new SensexContinuationFeed(clock, source);
+        feed.Track([Strike(strike), Strike(-strike)]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var open = At.AddMinutes(-16);
+        var panel = feed.Snapshot(open, 16)!;
+        var missing = new HashSet<int> { strike };
+        Assert.True(feed.RequestComparisons(At, panel, missing, stop.Token));
+        var waiting = feed.NextClosedPanelAsync(panel, open, 16, missing, stop.Token, comparisonOnly: true);
+        feed.Disconnect();
+        Assert.Null(await waiting.WaitAsync(stop.Token));
+        Assert.False(feed.RequestComparisons(At, panel, missing, stop.Token));
+        Assert.Empty(feed.BatchReport(At)!.Pending);
+        await stop.CancelAsync();
+    }
+
+    [Theory]
+    [InlineData(82200, 194)]
+    [InlineData(-82100, 318)]
+    [InlineData(82500, 698)]
+    public async Task ComparisonGapRecoversWithoutStartingMinuteLongRetries(int strike, int after)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(50) };
+        var premium = new Premium(662,664,652,655.85m,920,0);
+        var source = new RetryStrip
+        {
+            CanStamp = (_,_) => true,
+            Read = (b,n) => b.SignedStrike == strike && n == 1 ? null : premium
+        };
+        var feed = new SensexContinuationFeed(clock, source);
+        feed.Track([Strike(strike), Strike(-strike)]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        feed.Prime(At, stop.Token);
+        feed.CheckQuietStrikes(At, stop.Token);
+        var open = At.AddMinutes(-16);
+        var panel = feed.Snapshot(open,16)!;
+        var chain = new SensexContinuationFeed.ObservedChain(panel);
+        Assert.False(chain[strike][^1].Valid);
+        Assert.True(chain[-strike][^1].Valid);
+        clock.Now = At.AddMilliseconds(after);
+        Assert.True(feed.RequestComparisons(At, panel, chain.Missing, stop.Token));
+        var waiting = feed.NextClosedPanelAsync(panel, open, 16, chain.Missing, stop.Token, comparisonOnly: true);
+        if (after < 260)
+        {
+            clock.Now = At.AddMilliseconds(300);
+            feed.CheckQuietStrikes(At, stop.Token, retry: true);
+        }
+        var updated = await waiting.WaitAsync(stop.Token);
+        Assert.NotNull(updated);
+        Assert.Equal(premium, updated.Prices[strike][^1]);
+        Assert.Equal([strike], source.Requests[1]);
+        Assert.Empty(feed.BatchReport(At)!.Pending);
+        clock.Now = At.AddMilliseconds(720);
+        Assert.False(feed.RequestComparisons(At, panel, chain.Missing, stop.Token));
+        Assert.Null(await feed.NextClosedPanelAsync(panel, open, 16, chain.Missing, stop.Token, comparisonOnly: true));
+        Assert.NotNull(await feed.NextClosedPanelAsync(panel, open, 16, chain.Missing, stop.Token));
+        await stop.CancelAsync();
+    }
+
     private sealed class RetryStrip : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck
     {
         internal List<int[]> Requests { get; } = [];

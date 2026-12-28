@@ -238,11 +238,11 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock, ISensex
     }
 
     internal async Task<Panel?> NextClosedPanelAsync(Panel panel, DateTimeOffset open, int r,
-        IReadOnlySet<int> missing, CancellationToken token)
+        IReadOnlySet<int> missing, CancellationToken token, bool comparisonOnly = false)
     {
         token.ThrowIfCancellationRequested();
         var start = open.AddMinutes(r - 1);
-        var deadline = open.AddMinutes(r).AddSeconds(4);
+        var deadline = comparisonOnly ? open.AddMinutes(r).AddMilliseconds(720) : open.AddMinutes(r).AddSeconds(4);
         bool SamePanel() => generation == panel.Generation && contracts.Count == panel.Contracts.Count &&
             panel.Contracts.Values.All(b => ReferenceEquals(contracts.GetValueOrDefault(b.Key)?.Contract, b));
         bool ReadyNow() => missing.Any(k => panel.Contracts.TryGetValue(k, out var b) &&

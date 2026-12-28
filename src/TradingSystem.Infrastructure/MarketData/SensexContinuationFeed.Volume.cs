@@ -94,7 +94,8 @@ internal sealed partial class SensexContinuationFeed
             var start = end.AddMinutes(-1);
             var needAny = retry && needsLiquid && !Ready(start, null);
             keys = contracts.Values.Where(s => (reader is ISensexUnrolledCheck || s.Tail?.Start == start) &&
-                    (!retry || needAny || lateNeeded.Contains(s.Contract.SignedStrike)) &&
+                    (!retry || needAny || lateNeeded.Contains(s.Contract.SignedStrike) ||
+                        now < end.AddMilliseconds(720) && comparisons.Contains(s.Contract.SignedStrike)) &&
                     !s.Bars.ContainsKey(start))
                 .Select(s => s.Contract).ToArray();
             if (keys.Length == 0) return;

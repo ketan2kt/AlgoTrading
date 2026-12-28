@@ -5,6 +5,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>TradingSystem.Api.Local</UserSecretsId>
+    <!-- Precompile the Linux website during publication, not on the first
+         trading cycle. Keep the framework-dependent host and normal tests. -->
+    <PublishReadyToRun Condition="'$(NETCoreSdkPortableRuntimeIdentifier)' == 'linux-x64'">true</PublishReadyToRun>
+    <RuntimeIdentifier Condition="'$(NETCoreSdkPortableRuntimeIdentifier)' == 'linux-x64' and '$(RuntimeIdentifier)' == ''">linux-x64</RuntimeIdentifier>
   </PropertyGroup>
 
   <ItemGroup>

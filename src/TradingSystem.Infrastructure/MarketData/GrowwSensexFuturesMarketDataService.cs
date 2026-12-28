@@ -234,6 +234,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                     i.ExpiryDate >= day && i.IsActive).OrderBy(i => i.ExpiryDate).ThenBy(i => i.TradingSymbol)
                     .FirstOrDefaultAsync(timeout.Token);
                 if (market == TradingMarketCatalog.Sensex) minutes?.Track(future);
+                if (market == TradingMarketCatalog.Nifty) nifty?.Track(future);
                 if (future?.GrowwSymbol is null && market != TradingMarketCatalog.Sensex)
                 {
                     timings.Failed(market.Code, provider, now, "MissingFuturesInstrument");
