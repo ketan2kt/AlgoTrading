@@ -1,5 +1,12 @@
 # Current handover — 28 December 2026
 
+## Late Nifty futures check — release with dc083de
+
+- [First-stamp CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52260340043) passed. Combine with this correction for one handover. On f95048c at 14:24 IST the Nifty input switched from Groww to Upstox after the one-time +115ms proof check. At +1s Upstox had cash without futures; no dedicated future proof read was recorded. History supplied futures on the +4.494s retry. Decision +4.763s. Sensex was managing a position, not evaluating a fresh entry.
+- Check for late loss of futures availability at +325/+525/+700ms. Preserve one proof sequence per minute, source-specific commitments, same-contract and volume checks, fail closed on conflicts and late completion. No trading or risk changes. Compare both sides only for minutes with an available lane, not position-management minutes. Track [deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) by exact SHA.
+
+- 352 targeted cases passed locally. Technical and entry-path checks passed. The two PostgreSQL cases run on CI.
+
 ## First-stamp recovery — baseline f95048c
 
 - [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52257590753) and [release](https://github.com/ketan2kt/AlgoTrading/actions/runs/52258774460) passed. The outgoing process completed the 14:13 IST close late (4.760s Nifty / 1.800s Sensex). Confirmed the new worker resumed the decided minute. At 14:14 both stream counters were zero, despite both history probes showing ready. Groww history recovered Nifty following an Upstox miss. 11.487s Nifty / 10.908s Sensex, then 1.061s / 0.666s at 14:15. Do not present steady-state latency as covering restarts.

@@ -28,7 +28,7 @@ internal sealed partial class NiftyDecisionFeed
                 now < end || now >= end.AddSeconds(1) || end != NiftyClosedMinuteRefresh.CloseAt(now) ||
                 !IndexEntrySession.Regular(end.AddMinutes(-1)) ||
                 future is not { IsActive: true, Type: InstrumentType.Future, Exchange: "NSE" } ||
-                futureKey == null || futureId != future.Id || storedClose == end ||
+                futureKey == null || futureId != future.Id || storedClose == end && storedProvider == provider ||
                 Closed(futureBar, futureWindow, now) != null ||
                 futureBar?.Start == end.AddMinutes(-1) && futureBar.Conflict) return;
             contract = future;

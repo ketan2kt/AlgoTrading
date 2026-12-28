@@ -64,6 +64,41 @@ public sealed partial class UpstoxIndexStreamingTests
     }
 
     [Theory]
+    [InlineData("rebind", 1)]
+    [InlineData("prior-provider", 1)]
+    [InlineData("current-provider", 0)]
+    [InlineData("complete", 0)]
+    [InlineData("conflict", 0)]
+    [InlineData("after-deadline", 0)]
+    public async Task NiftyHandoffRechecksMissingFutureWithoutRepeatingOrOverwritingProof(string scenario, int expected)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(115) };
+        var (feed, _) = NiftyFixture(clock);
+        var start = At.AddMinutes(-1);
+        feed.ObserveBar(FutureKey,start,At,102,105,99,103,320);
+        feed.ObserveBar(FutureKey,start,clock.Now,102,105,99,103,320);
+        var reads = 0;
+        Task Probe() => feed.RecoverFutureAsync(At, (_,_,_,_) =>
+        {
+            reads++;
+            return Task.FromResult<Proof?>(new(new Premium(102,105,99,103,320,0),null));
+        }, default);
+        await Probe();
+        Assert.Equal(0,reads);
+        clock.Now = At.AddMilliseconds(490);
+        if (scenario == "conflict") feed.ObserveBar(FutureKey,start,clock.Now,102,105,99,104,320);
+        else if (scenario != "complete") feed.BindFuture(FutureKey);
+        if (scenario == "prior-provider") feed.Stored("Groww",At);
+        if (scenario == "current-provider") feed.Stored("Upstox",At);
+        foreach (var ms in new[] { 525,700,1000 })
+        {
+            clock.Now = At.AddMilliseconds(scenario == "after-deadline" ? 1000 : ms);
+            await Probe();
+        }
+        Assert.Equal(expected, reads);
+    }
+
+    [Theory]
     [InlineData("final", true)]
     [InlineData("unrolled", true)]
     [InlineData("rounded", true)]

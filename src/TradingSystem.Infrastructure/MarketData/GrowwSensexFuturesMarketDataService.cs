@@ -52,8 +52,17 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             if (!minuteReader.Enabled ||
                 !MinuteDue(TradingMarketCatalog.Nifty, TimeZoneInfo.ConvertTime(end, IndiaTimeZone), out var closing)
                 || closing) continue;
-            await nifty.RecoverFutureAsync(end, minuteReader.ReadFutureProofAsync, token);
-            nifty.WakeStandby(end);
+            // The first check can find a complete stream, then lose its
+            // volume proof or binding during a handoff. Recheck eligibility,
+            // not the network: proofEnd permits only one read per minute.
+            foreach (var ms in new[] { 115, 325, 525, 700 })
+            {
+                var wait = end.AddMilliseconds(ms) - timeProvider.GetUtcNow();
+                if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
+                if (timeProvider.GetUtcNow() >= end.AddSeconds(1)) break;
+                await nifty.RecoverFutureAsync(end, minuteReader.ReadFutureProofAsync, token);
+                nifty.WakeStandby(end);
+            }
         }
     }
 
