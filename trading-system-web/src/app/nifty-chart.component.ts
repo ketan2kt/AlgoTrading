@@ -75,12 +75,13 @@ import type {MarketRead} from './market-read';
                   </span>
                 }
                 @if (visibility.phase) {
-                  <b class="phase" [class.rising]="read.phase.startsWith('Bullish')" [class.falling]="read.phase.startsWith('Bearish')">{{read.phase}}</b>
+                  <b class="phase" [class.rising]="read.phase.startsWith('Bullish')" [class.falling]="read.phase.startsWith('Bearish')">{{read.summary}}</b>
                 }
                 @if (visibility.strength) {
-                  <span class="strength" title="Net move over three candles, including the forming candle when Live. Not a probability.">
-                    <span class="caption">Strength</span> <b>{{read.strength == null ? '—' : read.strength + '/100'}}</b>
-                    <span class="movement">{{read.movement}}</span>
+                  <span class="strength" title="Selected interval: net move over three candles relative to their ranges. Strengthening means that direction is getting stronger, not that price is rising. Not a probability.">
+                    <span>{{timeframeMinutes}}m strength</span>
+                    <b [class.rising]="read.side==='Up'" [class.falling]="read.side==='Down'">{{read.strength == null ? '—' : read.side + ' ' + read.strength + '/100'}}</b>
+                    @if (read.movement) { <span class="movement">· {{read.movement}}</span> }
                   </span>
                 }
               </div>
@@ -247,8 +248,7 @@ import type {MarketRead} from './market-read';
         .market-row { padding:4px 7px; }
       }
       @media(max-width:500px) {
-        .strength .caption { display:none; }
-        .movement { overflow:hidden; width:1em; }
+        .direction-row > .strength { flex-basis:100%; margin:0; padding:0; border:0; }
       }
       .terminal-chart { height:100%; min-height:0; display:flex; flex-direction:column; align-items:stretch; position:relative; background:var(--ui-surface); }
       .terminal-chart .chart-stage { flex:1; min-height:0; width:100%; display:flex; }

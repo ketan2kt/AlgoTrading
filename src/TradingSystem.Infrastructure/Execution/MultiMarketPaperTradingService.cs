@@ -420,10 +420,9 @@ internal sealed partial class MultiMarketPaperTradingService(
             var openingV2 = candles.Take(Math.Min(3, candles.Count)).ToArray();
             // The separate VWAP study must never see an index mean as VWAP.
             if (vwapV2 > 0m)
-                await DirectionalThesisShadowAudit.RecordAsync(db, market.Code, underlying.Id,
+                scope.ServiceProvider.GetService<DirectionalObservationWriter>()?.Enqueue(market.Code, underlying.Id,
                     latest.OpenTimeUtc, priceBars, confirmation.Vwap,
-                    openingV2.Max(value => value.High), openingV2.Min(value => value.Low),
-                    cancellationToken);
+                    openingV2.Max(value => value.High), openingV2.Min(value => value.Low));
             var multiTimeframeV2 = MultiTimeframeDecisionPolicy.Analyze(priceBars,
                 decision.Direction, openingV2.Max(value => value.High),
                 openingV2.Min(value => value.Low));
@@ -469,7 +468,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             {
                 (selection, recovery) = await SelectRecoveryAsync(db, scope.ServiceProvider, priceBars, today,
                     latest.Source, marketStateV2!.Confidence, hasActivePosition, cancellationToken, streamGeneration,
-                    handoff.Retry?.Watch?.BeforeSignal);
+                    handoff.Retry?.Watch?.BeforeSignal, handoff.Retry?.Watch == null);
                 if (inputTiming?.RouteChanged == true && handoff.Request(close, new(null, null)))
                 {
                     lastEvaluated.TryRemove(market.Code, out _);

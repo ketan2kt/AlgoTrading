@@ -146,6 +146,8 @@ public sealed partial class FastPositionProtectionTests
                 row.GetProperty("e").GetInt32(), strike, chain))!;
             var replies = new Dictionary<string, GrowwHistoricalCandles>();
             int reads = 0, faults = 0, otherLegReads = 0;
+            var lateSymbols = new System.Collections.Concurrent.ConcurrentBag<string>();
+            var late = false;
             int misses = index == 1 ? 4 : 1;
             Task<GrowwHistoricalCandles> Fetch(GrowwHistoricalCandleRequest req, CancellationToken token)
             {
@@ -153,6 +155,7 @@ public sealed partial class FastPositionProtectionTests
                 Assert.Equal(end, req.EndUtc);
                 Assert.Equal(end.AddMinutes(-13), req.StartUtc);
                 var leg = replies[req.GrowwSymbol];
+                if (late) lateSymbols.Add(req.GrowwSymbol);
                 if (req.GrowwSymbol.EndsWith("22600PE", StringComparison.Ordinal))
                     Interlocked.Increment(ref otherLegReads);
                 if (req.GrowwSymbol.EndsWith("22600CE", StringComparison.Ordinal) && Interlocked.Increment(ref faults) <= misses)
@@ -207,10 +210,15 @@ public sealed partial class FastPositionProtectionTests
                 Assert.Null(f.Nifty.WarmNextForecast(seed, "Groww", default));
                 f.Clock.Now = end.AddSeconds(41);
                 var firstPass = reads;
+                late = true;
                 var retry = f.Nifty.WarmNextForecast(seed, "Groww", default);
                 Assert.NotNull(retry);
                 await retry.WaitAsync(TimeSpan.FromSeconds(10));
-                Assert.Equal(firstPass + 1, reads);
+                // The missing ATM close plus the two deliberately OI-poor
+                // outer strikes. Never refresh the other seven valid inputs.
+                Assert.Equal(firstPass + 3, reads);
+                Assert.Equal("22500CE,22500PE,22600CE",
+                    string.Join(',',lateSymbols.Select(s => s[^7..]).Order()));
                 Assert.Null(f.Nifty.WarmNextForecast(seed, "Groww", default));
             }
             Assert.Equal(misses + 1, faults);

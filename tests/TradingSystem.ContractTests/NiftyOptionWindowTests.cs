@@ -59,6 +59,50 @@ public class NiftyOptionWindowTests
     }
 
     [Theory]
+    [InlineData("Groww", "CE", 5)]
+    [InlineData("Groww", "PE", 10)]
+    [InlineData("Upstox", "CE", 10)]
+    [InlineData("Upstox", "PE", 5)]
+    [InlineData("Groww", "CE", 10)]
+    [InlineData("Groww", "PE", 5)]
+    [InlineData("Upstox", "CE", 5)]
+    [InlineData("Upstox", "PE", 10)]
+    public async Task SparseOiGetsOneLateRepairOnlyWhileIdle(string source,string side,int lots)
+    {
+        foreach (var result in new[] { "complete", "wrong", "throttle", "timeout" })
+        {
+            var time = new NiftyPremiumResponseRecoveryTests.Clock { Now = End.AddSeconds(8) };
+            var window = new NiftyOptionWindow(source, End, 13, time);
+            var id = Guid.NewGuid();
+            var full = Data(source,13);
+            var sparse = full with { Candles = full.Candles.Select(b=>b with { OpenInterest = null, Volume = lots*65 }).ToArray() };
+            var reads = 0;
+            Task<GrowwHistoricalCandles> Refresh(string _, GrowwHistoricalCandleRequest request,CancellationToken ct)
+            {
+                if (++reads == 1) return Task.FromResult(sparse);
+                return result switch
+                {
+                    "throttle" => throw new GrowwApiException("Test","RATE_LIMIT",429),
+                    "timeout" => throw new TimeoutException(),
+                    "wrong" => Task.FromResult(full with { Source = "Other" }),
+                    _ => Task.FromResult(full)
+                };
+            }
+            Task<GrowwHistoricalCandles?> Read() => window.ReadAsync(id,Symbol.Replace("CE",side),true,
+                (_,_,_)=>Task.FromResult(sparse),Refresh,default);
+            Assert.Same(sparse,await Read());
+            Assert.True(window.CanRecover);
+            Assert.Same(sparse,await Read());
+            time.Now = End.AddSeconds(41);
+            Assert.Same(result=="complete" ? full : sparse,await Read());
+            Assert.Equal(result=="throttle",window.Throttled);
+            time.Now = End.AddMinutes(1);
+            Assert.Same(result=="complete" ? full : sparse,await Read());
+            Assert.Equal(2,reads);
+        }
+    }
+
+    [Theory]
     [InlineData(6, 320)]
     [InlineData(13, 1500)]
     public async Task StalledFirstReadLeavesRoomForRecoveryAndCannotOverwriteIt(int minutes, int limit)

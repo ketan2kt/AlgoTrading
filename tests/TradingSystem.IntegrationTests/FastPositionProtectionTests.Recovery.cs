@@ -64,6 +64,13 @@ public sealed partial class FastPositionProtectionTests
     }
 
     [DockerFact]
+    public async Task SensexStartupRebuildsBothDirectionsAndResumesAfterMissingLeader()
+    {
+        foreach (var lots in new[] {5,10})
+            await CheckRecoveryAsync([(1,"restartStrip"),(-1,"restartStrip")],lots);
+    }
+
+    [DockerFact]
     public Task SensexRecoveryCreatesOnlyTheReboundedContractInTheRegularLedger() =>
         CheckRecoveryAsync(new[]
             { (1, "regular"), (-1, "regular"), (1, "noPrior"), (-1, "replace"),
@@ -131,6 +138,7 @@ public sealed partial class FastPositionProtectionTests
                 return new SensexContinuationFeed.Binding($"BSE_FO|{k}", instrument, side * k * 100);
             }).ToArray();
             feed.Track(bindings);
+            var restore = bindings.ToDictionary(b => b.Key, _ => new List<GrowwHistoricalCandle>());
             for (var i = 0; i < 30; i++)
             {
                 var stamp = open.AddMinutes(i);
@@ -140,13 +148,26 @@ public sealed partial class FastPositionProtectionTests
                         db.Candles.Add(new(Guid.NewGuid(), cash.Id, stamp, 60, index-5*side, index+17, index-17, index, 0, "Groww"));
                 db.Candles.Add(new(Guid.NewGuid(), peer.Id, stamp, 60, index/3, index/3+1, index/3-1, index/3, 0, "Groww"));
                 f.Clock.Now = stamp.AddMinutes(1);
-                foreach (var key in PeerTurnVolumeCache.Keys)
+                if (scenario == "restartStrip")
+                {
+                    var request = leaders.RequestMissing(f.Clock.Now,true)!;
+                    foreach (var key in request.Missing)
+                        if (i != 29 || key != PeerTurnVolumeCache.Keys[^1]) leaders.Supply(request,key,index/3);
+                }
+                else foreach (var key in PeerTurnVolumeCache.Keys)
                     Assert.True(leaders.Observe(key, stamp, 1000, f.Clock.Now, index/3));
                 foreach (var b in bindings)
                 {
                     var c = 1500 + (i-29)*6 + (80000-Math.Abs(b.SignedStrike))*side/2;
                     if (b.SignedStrike == side * 80000 - 400) c -= 10;
                     var volume = b.SignedStrike > side * 80000 ? 150 : 1400;
+                    if (scenario == "restartStrip" && i < 29)
+                    {
+                        restore[b.Key].Add(new(stamp.ToOffset(TimeSpan.FromMinutes(330))
+                            .ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+                            c-1,c+10,c-10,c,volume,12000));
+                        continue;
+                    }
                 if ((firstSame || side < 0 && scenario is ("firstSwitch" or "firstExpired"))
                         && b.SignedStrike != side*80000-300) volume = 150;
                     feed.Bar(b.Key, stamp, stamp.AddSeconds(59), new(c-1, c+10, c-10, c, volume, 12000));
@@ -158,6 +179,17 @@ public sealed partial class FastPositionProtectionTests
             }
             await db.SaveChangesAsync();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if (scenario == "restartStrip")
+            {
+                var seeds = feed.MissingHistory(open,now);
+                Assert.Equal(bindings.Length,seeds.Length);
+                foreach (var seed in seeds) Assert.Equal(19,feed.Restore(seed,open,restore[seed.Contract.Key]));
+                f.Clock.Now = now.AddMilliseconds(1050);
+                await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex,deadline.Token);
+                Assert.False(await db.MarketPaperPositions.AnyAsync());
+                var last = leaders.RequestMissing(now,true)!;
+                leaders.Supply(last,Assert.Single(last.Missing),(80000m+side*25)/3);
+            }
             if (scenario == "failedSave")
             {
                 f.Fault.Outcome = "SensexSetupLifecycle";

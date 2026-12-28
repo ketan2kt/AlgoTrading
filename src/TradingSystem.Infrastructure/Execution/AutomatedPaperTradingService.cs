@@ -40,6 +40,7 @@ internal sealed partial class AutomatedPaperTradingService(
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private DateTimeOffset? lastEvaluatedCandleUtc;
     private readonly CandleClaimRecovery candleRecovery = new();
+    private readonly NiftyPendingInputs pendingInputs = new();
     private readonly EngineCycleTiming cycleTiming = new(TimeProvider.System);
     private Dictionary<string, object?> cycleInputs = [];
     private readonly Dictionary<Guid, decimal> favourablePriceBySignal = [];
@@ -503,6 +504,14 @@ internal sealed partial class AutomatedPaperTradingService(
 
         // Skip only redundant history loads, never reconciliation, price
         // monitoring, entry controls, or a first read of a newly closed minute.
+        var pendingEnd = lastEvaluatedCandleUtc?.AddMinutes(1);
+        if (pendingEnd is { } due && tradeState.OpenPositions.Count == 0 && handoff.Retry == null &&
+            pendingInputs.Ready(due, timeProvider.GetUtcNow(),
+                peerRanges?.Open == sessionStart && peerRanges.Nifty == instrument.Id, momentumHistory != null))
+        {
+            lastEvaluatedCandleUtc = null;
+            cycleInputs["inputRecovery"] = true;
+        }
         if (MarketEvaluationCadence.AwaitNextClose(lastEvaluatedCandleUtc,
             marketOptions.Value.CandleIntervalSeconds, timeProvider.GetUtcNow()))
         {
@@ -513,7 +522,9 @@ internal sealed partial class AutomatedPaperTradingService(
                 _ = WarmNextForecast(new(seed.Source, seed.End, seed.Bars, seed.Futures, peerRanges,
                     momentumHistory.PriorDays, seed.Forecasts), selectedSource, cancellationToken);
             cycleInputs["lastSpotCandleAtUtc"] = lastEvaluatedCandleUtc;
-            state.Record("Scanning", true, "Latest completed candle evaluated; waiting for the next candle.",
+            state.Record("Scanning", true, pendingEnd is { } at && pendingInputs.Pending(at)
+                ? "Waiting for missing Nifty entry inputs in the current minute."
+                : "Latest completed candle evaluated; waiting for the next candle.",
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
@@ -780,10 +791,15 @@ internal sealed partial class AutomatedPaperTradingService(
         using var entryPremium = new NiftyEntryPremium(source, candleDecisionTime, timeProvider, cancellationToken);
         var peerSource = paperDataSource?.GetSource("SENSEX");
         var momentumWait = timeProvider.GetTimestamp();
+        var pending = NiftyPendingInputs.Missing.None;
         if (momentumCheckpoint && strategyContext.RegimeTradingPermitted)
         {
             if (momentumPreload is null || momentumLimit is null || momentumHistory is null || peerRanges is null)
+            {
                 cycleInputs["niftyMomentum"] = "Waiting for synchronized reference sessions";
+                if (peerRanges is null) pending |= NiftyPendingInputs.Missing.Peer;
+                if (momentumHistory is null) pending |= NiftyPendingInputs.Missing.History;
+            }
             else if (await ReadMomentumAsync(momentumPreload, strategyContext, sessionBars, peerRanges,
                 momentumHistory.Blocks[sessionBars.Length / 5 - 1], source, tradeState.Onsets, tradeState.Pullbacks, momentumWindow,
                 entryPremium, momentumLimit.Token, cancellationToken) is { } candidate)
@@ -803,7 +819,11 @@ internal sealed partial class AutomatedPaperTradingService(
         if(strategyEvaluation.Signal is null && tradeState.OpenPositions.Count==0 && tradeState.TradesToday<3 &&
             strategyContext.CandleIntervalSeconds==60 && strategyContext.RegimeTradingPermitted && candleDecisionTime<=now)
         {
-            if(peerRanges is null)cycleInputs["peerTurn"]="Waiting for 20 complete shared reference sessions";
+            if(peerRanges is null)
+            {
+                cycleInputs["peerTurn"]="Waiting for 20 complete shared reference sessions";
+                pending |= NiftyPendingInputs.Missing.Peer;
+            }
             else if(peerRanges.Nifty==instrument.Id &&
                 NiftyPeerTurnEntryPolicy.Latest(sessionBars,sessionStart,candleDecisionTime,peerRanges.NiftyRange) is {} turn)
             {
@@ -824,10 +844,13 @@ internal sealed partial class AutomatedPaperTradingService(
             if (activity is { Rejected: true } rejected)
                 strategyEvaluation = new(null, [rejected.Reason]);
         }
-        if (strategyEvaluation.Signal is null && tradeState.OpenPositions.Count == 0 &&
+        var forecastEligible = strategyEvaluation.Signal is null && tradeState.OpenPositions.Count == 0 &&
             strategyContext is { CandleIntervalSeconds: 60, DataTradingPermitted: true, RegimeTradingPermitted: true } &&
             NiftyForecastPolicy.CanEnter(tradeState.TradesToday, tradeState.Additions, tradeState.Forecasts,
-                false, tradeState.LatestExit, candleDecisionTime) &&
+                false, tradeState.LatestExit, candleDecisionTime);
+        if (forecastEligible && peerRanges is null) pending |= NiftyPendingInputs.Missing.Peer;
+        if (forecastEligible && momentumHistory is null) pending |= NiftyPendingInputs.Missing.History;
+        if (forecastEligible &&
             peerRanges is not null && peerRanges.Nifty == instrument.Id && peerRanges.Open == sessionStart &&
             momentumHistory is not null &&
             await ReadForecastAsync(db, PaperMarketDataGateway.Resolve(scope.ServiceProvider),
@@ -851,14 +874,28 @@ internal sealed partial class AutomatedPaperTradingService(
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
+        if (signal is null && handoff.Retry == null && tradeState.OpenPositions.Count == 0 &&
+            latestCandle.IntervalSeconds == 60)
+        {
+            if (cycleInputs.GetValueOrDefault("niftyMomentum") is "Incomplete synchronized peer candles" ||
+                cycleInputs.GetValueOrDefault("niftyForecast") is "Incomplete synchronized reference")
+                pending |= NiftyPendingInputs.Missing.Candles;
+            if (pendingInputs.Defer(candleDecisionTime, timeProvider.GetUtcNow(), pending))
+            {
+                cycleInputs["pendingInputs"] = pending.ToString();
+                state.Record("Scanning", true, "Waiting for missing Nifty entry inputs in the current minute.",
+                    tradeState.TradesToday, tradeState.RealisedPnl);
+                return;
+            }
+        }
         cycleInputs["closeToSignalMs"] = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);
         // Observation-only challenger. It records a persistent multi-candle thesis but
         // cannot create or modify a StrategySignal, paper position, risk decision or order.
-        await DirectionalThesisShadowAudit.RecordAsync(db, "nifty", instrument.Id,
+        scope.ServiceProvider.GetService<DirectionalObservationWriter>()?.Enqueue("nifty", instrument.Id,
             candleDecisionTime, strategyContext.RecentCandles, vwap,
-            openingRangeHigh, openingRangeLow, cancellationToken);
+            openingRangeHigh, openingRangeLow);
         var marketStateV2 = preEntryStateV2;
         var multiTimeframeV2 = MultiTimeframeDecisionPolicy.Analyze(
             candles.Select(value => new StrategyPriceBar(value.OpenTimeUtc, value.Open,

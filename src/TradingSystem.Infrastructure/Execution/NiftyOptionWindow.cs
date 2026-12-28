@@ -9,10 +9,11 @@ namespace TradingSystem.Infrastructure.Execution;
 internal sealed class NiftyOptionWindow(string source, DateTimeOffset end, int minutes, TimeProvider clock)
 {
     private readonly ConcurrentDictionary<(Guid, string, bool), GrowwHistoricalCandles> ready = new();
+    private readonly ConcurrentDictionary<(Guid, string, bool), byte> sparse = new();
     private int reads, hits, repairs;
     private volatile bool backoff;
     internal bool Incomplete { get; set; }
-    internal bool CanRecover => Incomplete && !backoff;
+    internal bool CanRecover => (Incomplete || !sparse.IsEmpty) && !backoff;
     internal bool Throttled => backoff;
     internal object Metrics => new { source, end, minutes, reads, hits, repairs, backoff };
     internal int Hits => hits;
@@ -67,11 +68,34 @@ internal sealed class NiftyOptionWindow(string source, DateTimeOffset end, int m
         if (ready.TryGetValue(key, out var cached))
         {
             Interlocked.Increment(ref hits);
+            // Only the late, idle preload may retry a usable but OI-poor leg.
+            // Keep the original response available to a concurrent decision.
+            var now = clock.GetUtcNow();
+            if (!backoff && now >= end.AddSeconds(40) && now < end.AddSeconds(56) &&
+                sparse.TryRemove(key, out _))
+            {
+                var late = new GrowwHistoricalCandleRequest("NSE", "FNO", symbol, end.AddMinutes(-minutes), end, "1minute");
+                Interlocked.Increment(ref repairs);
+                Interlocked.Increment(ref reads);
+                try
+                {
+                    var fresh = await refresh(source, late, token).WaitAsync(token);
+                    token.ThrowIfCancellationRequested();
+                    if (clock.GetUtcNow() < end.AddMinutes(1) && Quality(fresh, interest, out var gap) > 0 && !gap)
+                        return ready[key] = fresh;
+                }
+                catch (GrowwApiException ex) when (ex.StatusCode is 401 or 403 or 429 ||
+                    ex.ErrorCode == "BACKUP_BACKOFF") { backoff = true; }
+                catch (HttpRequestException ex) when ((int?)ex.StatusCode is 401 or 403 or 429) { backoff = true; }
+                catch (Exception ex) when (!token.IsCancellationRequested && Recoverable(ex)) { }
+                token.ThrowIfCancellationRequested();
+            }
             return cached;
         }
 
         var request = new GrowwHistoricalCandleRequest("NSE", "FNO", symbol, end.AddMinutes(-minutes), end, "1minute");
         GrowwHistoricalCandles? usable = null;
+        var needsOi = false;
         for (int attempt = 0; attempt < 2; attempt++)
         {
             token.ThrowIfCancellationRequested();
@@ -89,7 +113,7 @@ internal sealed class NiftyOptionWindow(string source, DateTimeOffset end, int m
                 var data = await (attempt == 0 ? fetch : refresh)(source, request, ct).WaitAsync(ct);
                 ct.ThrowIfCancellationRequested();
                 token.ThrowIfCancellationRequested();
-                var quality = Quality(data, interest);
+                var quality = Quality(data, interest, out var gap);
                 if (quality == 2)
                 {
                     ready[key] = data;
@@ -97,7 +121,11 @@ internal sealed class NiftyOptionWindow(string source, DateTimeOffset end, int m
                 }
                 // Retain the original policy's optional fields / Tilt fallback.
                 // A failed retry cannot overwrite an otherwise usable response.
-                if (quality == 1) usable ??= data;
+                if (quality == 1 && (usable == null || needsOi && !gap))
+                {
+                    usable = data;
+                    needsOi = gap;
+                }
             }
             catch (GrowwApiException ex) when (ex.StatusCode is 401 or 403 or 429 ||
                 ex.ErrorCode == "BACKUP_BACKOFF") { backoff = true; break; }
@@ -107,7 +135,11 @@ internal sealed class NiftyOptionWindow(string source, DateTimeOffset end, int m
         token.ThrowIfCancellationRequested();
         // A valid close with unavailable optional fields still belongs to
         // the existing policy. Do not request the same sparse leg every tick.
-        if (usable != null) ready[key] = usable;
+        if (usable != null)
+        {
+            ready[key] = usable;
+            if (needsOi && CanPreload(end, clock.GetUtcNow())) sparse.TryAdd(key, 0);
+        }
         return usable;
     }
 
@@ -115,8 +147,9 @@ internal sealed class NiftyOptionWindow(string source, DateTimeOffset end, int m
         TimeoutException or OperationCanceledException or InvalidDataException or InvalidOperationException or
         System.Text.Json.JsonException or System.Data.Common.DbException or FormatException;
 
-    private int Quality(GrowwHistoricalCandles data, bool interest)
+    private int Quality(GrowwHistoricalCandles data, bool interest, out bool missingInterest)
     {
+        missingInterest = false;
         if (data.Source != source || data.IntervalInMinutes != 1) return 0;
         if (minutes == 6)
         {
@@ -129,7 +162,8 @@ internal sealed class NiftyOptionWindow(string source, DateTimeOffset end, int m
         var bars = new Dictionary<(int, bool, int), TradingSystem.Application.Execution.NiftyForecastLeg>();
         if (!AutomatedPaperTradingService.AddForecastBars(bars, data, source, end, 0, true)) return 0;
         bool HasOi(int ago) => bars.GetValueOrDefault((0, true, ago)) is { Volume: > 0, OpenInterest: > 0 };
-        if (bars.Count != minutes || interest && (!HasOi(3) || !HasOi(9))) return 1;
+        missingInterest = interest && (!HasOi(3) || !HasOi(9));
+        if (bars.Count != minutes || missingInterest) return 1;
         return 2;
     }
 }

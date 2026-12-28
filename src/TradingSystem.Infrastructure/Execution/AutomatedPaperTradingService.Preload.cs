@@ -103,7 +103,7 @@ internal sealed partial class AutomatedPaperTradingService
                 var gateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
                 window.Incomplete = false;
                 await ReadForecastInputsAsync(db, gateway, seed, window, true, limit.Token);
-                if (late || !window.CanRecover) return;
+                if (late || !window.Incomplete || !window.CanRecover) return;
                 // A delayed peer or strike must not leave every later wing
                 // cold. Retry once while idle, reusing successful legs.
                 await Task.Delay(TimeSpan.FromSeconds(1), timeProvider, limit.Token);

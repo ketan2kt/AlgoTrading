@@ -1,0 +1,14 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "baseline": "1b284e1b9822efc06f8876426ea2788d172ecfc2",
+  "affected": ["nifty", "sensex"],
+  "reason": "Keep an incomplete Nifty minute retryable when references arrive; revisit incomplete open interest during idle preload. Restore older Sensex option history only on matching subscriptions, preserve verified constituent closes, and recover late stock closes independently of option requests. Move observation-only writes off the entry path. Clarify the shared display of trend and strength. Identical complete inputs retain the same strategy criteria, lot configuration, timing windows, stops, exits, broker checks and risk controls.",
+  "limitations": "Availability can change which minutes are evaluated. Recovered historical prices are not live confirmations. Checks with broker fixtures at 5 and 10 lots are not in-session timing or fill evidence.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/NiftyOptionWindowTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.EntryInputRepair.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyPreload.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ]
+}

@@ -55,15 +55,21 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     public async Task<GrowwHistoricalCandle?> ReadOptionCloseAsync(
         SensexContinuationFeed.Binding binding, DateTimeOffset end, CancellationToken token)
     {
+        if (clock.GetUtcNow() < end) return null;
+        var rows = await ReadVerifiedStripAsync(binding, token);
+        return rows.Where(row => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(
+            row.SourceTimestamp) == end.AddMinutes(-1)).Distinct().SingleOrDefault();
+    }
+
+    internal async Task<IReadOnlyList<GrowwHistoricalCandle>> ReadVerifiedStripAsync(
+        SensexContinuationFeed.Binding binding, CancellationToken token)
+    {
         var day = Today;
-        if (!Enabled || clock.GetUtcNow() < end || binding.Instrument.Exchange != "BSE" ||
-            CachedOptionKey(binding.Instrument) != binding.Key) return null;
+        if (!Verified(binding)) return [];
         using var response = await GetAsync("https://api.upstox.com/v3/historical-candle/intraday/" +
             Uri.EscapeDataString(binding.Key) + "/minutes/1", token);
         var history = UpstoxHistoricalCandleBackup.Parse(response.RootElement, day);
-        if (day != Today || CachedOptionKey(binding.Instrument) != binding.Key) return null;
-        return history.Candles.Where(row => GrowwHistoricalCandleImporter.ParseIndiaTimestamp(
-            row.SourceTimestamp) == end.AddMinutes(-1)).Distinct().SingleOrDefault();
+        return day == Today && Verified(binding) ? history.Candles : [];
     }
 
     public async Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token)

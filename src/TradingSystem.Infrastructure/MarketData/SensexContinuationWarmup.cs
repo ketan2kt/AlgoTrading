@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using TradingSystem.Application.Execution;
 using TradingSystem.Application.Execution.SensexContinuation;
 using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure.Execution;
@@ -22,9 +23,52 @@ internal sealed partial class SensexContinuationWarmup(IServiceScopeFactory scop
     [LoggerMessage(Level = LogLevel.Warning, Message = "Sensex forecast needs refresh: session {Session} covered={Covered}, less than 21 days of coverage left.")]
     private static partial void CoverageWarning(ILogger logger, DateOnly session, bool covered);
 
-    protected override async Task ExecuteAsync(CancellationToken token)
+    protected override Task ExecuteAsync(CancellationToken token)
     {
-        if (!options.Value.Enabled || !catalog.Enabled) return;
+        if (!options.Value.Enabled || !catalog.Enabled) return Task.CompletedTask;
+        return Task.WhenAll(SubscribeAsync(token), RestoreHistoryAsync(token));
+    }
+
+    // Low-priority, serial and paced. Never hold the subscription loop or
+    // contend for the close with the normal quote/entry repair burst.
+    private async Task RestoreHistoryAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2), clock);
+        while (await timer.WaitForNextTickAsync(token))
+        {
+            var now = clock.GetUtcNow().ToOffset(TimeSpan.FromMinutes(330));
+            if (now.Second is < 3 or >= 54 || feed.Keys.Length == 0) continue;
+            var end = NiftyClosedMinuteRefresh.CloseAt(now);
+            var open = IndexEntrySession.Start(DateOnly.FromDateTime(now.Date));
+            try
+            {
+                var seeds = feed.MissingHistory(open, end);
+                if (seeds.Length == 0) continue;
+                var sorted = seeds.OrderBy(s => Math.Abs(s.Contract.SignedStrike)).ToArray();
+                var middle = Math.Abs(sorted[sorted.Length / 2].Contract.SignedStrike);
+                foreach (var seed in sorted.OrderBy(s => Math.Abs(Math.Abs(s.Contract.SignedStrike) - middle)))
+                {
+                    if (clock.GetUtcNow() >= end.AddSeconds(54)) break;
+                    if (!feed.Reserve(seed)) continue;
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2), clock);
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
+                    var rows = await catalog.ReadVerifiedStripAsync(seed.Contract, linked.Token);
+                    linked.Token.ThrowIfCancellationRequested();
+                    feed.Restore(seed, open, rows);
+                    await Task.Delay(TimeSpan.FromMilliseconds(350), clock, token);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                RefreshFailed(logger, ex.GetType().Name);
+                await Task.Delay(TimeSpan.FromSeconds(10), clock, token);
+            }
+        }
+    }
+
+    private async Task SubscribeAsync(CancellationToken token)
+    {
         DateOnly? checkedDate = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30), clock);
         do

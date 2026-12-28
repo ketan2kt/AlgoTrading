@@ -18,6 +18,16 @@ internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, IS
         b.Instrument.TradingSymbol.StartsWith("SENSEX", StringComparison.Ordinal) &&
         CachedOptionKey(b.Instrument) == b.Key;
 
+    internal async Task ReadLeaderClosesAsync(PeerTurnVolumeCache.Request request, CancellationToken token)
+    {
+        if (!Enabled || leaderCache == null || !request.FinalOnly || request.Missing.Count == 0 ||
+            clock.GetUtcNow() < request.End || clock.GetUtcNow() >= request.Deadline) return;
+        using var response = await GetAsync("https://api.upstox.com/v3/market-quote/ohlc?interval=I1&instrument_key=" +
+            Uri.EscapeDataString(string.Join(',', request.Missing)), token);
+        token.ThrowIfCancellationRequested();
+        SupplyLeaders(leaderCache, request, response.RootElement, false, clock.GetUtcNow());
+    }
+
     async Task<Dictionary<string, Premium>> ISensexOptionSnapshots.ClosesAsync(Binding[] contracts,
         DateTimeOffset end, CancellationToken token)
     {

@@ -76,6 +76,7 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock, ISensex
         internal readonly Queue<Tick> Prints = new();
         internal DateTimeOffset LatestTrade;
         internal DateTimeOffset NextBookRead;
+        internal DateTimeOffset NextHistoryRead;
         internal readonly Dictionary<DateTimeOffset, DateTimeOffset> Publications = [];
         internal GrowwQuote? CurrentBook;
         internal LastMinute? Tail;

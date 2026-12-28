@@ -54,8 +54,15 @@ export function summarizeDirection(frames:ReturnType<typeof directionFrame>[], m
   const phase=phaseOf(frames[0].current?.bias,frames[1].current?.bias,frames[2].current?.bias);
   const selected=frames.find(f=>f.width===minutes)?.current;
   const change=selected && prior && selected.time-prior.time===minutes*60 ? selected.strength-prior.strength : null;
-  const movement=change===null ? '' : change>3 ? '↗ Rising' : change< -3 ? '↘ Easing' : '→ Stable';
-  return {frames,phase,strength:selected?.strength,movement,asOf,live};
+  const shortOnly=frames[2].current?.bias==='Sideways' && frames[0].current?.bias===frames[1].current?.bias &&
+    (phase==='Bullish' || phase==='Bearish');
+  const summary=shortOnly ? phase+' · Short term' : phase;
+  // Strength is unsigned. Never show an upward price arrow when a selloff accelerates.
+  const side=selected?.bias==='Bearish' ? 'Down' : selected?.bias==='Bullish' ? 'Up' : 'Flat';
+  const flipped=prior && selected && prior.bias!==selected.bias;
+  const movement=change===null ? '' : flipped ? 'New bias' :
+    change>3 ? 'Strengthening' : change< -3 ? 'Easing' : 'Steady';
+  return {frames,phase,summary,side,strength:selected?.strength,movement,asOf,live};
 }
 
 export function chartDirection(source: WorkspaceCandle[], minutes: number, history: DirectionBar[]) {

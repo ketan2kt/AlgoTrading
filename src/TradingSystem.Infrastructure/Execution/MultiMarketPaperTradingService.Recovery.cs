@@ -156,7 +156,7 @@ internal sealed partial class MultiMarketPaperTradingService
     private async Task<(SensexEntrySelection Selection, RecoveryWatch? Watch)> SelectRecoveryAsync(
         TradingDbContext db, IServiceProvider services, StrategyPriceBar[] bars, DateOnly day, string source,
         decimal confidence, bool occupied, CancellationToken token, long? streamGeneration = null,
-        SensexContinuationEngine? beforeSignal = null)
+        SensexContinuationEngine? beforeSignal = null, bool canYield = true)
     {
         streamReference = null;
         inputTiming = null;
@@ -228,12 +228,19 @@ internal sealed partial class MultiMarketPaperTradingService
             if (optionsWait != null && waitingFor is { } pending && inputTiming.Waits == 0)
                 RequestClose(pending, null);
             var stockWait = leaders.MissingCloses(lastOpen);
+            if (stockWait != null && history is { Enabled: true })
+                _ = leaders.RecoverClosesAsync(end, history.ReadLeaderClosesAsync, token);
             if (stockWait != null) inputTiming.WaitingOnStocks = leaders.MissingSymbols(lastOpen);
             if (closes[^1] > 0) inputTiming.ReferenceMs ??= Offset();
             if (optionsWait == null) inputTiming.OptionsMs ??= Offset();
             if (stockWait == null) inputTiming.LeadersMs ??= Offset();
             var elapsed = timeProvider.GetUtcNow() - end;
             var expired = elapsed.TotalSeconds >= 4 || inputTiming.Waits >= 25;
+            // Never occupy the serial worker for four seconds just for leaders.
+            // Preserve the original grace period and the exact fallback rules
+            // at its end. A normal wake retries the still-unclaimed minute.
+            if (!expired && stockWait != null && elapsed.TotalSeconds >= 1 && canYield)
+                return Skip("Waiting for final constituent closes; current minute remains eligible.");
             // Notifications are hints, never inputs. Recheck the actual snapshots
             // for subscription changes, invalidations and conflicting final bars.
             if (expired || optionsWait == null && stockWait == null && closes[^1] > 0)
@@ -346,6 +353,17 @@ internal sealed partial class MultiMarketPaperTradingService
             // Rescore the same minute from its untouched pre-signal state.
             evaluator = recoveryEngine = snapshot.CopyBeforeSignal();
             plan = ScoreMinute();
+        }
+        if (plan is null && canYield && confirmation == null && history is { Enabled: true } &&
+            chain.ReadStrikes.Any(k => panel.Prices[k].TakeLast(10).Count(p => p.Valid) < 9) &&
+            timeProvider.GetUtcNow() < end.AddMinutes(1))
+        {
+            // A cold contract can have its final close before its lookback.
+            // Retain the pre-minute state; never revisit a real decision or
+            // use a recovered history row as an opening print.
+            recoveryEngine = snapshot;
+            inputTiming.WaitingForInputs = true;
+            return Skip("Waiting for prior Sensex option candles on the monitored strikes.");
         }
         if (plan is null) return Skip("No qualifying CE or PE option recovery setup on the closed data.");
         if (!panel.Contracts.TryGetValue(plan.Strike * plan.Setup.Side, out var binding) ||

@@ -1,6 +1,14 @@
 # Current handover — 28 December 2026
 
-## Entry data recovery — authorised for deployment after CI, 28 December IST
+## Entry input continuity and chart direction (D20) — authorised after CI
+
+Checks: 1,353 unit and 209 web tests passed. Release web build passed with bundle-size warnings. Final backend contract suite 959/959. Local PostgreSQL FastPositionProtection: first run 24/28 (unpooled connection timeouts and obsolete one-read expectation), then 6/6 focused pooled rerun covering all four failures, momentum, and the new cold-strip test. The Nifty fixture verified three specific late reads only; simulated CE/PE recovery checked at 5 and 10 lots. No real orders, deployment or in-session latency verification.
+
+In D:/AlgoTrading/.worktree-clock30 on 1b284e1. Deploy the exact checked main package after CI. Nifty: a missing reference is not a terminal no-signal; recover only within the original minute. Retry usable but incomplete OI once during the late idle preload, never while submitting. Sensex: backfill older option candles from the verified intraday contract only, retain exact recovered constituent closes for price comparisons, and repair missing leaders independently of the option strip. Preserve the original four-second grace rule while yielding the serial lane. Both: move only observation-only directional thesis writes to a bounded worker, not orders, risk or decision records. Chart: market phase distinguishes short-term moves from aligned trends; label the selected interval, direction and change in strength for live and closed readings. No sizing, stop, exit or trading policy changes.
+
+D19 [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52315565199) completed successfully at 20:03 IST and production version 1b284e1 was verified. D20 has no production or live-session timing evidence. Verify recovered input counts, late subscriptions and signal timing during an authorised market-hours check. Requests cannot restore genuinely missing prices, prior observed ticks or past orders.
+
+## Entry data recovery — deployed, 28 December IST
 
 D19 in D:/AlgoTrading/.worktree-clock30, based on bea517b. Deploy only the exact successful main CI package. Nifty: single-flight prior-session retry after 10/20/40/80 seconds, whole-day Upstox fallback on incomplete Groww history, late reference binding, prefetch through a missing option and one spare pass before the close. Sensex: retry an unpublished required strike only inside the existing two-read allowance with generation, stream and expiry checks. Both: rejoin unexpired close windows after startup and reacquire the feed lease promptly without breaking it. Skip only a fully stored same-source prefix on Nifty startup. No trading, lot, stop, exit or risk-rule changes.
 

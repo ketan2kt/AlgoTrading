@@ -1,4 +1,4 @@
-import {chartDirection,confirmedZones,directionHistory} from './chart-direction';
+import {chartDirection,confirmedZones,directionFrame,directionHistory,summarizeDirection} from './chart-direction';
 import {chartTrendIndicators,closedIndicatorCandles} from './chart-trend-indicators';
 import type {WorkspaceCandle} from './trading-workspace';
 import {FormingMinute,formingDirection,formingZones} from './chart-forming';
@@ -13,6 +13,18 @@ const view=(source:WorkspaceCandle[],minutes=5)=>
   chartDirection(source,minutes,directionHistory(closedIndicatorCandles(source,minutes)));
 
 describe('display-only chart direction',()=>{
+  it.each([true,false])('distinguishes price direction from strength (live=%s)',live=>{
+    const down={time:600,bias:'Bearish' as const,strength:29};
+    const frames=[directionFrame(1,down),directionFrame(5,down),directionFrame(15,{...down,bias:'Sideways'})];
+    const previous={...down,time:300,strength:22};
+    expect(summarizeDirection(frames,5,previous,900,live)).toMatchObject({
+      summary:'Bearish · Short term',side:'Down',strength:29,movement:'Strengthening',live
+    });
+    expect(summarizeDirection(frames,5,{...previous,bias:'Bullish'},900,live).movement).toBe('New bias');
+    expect(summarizeDirection(frames,5,{...previous,time:0},900,live).movement).toBe('');
+    expect(summarizeDirection([frames[0],directionFrame(5,null),frames[2]],5,previous,900,live))
+      .toMatchObject({summary:'Forming',strength:undefined,movement:''});
+  });
   it.each([1,5,15])('updates the partial %im bar, not the closed candles',minutes=>{
     const b=bars(63);
     const originals=structuredClone(b);
@@ -77,7 +89,7 @@ describe('display-only chart direction',()=>{
     const read=view(source,minutes);
     expect(read.frames.map(f=>f.arrow)).toEqual(['↑','↑','↑']);
     expect(read.strength).toBe(100);
-    expect(read.movement).toBe('→ Stable');
+    expect(read.movement).toBe('Steady');
     expect(read.phase).toBe('Bullish · Trend');
     expect(view(bars(60,-1),minutes).phase).toBe('Bearish · Trend');
     expect(view(bars(60,0),minutes)).toMatchObject({phase:'Sideways',strength:0});
@@ -89,7 +101,7 @@ describe('display-only chart direction',()=>{
       b[i]={...b[i],open,close,high:Math.max(open,close),low:Math.min(open,close)};
     }
     expect(view(b).phase).toBe(sign>0?'Bullish · Pullback':'Bearish · Bounce');
-    expect(view(b).movement).toBe('↘ Easing');
+    expect(view(b).movement).toBe('Easing');
   });
   it('does not fill incomplete buckets or carry readings over a gap/session',()=>{
     const source=bars(61);
