@@ -1,0 +1,13 @@
+{
+  "kind": "strategy",
+  "reason": "Retain Nifty's same-side spent-opening OI barrier check and skip a regular afternoon chart entry only on prior follow-through, session alignment, a nearby prior extreme, cost-inclusive approved stop exposure of at least INR 10000 and a confirmed option extension. No strategy family is removed.",
+  "affected": ["nifty"],
+  "baseline": "5bd731a1d2c6d32d739560d9d0e74a7fcb0c4947",
+  "tests": [
+    "tests/TradingSystem.UnitTests/NiftyRangeEntryTests.cs",
+    "tests/TradingSystem.UnitTests/NiftyAfternoonEntryTests.cs",
+    "tests/TradingSystem.ContractTests/EntryPremiumResponseTests.cs"
+  ],
+  "financialStatus": "FAILED",
+  "limitations": "EXP-010 vs local OI: matched the modeled six rejected positions on both paths, not an independent validation. Full regular book negative in 2026 under both assumptions. Only 587 common sessions. No observed tick reconstruction. Stops, sizing, exits, Sensex, automatic live switches and forecasts excluded from this new warning."
+}

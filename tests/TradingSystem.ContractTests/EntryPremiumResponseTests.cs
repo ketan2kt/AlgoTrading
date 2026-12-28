@@ -57,6 +57,45 @@ public class EntryPremiumResponseTests
     }
 
     [Fact]
+    public async Task NiftyAfternoonEvidenceUsesOnePinnedReadAndNoSyntheticCallResponse()
+    {
+        var end = End.AddHours(4);
+        var afternoon = new NiftyAfternoonWindow(end, 1m, 2m, 4, 2);
+        var putWindow = new PremiumResponseWindow(end, 100m, 5, "NSE");
+        foreach (var source in new[] { "Groww", "Upstox" })
+        foreach (var put in new[] { true, false })
+        {
+            var symbol = "NSE-NIFTY-15Dec26-25500-" + (put ? "PE" : "CE");
+            var calls = 0;
+            var candles = Enumerable.Range(0, 6).Select(i => new GrowwHistoricalCandle(
+                $"2026-12-14T14:{9+i:00}:00", 100m, 115m, i == 5 ? 70m : 98m,
+                i == 5 ? 113m : 101m, 12, null)).ToArray();
+            async Task<EntryPremiumResponse.Evidence> Read(GrowwHistoricalCandle[] rows, string feed) =>
+                await EntryPremiumResponse.ReadEvidenceAsync(put ? putWindow : null, afternoon, symbol, source,
+                    (provider, request, _) =>
+                    {
+                        calls++;
+                        Assert.Equal(source, provider);
+                        Assert.Equal(new GrowwHistoricalCandleRequest("NSE", "FNO", symbol,
+                            end.AddMinutes(-6), end, "1minute"), request);
+                        return Task.FromResult(new GrowwHistoricalCandles(rows, 113, 1) { Source = feed });
+                    }, new Clock { Now = end }, null, default);
+
+            var result = await Read(candles.Reverse().ToArray(), source);
+            Assert.Equal(1, calls);
+            Assert.Equal(15m, result.PremiumRise);
+            if (put) Assert.True(result.Response!.Reject);
+            else Assert.Null(result.Response);
+            var missing = await Read([candles[0], candles[^1]], source);
+            Assert.Null(missing.PremiumRise);
+            if (put) Assert.True(missing.Response!.Reject);
+            Assert.Null((await Read(candles, source == "Groww" ? "Upstox" : "Groww")).PremiumRise);
+            Assert.Null((await Read([..candles, candles[1]], source)).PremiumRise);
+            Assert.Null((await Read([candles[0] with { Volume = 0 }, ..candles[1..]], source)).PremiumRise);
+        }
+    }
+
+    [Fact]
     public async Task MissingEvidenceDoesNotSwitchTheFeedOrRejectAnEntry()
     {
         foreach (var history in new[] { Rows("Upstox"), Rows("Groww") with { IntervalInMinutes = 5 },

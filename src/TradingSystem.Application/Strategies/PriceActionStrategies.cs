@@ -351,6 +351,16 @@ public sealed class CompositeTradingStrategy(IReadOnlyList<ITradingStrategy> str
     public StrategyEvaluationResult EvaluateDetailed(StrategyEvaluationContext context)
     {
         var results = strategies.Select(strategy => (strategy, result: strategy.EvaluateDetailed(context))).ToArray();
+        var decision = Select(context, results);
+        if (decision.Signal is null && results.FirstOrDefault(x => x.strategy is OpeningRangeBreakoutStrategy)
+                .result?.SpentOpeningBreak is { } spent)
+            return decision with { SpentOpeningBreak = spent };
+        return decision;
+    }
+
+    private StrategyEvaluationResult Select(StrategyEvaluationContext context,
+        (ITradingStrategy strategy, StrategyEvaluationResult result)[] results)
+    {
         var signals = results.Where(value => value.result.Signal is not null)
             .Select(value => value.result.Signal!).ToArray();
         var directionalGroups = signals.GroupBy(value => value.Direction).ToArray();

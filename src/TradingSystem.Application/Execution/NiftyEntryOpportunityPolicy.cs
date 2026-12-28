@@ -5,6 +5,42 @@ namespace TradingSystem.Application.Execution;
 
 public static class NiftyEntryOpportunityPolicy
 {
+    // Only the distance used by the existing OI wall check. Never move a stop
+    // or apply a rejected opening setup to an unrelated forecast or reversal.
+    public static decimal InterestBarrierDistance(StrategyEvaluationContext context,
+        StrategyEvaluationResult discovery, StrategySignal signal)
+    {
+        var distance = Math.Abs(signal.ProposedEntry - signal.ProposedStopLoss);
+        var atr = context.CurrentPrice * context.AtrPercent / 100m;
+        if (distance <= 0m) distance = atr;
+        var bars = context.RecentCandles;
+        if (signal.StrategyId != NiftyForecastPolicy.Interest || discovery.Signal is not null ||
+            discovery.SpentOpeningBreak != signal.Direction || !context.RelaxedNiftyEntries ||
+            context.CandleIntervalSeconds != 60 || bars.Count < 8 || atr <= 0m ||
+            bars[^1].Close != context.CurrentPrice ||
+            bars[^1].OpenTimeUtc.AddMinutes(1) != context.ObservedAtUtc) return distance;
+
+        var buy = signal.Direction == Direction.Buy;
+        var price = context.CurrentPrice;
+        var opening = buy ? price - context.OpeningRangeLow : context.OpeningRangeHigh - price;
+        var test = bars[^2];
+        if (buy ? price > test.High : price < test.Low)
+        {
+            // A fresh impulse is independent unless it is still testing the
+            // prior six-bar boundary. In that case respect the nearer anchor.
+            var range = bars.TakeLast(8).Take(6);
+            var edge = buy ? range.Max(b => b.High) : range.Min(b => b.Low);
+            var tolerance = atr / 4m;
+            if (buy ? test.Close < edge || test.Low > edge + tolerance
+                    : test.Close > edge || test.High < edge - tolerance) return distance;
+            var retest = (buy ? price - test.Low : test.High - price) + tolerance;
+            return Math.Max(distance, Math.Min(opening, retest));
+        }
+        var trend = buy ? MarketStructureDirection.Bullish : MarketStructureDirection.Bearish;
+        return context.MarketStructure.Direction == trend && NiftyEntryTrialProfile.TechnicalDirection(context, signal.Direction)
+            ? Math.Max(distance, opening) : distance;
+    }
+
     public static StrategyEvaluationResult OfferMomentum(StrategyEvaluationContext context, StrategySignal signal,
         IReadOnlyList<StrategyPriceBar> session, IReadOnlyList<StrategyPriceBar> previous, DateTimeOffset now)
     {

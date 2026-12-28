@@ -78,7 +78,8 @@ public sealed class OpeningRangeBreakoutStrategy(OpeningRangeBreakoutOptions opt
             (bullish ? context.RecentCandles[^2].Close > context.OpeningRangeHigh + buffer
                      : context.RecentCandles[^2].Close < context.OpeningRangeLow - buffer) &&
             NiftyRangeEntry.Exhausted(context, direction))
-            return new(null, ["Opening break already spent at zero timing; wait for a fresh crossing or held retest."]);
+            return new(null, ["Opening break already spent at zero timing; wait for a fresh crossing or held retest."])
+                { SpentOpeningBreak = direction };
         var entry = context.CurrentPrice;
         var stop = bullish ? context.OpeningRangeLow : context.OpeningRangeHigh;
         var risk = Math.Abs(entry - stop);

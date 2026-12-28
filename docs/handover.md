@@ -1,5 +1,15 @@
 # Current handover — 28 December 2026
 
+## Nifty afternoon warning and OI — approved together for main after CI
+
+D16 adds the narrow EXP-010 rule to the OI work below. For Nifty regular chart entries from 13:30 to before 15:00 IST, require the earlier follow-through warning, alignment with today's move, proximity to the previous hour's extreme, cost-inclusive approved risk ≥₹10,000 and premium extension ≥one stop distance before skipping that opportunity. Both CE and PE. OI, forecasts and selective hedges exempt. No changes to exits, risk calculation, lot configuration, Sensex or live switches. Look for NiftyAfternoonExtension and niftyAfternoonWarning diagnostics. A supplemental six-minute read on the selected provider shares the existing 850 ms maximum with premium response and runs alongside quotes. Missing evidence does not trigger this warning. Verify delivery and latency during future authorized operational checks.
+
+Compiled policy matched 396/396 modeled decisions from the existing 587-session study, including the same four PE and two CE skips under both assumptions. These were archived inputs, not a service replay or unseen validation. EXP-010 financial verdict remains FAILED. Filtered backend check (Nifty, PremiumResponse, OptionRiskBudget) passed including 121 contract tests. Ten PostgreSQL cases skipped locally (Docker unavailable). Technical strategy review and validator tests passed. The [read-only receipt](entry-path-reviews/nifty-oi-afternoon-20261228.json) covers 21–24 Dec: six regular entries, zero paths removed. It measures path use, not which entries will pass. Check [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) by release SHA. No operational verification implied.
+
+## Nifty OI entry priority
+
+Base 5bd731a. Pass spent-opening direction from the chart portfolio to Nifty's same-side OI barrier-distance check. No change to the trade stop, exit policy, sizing or Sensex. 225 targeted tests passed. EXP-007 (research/NIFTY_OI_20261228.md in the parent research workspace) covered 587 matched regular dates at ten lots; no baseline winner displaced, seven of eight replacements lost. Financial test FAILED under both price orders, no unseen holdout.
+
 ## Late Nifty futures check — release with dc083de
 
 - [First-stamp CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52260340043) passed. Combine with this correction for one handover. On f95048c at 14:24 IST the Nifty input switched from Groww to Upstox after the one-time +115ms proof check. At +1s Upstox had cash without futures; no dedicated future proof read was recorded. History supplied futures on the +4.494s retry. Decision +4.763s. Sensex was managing a position, not evaluating a fresh entry.

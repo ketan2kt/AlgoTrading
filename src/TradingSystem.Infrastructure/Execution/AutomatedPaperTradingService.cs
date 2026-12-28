@@ -952,9 +952,9 @@ internal sealed partial class AutomatedPaperTradingService(
                 signalId: signal.SignalId, direction: signal.Direction.ToString());
             return;
         }
-        var underlyingRiskDistance = Math.Abs(signal.ProposedEntry - signal.ProposedStopLoss);
-        if (underlyingRiskDistance <= 0m)
-            underlyingRiskDistance = strategyContext.CurrentPrice * strategyContext.AtrPercent / 100m;
+        var underlyingRiskDistance = NiftyEntryOpportunityPolicy.InterestBarrierDistance(strategyContext, discovered, signal);
+        if (signal.StrategyId == NiftyForecastPolicy.Interest)
+            cycleInputs["niftyInterestBarrierDistance"] = underlyingRiskDistance;
         var optionInterest = await OptionOpenInterestEntryContext.EvaluateAsync(db, instrument.Id,
             signal.Direction, strategyContext.CurrentPrice, underlyingRiskDistance, now,
             cancellationToken, relaxedNiftyEntries: true);
@@ -1155,6 +1155,9 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         EntryQuoteAcquisition.Receipt receipt;
         PremiumResponseResult? premiumResponse;
+        var afternoon = NiftyAfternoonEntryPolicy.Prepare(signal.StrategyId, selectedOption.Type,
+            sessionBars, latestCandle.IntervalSeconds, candleDecisionTime);
+        EntryPremiumResponse.Evidence evidence;
         var quoteAgeLimit = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
         try
         {
@@ -1164,13 +1167,14 @@ internal sealed partial class AutomatedPaperTradingService(
             var window = signal.StrategyId.StartsWith("selective-hedge-", StringComparison.Ordinal) ? null :
                 OptionPremiumResponsePolicy.Prepare("nifty", selectedOption.Type, sessionBars,
                     latestCandle.IntervalSeconds, candleDecisionTime);
-            var premiumTask = EntryPremiumResponse.ReadAsync(window,
+            var premiumTask = EntryPremiumResponse.ReadEvidenceAsync(window, afternoon,
                 candidates.Single(c => c.Contract.InstrumentId == selectedOption.InstrumentId).GrowwSymbol,
                 latestCandle.Source, growwGateway, timeProvider,
                 signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc, cancellationToken);
             await Task.WhenAll(quoteTask, premiumTask);
             receipt = await quoteTask;
-            premiumResponse = await premiumTask;
+            evidence = await premiumTask;
+            premiumResponse = evidence.Response;
             if (premiumResponse is not null) cycleInputs["premiumResponse"] = premiumResponse;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
@@ -1314,6 +1318,27 @@ internal sealed partial class AutomatedPaperTradingService(
             maximumLots, pricing.EntryPrice,
             protective.StopLoss, protective.Target);
         var decision = admission.RiskDecision!;
+        if (decision.Approved && afternoon is not null)
+        {
+            var skip = NiftyAfternoonEntryPolicy.Reject(evidence.PremiumRise, pricing.EntryPrice, decision);
+            cycleInputs["niftyAfternoonWarning"] = new
+            {
+                afternoon, evidence.PremiumRise, evidence.Unavailable, decision.RiskAmount,
+                stopDistance = pricing.EntryPrice - decision.FinalStopLoss, skip
+            };
+            if (skip)
+            {
+                const string reason = "Afternoon move near the prior hour's extreme: the premium already rose by at least the stop distance and planned loss including costs is at least ₹10,000.";
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, NiftyAfternoonEntryPolicy.Rejection, [reason],
+                    signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
+                state.Record(NiftyAfternoonEntryPolicy.Rejection, true, reason,
+                    tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol);
+                return;
+            }
+        }
         if (decision.Approved)
         {
             // Store only on the immutable proposal, never on the decision or broker request.

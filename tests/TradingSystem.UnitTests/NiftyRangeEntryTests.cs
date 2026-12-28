@@ -9,6 +9,66 @@ public sealed class NiftyRangeEntryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void OpeningBreakWarningSurvivesOnlyForTheSameOiMove(bool put)
+    {
+        var start = IndexEntrySession.Start(new DateOnly(2026,12,24));
+        var bars = Enumerable.Range(0, 20).Select(i =>
+        {
+            decimal c = 25000m + i * 5m;
+            return new StrategyPriceBar(start.AddMinutes(i), c-4, c+2, c-6, c);
+        }).ToArray();
+        bars[^1] = new(start.AddMinutes(19), 25090, 25092, 25086, 25089);
+        if (put) bars = bars.Select(b => b with {Open=50000-b.Open,Close=50000-b.Close,
+            High=50000-b.Low,Low=50000-b.High}).ToArray();
+        var side = put ? Direction.Sell : Direction.Buy;
+        var price = bars[^1].Close;
+        var ctx = new StrategyEvaluationContext(Guid.NewGuid(),start.AddMinutes(20),price,
+            25030,24970,2,put ? MarketRegime.StrongBearishTrend : MarketRegime.StrongBullishTrend,
+            side,.9m,true,true,null,0)
+        {
+            Vwap=25000,SlowEma=25000,FastEma=price,AtrPercent=800m/price,
+            RecentCandles=bars,RelaxedNiftyEntries=true,
+            MarketStructure=MarketStructureAnalyzer.Analyze(bars)
+        };
+        var portfolio = new CompositeTradingStrategy([new OpeningRangeBreakoutStrategy(new())]);
+        var chart = portfolio.EvaluateDetailed(ctx);
+        Assert.Null(chart.Signal);
+        var oi = new StrategySignal(Guid.NewGuid(),NiftyForecastPolicy.Interest,"test",ctx.InstrumentId,
+            side,SignalEntryType.Market,price,price+(put?8:-8),price+(put?-16:16),2,.9m,ctx.Regime,
+            [],[],ctx.ObservedAtUtc,ctx.ObservedAtUtc.AddMinutes(1));
+        decimal Distance(StrategySignal s) => NiftyEntryOpportunityPolicy.InterestBarrierDistance(ctx,chart,s);
+        Assert.Equal(119m,Distance(oi));
+        Assert.Equal(8m,Distance(oi with { StrategyId=NiftyForecastPolicy.Forecast }));
+        Assert.Equal(8m,Distance(oi with { Direction=put?Direction.Buy:Direction.Sell }));
+        Assert.Equal(8m,NiftyEntryOpportunityPolicy.InterestBarrierDistance(ctx,new(null,[]),oi));
+        Assert.Equal(8m,NiftyEntryOpportunityPolicy.InterestBarrierDistance(ctx,chart with {Signal=oi},oi));
+        OptionOpenInterestStrike[] chain = [new(put ? 24850 : 25150, 10000, 10000)];
+        Assert.True(OptionOpenInterestEntryPolicy.Evaluate(side,price,8,chain,relaxedNiftyEntries:true).Permitted);
+        Assert.False(OptionOpenInterestEntryPolicy.Evaluate(side,price,Distance(oi),chain,relaxedNiftyEntries:true).Permitted);
+
+        // A fresh push still touching the old level uses the nearer test.
+        // Clearing the prior high/low without touching that level is independent.
+        decimal OnPush(bool touched)
+        {
+            var next = bars.ToArray();
+            if (!touched)
+                next[^2] = next[^2] with { Open=put ? 24910 : 25090, High=put ? 24910 : 25092,
+                    Low=put ? 24908 : 25090 };
+            var close = put ? 24905m : 25095m;
+            next[^1] = next[^1] with { Close=close, High=put ? 24914 : 25097, Low=put ? 24903 : 25086 };
+            var pushed = ctx with { CurrentPrice=close,RecentCandles=next,AtrPercent=800m/close };
+            var evaluation = portfolio.EvaluateDetailed(pushed);
+            Assert.Null(evaluation.Signal);
+            return NiftyEntryOpportunityPolicy.InterestBarrierDistance(pushed,evaluation,
+                oi with { ProposedEntry=close, ProposedStopLoss=close+(put?8:-8) });
+        }
+        Assert.Equal(13m,OnPush(true),precision: 8);
+        Assert.Equal(8m,OnPush(false));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void AcceptedFirstBreakCanReachQuoteSelectionWithOriginalBoundaries(bool put)
     {
         var start = IndexEntrySession.Start(new DateOnly(2026,12,24));

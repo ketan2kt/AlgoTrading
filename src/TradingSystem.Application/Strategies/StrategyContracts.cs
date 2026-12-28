@@ -56,7 +56,11 @@ public sealed record MarketStructureSnapshot(
 
 public sealed record StrategyEvaluationResult(
     StrategySignal? Signal,
-    IReadOnlyList<string> FailedConditions);
+    IReadOnlyList<string> FailedConditions)
+{
+    // Decision-local evidence, not another tradable signal.
+    internal Direction? SpentOpeningBreak { get; init; }
+}
 
 public interface ITradingStrategy
 {
