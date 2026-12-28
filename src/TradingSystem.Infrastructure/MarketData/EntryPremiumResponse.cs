@@ -8,7 +8,10 @@ namespace TradingSystem.Infrastructure.MarketData;
 // refresh a quote timestamp, or let an optional read outlive the entry deadline.
 internal static class EntryPremiumResponse
 {
-    internal sealed record Evidence(PremiumResponseResult? Response, decimal? PremiumRise, string? Unavailable);
+    internal sealed record Evidence(PremiumResponseResult? Response, decimal? PremiumRise, string? Unavailable)
+    {
+        internal string? RiseSource { get; init; }
+    }
 
     internal static Task<PremiumResponseResult?> ReadAsync(PremiumResponseWindow? window,
         string? growwSymbol, string source, IGrowwReadOnlyGateway gateway, TimeProvider clock,
@@ -27,17 +30,10 @@ internal static class EntryPremiumResponse
         TimeProvider clock, DateTimeOffset? expiresAt, CancellationToken token) =>
         (await ReadEvidenceAsync(window, null, growwSymbol, source, fetch, clock, expiresAt, token)).Response;
 
-    internal static Task<Evidence> ReadEvidenceAsync(PremiumResponseWindow? window,
-        NiftyAfternoonWindow? afternoon, string? growwSymbol, string source, IGrowwReadOnlyGateway gateway,
-        TimeProvider clock, DateTimeOffset? expiresAt, CancellationToken token) =>
-        ReadEvidenceAsync(window, afternoon, growwSymbol, source,
-            gateway is PaperMarketDataGateway paper ? paper.ReadPremiumHistoryAsync :
-                (_, request, ct) => gateway.GetHistoricalCandlesAsync(request, ct), clock, expiresAt, token);
-
     internal static async Task<Evidence> ReadEvidenceAsync(PremiumResponseWindow? window,
         NiftyAfternoonWindow? afternoon, string? growwSymbol, string source,
         Func<string, GrowwHistoricalCandleRequest, CancellationToken, Task<GrowwHistoricalCandles>> fetch,
-        TimeProvider clock, DateTimeOffset? expiresAt, CancellationToken token)
+        TimeProvider clock, DateTimeOffset? expiresAt, CancellationToken token, TimeSpan? maximumWait = null)
     {
         token.ThrowIfCancellationRequested();
         if (window is null && afternoon is null) return new(null, null, null);
@@ -50,7 +46,7 @@ internal static class EntryPremiumResponse
             return Missing("Missing contract or provider");
 
         var now = clock.GetUtcNow();
-        var budget = TimeSpan.FromMilliseconds(850);
+        var budget = maximumWait ?? TimeSpan.FromMilliseconds(window?.Exchange == "BSE" ? 850 : 200);
         if (expiresAt is { } deadline && deadline - now < budget) budget = deadline - now;
         if (now < end || budget <= TimeSpan.Zero)
             return Missing("Incomplete or expired window");
@@ -71,7 +67,8 @@ internal static class EntryPremiumResponse
                 c.Open, c.High, c.Low, c.Close, c.Volume)).ToArray();
             var response = window?.Measure(bars, source);
             var rise = afternoon?.PremiumRise(bars);
-            return new(response, rise, afternoon != null && rise == null ? "Incomplete premium evidence" : null);
+            return new Evidence(response, rise, afternoon != null && rise == null ? "Incomplete premium evidence" : null)
+                { RiseSource = rise.HasValue ? source : null };
         }
         catch (Exception error) when (!token.IsCancellationRequested &&
             error is GrowwApiException or HttpRequestException or TimeoutException or OperationCanceledException

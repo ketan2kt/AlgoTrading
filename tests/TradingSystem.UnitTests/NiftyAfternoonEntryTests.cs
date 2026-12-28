@@ -75,14 +75,23 @@ public class NiftyAfternoonEntryTests
         Assert.Null(Prepare(bars));
     }
 
-    [Fact]
-    public void RequiresBothExtensionAndApprovedCostInclusiveExposure()
+    [Theory]
+    [InlineData(5)]
+    [InlineData(10)]
+    public void UsesDatedTenLotReferenceWithoutChangingApprovedExposure(int lots)
     {
-        var risk = new RiskDecisionResult(true, 650, 135m, 165m, [], 10000m, 97500m);
-        Assert.True(NiftyAfternoonEntryPolicy.Reject(15m, 150m, risk));
-        Assert.False(NiftyAfternoonEntryPolicy.Reject(null, 150m, risk));
-        Assert.False(NiftyAfternoonEntryPolicy.Reject(14.99m, 150m, risk));
-        Assert.False(NiftyAfternoonEntryPolicy.Reject(15m, 150m, risk with { RiskAmount = 9999.99m }));
-        Assert.False(NiftyAfternoonEntryPolicy.Reject(15m, 150m, risk with { Approved = false }));
+        var sized = OptionRiskBudgetPolicy.Size(150, 135, 65, lots, "NSE");
+        var risk = new RiskDecisionResult(true, sized.Quantity, 135m, 165m, [], sized.PlannedLoss, sized.Quantity * 150m);
+        Assert.Equal(lots == 5, risk.RiskAmount < 10_000m);
+        Assert.Equal(10_009.64m, NiftyAfternoonEntryPolicy.ReferenceLoss(150, 135, 65));
+        Assert.True(NiftyAfternoonEntryPolicy.Reject(15m, 150m, risk, 65));
+        Assert.False(NiftyAfternoonEntryPolicy.Reject(null, 150m, risk, 65));
+        Assert.False(NiftyAfternoonEntryPolicy.Reject(14.99m, 150m, risk, 65));
+        Assert.False(NiftyAfternoonEntryPolicy.Reject(15m, 150m, risk with { FinalStopLoss = 135.05m }, 65));
+        Assert.False(NiftyAfternoonEntryPolicy.Reject(15m, 150m, risk, 50));
+        Assert.False(NiftyAfternoonEntryPolicy.Reject(15m, 150m, risk with { Approved = false }, 65));
+        Assert.Equal(lots * 65, risk.ApprovedQuantity);
+        Assert.Equal(sized.PlannedLoss, risk.RiskAmount);
+        Assert.Equal(135m, risk.FinalStopLoss);
     }
 }

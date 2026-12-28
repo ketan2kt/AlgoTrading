@@ -1,0 +1,13 @@
+{
+  "kind": "strategy",
+  "reason": "Use cost-inclusive exposure at ten dated lots only as the reference for Nifty's afternoon extension check; keep approved lots and admission risk intact. Recover incomplete option history within a shared 200 ms budget. An independent complete window can supply extension only; PE premium response remains on the selected feed. No entry family removed.",
+  "affected": ["nifty"],
+  "baseline": "e485ca47fe1dd92cc21feef925fb98a6023c9c7c",
+  "tests": [
+    "tests/TradingSystem.UnitTests/NiftyAfternoonEntryTests.cs",
+    "tests/TradingSystem.ContractTests/NiftyPremiumResponseRecoveryTests.cs",
+    "tests/TradingSystem.ContractTests/EntryPremiumResponseTests.cs"
+  ],
+  "financialStatus": "UNVERIFIED",
+  "limitations": "Archived EXP-010 decisions agree at 5 and 10 lots on 396 checks per size; these are not new full-engine returns or out-of-sample validation. Prior EXP-010 financial verdict remains FAILED. Simulated feed tests cannot prove live data availability. Sensex, actual sizing, risk controls, stops and exits unchanged."
+}

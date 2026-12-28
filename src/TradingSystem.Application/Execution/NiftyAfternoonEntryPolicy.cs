@@ -35,10 +35,15 @@ public static class NiftyAfternoonEntryPolicy
 {
     public const string Rejection = "NiftyAfternoonExtension";
 
-    // RiskAmount already includes entry and stop fees for the approved whole lots.
-    public static bool Reject(decimal? premiumRise, decimal entry, RiskDecisionResult risk) =>
-        risk is { Approved: true, ApprovedQuantity: > 0, RiskAmount: >= 10_000m, FinalStopLoss: > 0m } &&
-        entry > risk.FinalStopLoss && premiumRise >= entry - risk.FinalStopLoss;
+    // Calibrate the signal to the study's ten lots, including the fixed order
+    // charges. This is not an order quantity or a replacement risk decision.
+    public static decimal ReferenceLoss(decimal entry, decimal stop, int contractLotSize) =>
+        OptionRiskBudgetPolicy.Size(entry, stop, contractLotSize, 10, "NSE").PlannedLoss;
+
+    public static bool Reject(decimal? premiumRise, decimal entry, RiskDecisionResult risk, int contractLotSize) =>
+        risk is { Approved: true, ApprovedQuantity: > 0, FinalStopLoss: > 0m } &&
+        entry > risk.FinalStopLoss && premiumRise >= entry - risk.FinalStopLoss &&
+        ReferenceLoss(entry, risk.FinalStopLoss, contractLotSize) >= 10_000m;
 
     internal static bool Valid(StrategyPriceBar b) => b.Low > 0m &&
         b.Low <= Math.Min(b.Open, b.Close) && b.High >= Math.Max(b.Open, b.Close);

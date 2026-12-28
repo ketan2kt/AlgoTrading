@@ -15,7 +15,8 @@ internal sealed partial class AutomatedPaperTradingService
 
     private async Task<MomentumEntry?> ReadMomentumAsync(TradingDbContext db, IGrowwReadOnlyGateway gateway,
         StrategyEvaluationContext context, StrategyPriceBar[] bars, PeerTurnSessionRanges.Reference ranges,
-        NiftyMomentumPolicy.Reference basis, string source, RebuiltTradeState positions, CancellationToken stopping)
+        NiftyMomentumPolicy.Reference basis, string source, RebuiltTradeState positions,
+        NiftyEntryPremium entryPremium, CancellationToken stopping)
     {
         var end = context.ObservedAtUtc;
         var now = timeProvider.GetUtcNow();
@@ -66,6 +67,8 @@ internal sealed partial class AutomatedPaperTradingService
                     : gateway.GetHistoricalCandlesAsync(req, token)).WaitAsync(token);
             }
             var legs = await Task.WhenAll(Fetch(call.GrowwSymbol!), Fetch(put.GrowwSymbol!));
+            entryPremium.Remember(call.GrowwSymbol!, legs[0]);
+            entryPremium.Remember(put.GrowwSymbol!, legs[1]);
             if (Leg(legs[0], source, end) is not { } ce || Leg(legs[1], source, end) is not { } pe ||
                 timeProvider.GetUtcNow() >= deadline || token.IsCancellationRequested)
                 return Missing("Missing or late matching premiums");

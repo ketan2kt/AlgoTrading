@@ -742,6 +742,7 @@ internal sealed partial class AutomatedPaperTradingService(
         var strategyEvaluation = NiftyEntryOpportunityPolicy.Evaluate(strategyContext,discovered,
             sessionBars,previousBars,now,alternatives);
         Guid? momentumContract = null;
+        using var entryPremium = new NiftyEntryPremium(source, candleDecisionTime, timeProvider, cancellationToken);
         var peerSource = paperDataSource?.GetSource("SENSEX");
         if (tradeState.OpenPositions.Count == 0 && tradeState.TradesToday < 4 &&
             (tradeState.LatestExit is null || tradeState.LatestExit < candleDecisionTime) &&
@@ -753,7 +754,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 cycleInputs["niftyMomentum"] = "Waiting for synchronized reference sessions";
             else if (await ReadMomentumAsync(db, PaperMarketDataGateway.Resolve(scope.ServiceProvider),
                 strategyContext, sessionBars, peerRanges, momentumHistory.Blocks[sessionBars.Length / 5 - 1],
-                source, tradeState, cancellationToken) is { } candidate)
+                source, tradeState, entryPremium, cancellationToken) is { } candidate)
             {
                 var offer = NiftyEntryOpportunityPolicy.OfferMomentum(strategyContext, candidate.Signal,
                     sessionBars, previousBars, timeProvider.GetUtcNow());
@@ -1134,6 +1135,20 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        // Fetch once the dated contract is known. Overlap sizing, persistence,
+        // the order quote and admission rather than serializing a history wait.
+        var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
+        var afternoon = NiftyAfternoonEntryPolicy.Prepare(signal.StrategyId, selectedOption.Type,
+            sessionBars, latestCandle.IntervalSeconds, candleDecisionTime);
+        var responseWindow = signal.StrategyId.StartsWith("selective-hedge-", StringComparison.Ordinal) ? null :
+            OptionPremiumResponsePolicy.Prepare("nifty", selectedOption.Type, sessionBars,
+                latestCandle.IntervalSeconds, candleDecisionTime);
+        var premiumDeadline = signal.Opportunity is { } opportunity && opportunity.ExpiresAtUtc < signal.ExpiresAtUtc
+            ? opportunity.ExpiresAtUtc : signal.ExpiresAtUtc;
+        var premiumTask = entryPremium.ReadAsync(responseWindow, afternoon,
+            candidates.Single(c => c.Contract.InstrumentId == selectedOption.InstrumentId).GrowwSymbol,
+            growwGateway, premiumDeadline);
+
         // Sizing is only required for a new entry. A slow configuration read must
         // never sit in front of position recovery, management or candle evaluation.
         cycleTiming.Enter("EntryLotConfiguration");
@@ -1146,7 +1161,6 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         cycleInputs["configuredLots"] = configuredLots;
         cycleTiming.Enter("EntryQuote");
-        var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
         if (handoff.Retry?.QuoteClaimed != true)
         {
             handoff.Decided();
@@ -1154,28 +1168,12 @@ internal sealed partial class AutomatedPaperTradingService(
             await audit.PersistSignalAsync(signal, cancellationToken);
         }
         EntryQuoteAcquisition.Receipt receipt;
-        PremiumResponseResult? premiumResponse;
-        var afternoon = NiftyAfternoonEntryPolicy.Prepare(signal.StrategyId, selectedOption.Type,
-            sessionBars, latestCandle.IntervalSeconds, candleDecisionTime);
-        EntryPremiumResponse.Evidence evidence;
         var quoteAgeLimit = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
         try
         {
-            var quoteTask = EntryQuoteAcquisition.ReadAsync(growwGateway.GetQuoteAsync, protectionQuotes,
+            receipt = await EntryQuoteAcquisition.ReadAsync(growwGateway.GetQuoteAsync, protectionQuotes,
                 new("NSE", "FNO", selectedOption.TradingSymbol), timeProvider, quoteAgeLimit,
                 signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc, cancellationToken, latestCandle.Source);
-            var window = signal.StrategyId.StartsWith("selective-hedge-", StringComparison.Ordinal) ? null :
-                OptionPremiumResponsePolicy.Prepare("nifty", selectedOption.Type, sessionBars,
-                    latestCandle.IntervalSeconds, candleDecisionTime);
-            var premiumTask = EntryPremiumResponse.ReadEvidenceAsync(window, afternoon,
-                candidates.Single(c => c.Contract.InstrumentId == selectedOption.InstrumentId).GrowwSymbol,
-                latestCandle.Source, growwGateway, timeProvider,
-                signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc, cancellationToken);
-            await Task.WhenAll(quoteTask, premiumTask);
-            receipt = await quoteTask;
-            evidence = await premiumTask;
-            premiumResponse = evidence.Response;
-            if (premiumResponse is not null) cycleInputs["premiumResponse"] = premiumResponse;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
             NiftyQuoteRecovery.Transient(ex))
@@ -1290,6 +1288,16 @@ internal sealed partial class AutomatedPaperTradingService(
                 direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol);
             return;
         }
+        var premiumWait = timeProvider.GetTimestamp();
+        var evidence = await premiumTask;
+        if (responseWindow != null || afternoon != null)
+            cycleInputs["niftyPremiumRead"] = new
+            {
+                source, entryPremium.Reused, entryPremium.Reads, evidence.RiseSource, evidence.Unavailable,
+                waitedMs = timeProvider.GetElapsedTime(premiumWait).TotalMilliseconds
+            };
+        var premiumResponse = evidence.Response;
+        if (premiumResponse is not null) cycleInputs["premiumResponse"] = premiumResponse;
         if (premiumResponse is { Reject: true })
         {
             var reason = premiumResponse.Reason(selectedOption.TradingSymbol);
@@ -1320,15 +1328,18 @@ internal sealed partial class AutomatedPaperTradingService(
         var decision = admission.RiskDecision!;
         if (decision.Approved && afternoon is not null)
         {
-            var skip = NiftyAfternoonEntryPolicy.Reject(evidence.PremiumRise, pricing.EntryPrice, decision);
+            var skip = NiftyAfternoonEntryPolicy.Reject(evidence.PremiumRise, pricing.EntryPrice,
+                decision, selectedOption.LotSize);
             cycleInputs["niftyAfternoonWarning"] = new
             {
-                afternoon, evidence.PremiumRise, evidence.Unavailable, decision.RiskAmount,
+                afternoon, evidence.PremiumRise, evidence.RiseSource, evidence.Unavailable, decision.RiskAmount,
+                tenLotReferenceLoss = NiftyAfternoonEntryPolicy.ReferenceLoss(pricing.EntryPrice,
+                    decision.FinalStopLoss, selectedOption.LotSize),
                 stopDistance = pricing.EntryPrice - decision.FinalStopLoss, skip
             };
             if (skip)
             {
-                const string reason = "Afternoon move near the prior hour's extreme: the premium already rose by at least the stop distance and planned loss including costs is at least ₹10,000.";
+                const string reason = "Afternoon move near the prior hour's extreme: premium already rose by the stop distance and ten-lot reference risk including costs is at least ₹10,000.";
                 await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
                     latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
                     relativeVolume, regime, NiftyAfternoonEntryPolicy.Rejection, [reason],
