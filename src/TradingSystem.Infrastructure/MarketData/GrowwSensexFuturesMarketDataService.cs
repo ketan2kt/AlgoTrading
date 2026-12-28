@@ -286,9 +286,10 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 var request = new GrowwHistoricalCandleRequest(market.Exchange, segment, symbol, from, now, "1minute");
                 // A supplemental Sensex future must not flip the cash/option provider.
                 var pinned = market == TradingMarketCatalog.Sensex ? segment == "FNO" : repair;
-                result = pinned && gateway is PaperMarketDataGateway paper
-                    ? await paper.ReadNativeHistoryAsync(provider, request, token)
-                    : await gateway.GetHistoricalCandlesAsync(request, token);
+                result = gateway is not PaperMarketDataGateway paper
+                    ? await gateway.GetHistoricalCandlesAsync(request, token)
+                    : pinned ? await paper.ReadNativeHistoryAsync(provider, request, token)
+                    : await paper.ReadHistoryAsync(request, scheduledClose: true, token);
             }
             catch (Exception error)
             {

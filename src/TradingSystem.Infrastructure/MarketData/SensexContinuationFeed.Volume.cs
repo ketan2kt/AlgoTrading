@@ -153,6 +153,7 @@ internal sealed partial class SensexContinuationFeed
             }
             if (keys.Length == 0 || reader is not ISensexUnrolledCheck verifier) return;
             var candles = await verifier.ReadUnrolledAsync(keys, end, rows, timeout.Token).WaitAsync(timeout.Token);
+            Binding? conflict = null;
             lock (sync)
             {
                 var now = clock.GetUtcNow();
@@ -175,13 +176,24 @@ internal sealed partial class SensexContinuationFeed
                             book.LastTradeTimeEpochMilliseconds != last ||
                             !decimal.IsInteger(book.Volume.Value) ||
                             !stamp.Corroborates(new(last, book.LastPrice, (long)book.Volume.Value)))
-                        { TraceProof(b,s.LatestTrade >= end ? "NextPrint" : "NewerPrint"); continue; }
+                        {
+                            TraceProof(b, s.LatestTrade >= end ? "NextPrint" : "NewerPrint");
+                            if (s.LatestTrade < end && (conflict == null || lateNeeded.Contains(b.SignedStrike) ||
+                                comparisons.Contains(b.SignedStrike) && !lateNeeded.Contains(conflict.SignedStrike)))
+                                conflict = b;
+                            continue;
+                        }
                         TraceProof(b, "VolumeMatched");
                     }
                     ConfirmTail(s, new(end.AddMinutes(-1), bar, rows[b.Key]), end);
                     TraceProof(b,"Matched");
                 }
             }
+            // Do not use the disputed unrolled row. Race the unchanged stream
+            // against a provider-published minute for this exact contract only.
+            if (conflict != null && reader is ISensexConflictClose final)
+                _ = RepairAsync(end, conflict.SignedStrike, null, final.ReadOptionCloseAsync,
+                    token, conflict, version);
         }
         catch (Exception error)
         {

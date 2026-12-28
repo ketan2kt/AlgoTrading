@@ -92,9 +92,14 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
         return quote;
     }, token);
     public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest request, CancellationToken token) =>
+        ReadHistoryAsync(request, scheduledClose: false, token);
+
+    internal Task<GrowwHistoricalCandles> ReadHistoryAsync(GrowwHistoricalCandleRequest request,
+        bool scheduledClose, CancellationToken token) =>
         ReadAsync(Market(request.GrowwSymbol), async primaryToken =>
             ValidateCurrentHistory(request, await primary.GetHistoricalCandlesAsync(request, primaryToken), clock.GetUtcNow()),
-            async () => ValidateCurrentHistory(request, await backup.GetHistoryAsync(request, token), clock.GetUtcNow()), token);
+            async () => ValidateCurrentHistory(request,
+                await backup.GetHistoryAsync(request, token, scheduledClose: scheduledClose), clock.GetUtcNow()), token);
 
     internal static GrowwHistoricalCandles ValidateCurrentHistory(GrowwHistoricalCandleRequest request,
         GrowwHistoricalCandles history, DateTimeOffset now)

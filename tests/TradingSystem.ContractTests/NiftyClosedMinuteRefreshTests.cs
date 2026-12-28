@@ -5,6 +5,25 @@ namespace TradingSystem.ContractTests;
 
 public sealed class NiftyClosedMinuteRefreshTests
 {
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void LateMarketSwitchCanRecoverAnUnpublishedCloseOnItsOwnScheduledRetry(bool nifty, bool future)
+    {
+        var close = new DateTimeOffset(2026, 12, 28, 13, 49, 0, TimeSpan.FromMinutes(330)).ToUniversalTime();
+        var current = new GrowwHistoricalCandle("2026-12-28T13:48:00", 100, 102, 99, 101, 0, null);
+        bool Read(int fetched, bool worker, params GrowwHistoricalCandle[] rows) =>
+            UpstoxPaperDataClient.NeedsMinuteRefresh(close.AddMilliseconds(fetched), new(rows, null, 1),
+                close.AddMilliseconds(20822), close.AddMilliseconds(20874), close.AddMilliseconds(16740),
+                entryMinute: true, requireVolume: future, niftyPair: nifty, scheduledClose: worker);
+        Assert.True(Read(17707, true));
+        Assert.False(Read(17707, false));
+        Assert.False(Read(20700, true));
+        Assert.Equal(future, Read(17707, true, current));
+        Assert.False(Read(17707, true, current with { Volume = 1 }));
+    }
+
     [Fact]
     public void UnpublishedNiftyPairAt1153GetsFreshReadsWithoutRepeatingRequestsOrRetryingErrors()
     {

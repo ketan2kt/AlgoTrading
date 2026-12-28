@@ -52,7 +52,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
 
     // Same catalog binding as the option socket. Only a closed minute is
     // eligible, never a cached miss or a request made before the boundary.
-    internal async Task<GrowwHistoricalCandle?> ReadOptionCloseAsync(
+    public async Task<GrowwHistoricalCandle?> ReadOptionCloseAsync(
         SensexContinuationFeed.Binding binding, DateTimeOffset end, CancellationToken token)
     {
         var day = Today;
@@ -119,7 +119,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     }
 
     public async Task<GrowwHistoricalCandles> GetHistoryAsync(GrowwHistoricalCandleRequest request, CancellationToken token,
-        bool refreshClose = false)
+        bool refreshClose = false, bool scheduledClose = false)
     {
         if (request.CandleInterval != "1minute" || request.EndUtc <= request.StartUtc || request.EndUtc - request.StartUtc > TimeSpan.FromDays(15))
             throw new InvalidDataException("Paper fallback requires a bounded one-minute history request.");
@@ -145,7 +145,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
                         instrument.Type == InstrumentType.Index ||
                         instrument.Type == InstrumentType.Future && instrument.Exchange == "NSE",
                         requireVolume: instrument.Type == InstrumentType.Future && instrument.Exchange == "NSE",
-                        niftyPair: instrument.Exchange == "NSE"))
+                        niftyPair: instrument.Exchange == "NSE", scheduledClose: scheduledClose))
                 {
                     var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                     var path = day == Today ? $"intraday/{Uri.EscapeDataString(key)}/minutes/1" :
@@ -360,7 +360,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
 
     internal static bool NeedsMinuteRefresh(DateTimeOffset fetched, GrowwHistoricalCandles history,
         DateTimeOffset requestedEnd, DateTimeOffset now, DateTimeOffset? previousRequest = null,
-        bool entryMinute = false, bool requireVolume = false, bool niftyPair = false)
+        bool entryMinute = false, bool requireVolume = false, bool niftyPair = false, bool scheduledClose = false)
     {
         var close = NiftyClosedMinuteRefresh.CloseAt(requestedEnd);
         if (now - fetched >= TimeSpan.FromSeconds(15) || fetched < close) return true;
@@ -384,7 +384,13 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         var continuity = entryMinute && niftyPair && requestedEnd <= now && ms >= 17000 &&
             fetched < close.AddSeconds(2 + 15 * (int)((ms - 2000) / 15000)) &&
             now - fetched >= TimeSpan.FromSeconds(4);
-        return (continuity || now < close.AddSeconds(12) &&
+        // On a mid-minute boot or route change, the bounded minute worker
+        // can spend BOTH attempts after +12s. Do not give it the same stale
+        // payload twice. Share a concurrent refresh; never force an old day,
+        // a complete response or a general history consumer past the TTL.
+        var lateWorker = scheduledClose && entryMinute && requestedEnd <= now &&
+            ms >= 12000 && now < close.AddMinutes(1) && fetched <= requestedEnd.AddSeconds(-1);
+        return (lateWorker || continuity || now < close.AddSeconds(12) &&
             (early || retryDue || repairWindow || now - fetched >= TimeSpan.FromSeconds(4))) &&
             !history.Candles.Any(c =>
                 (!requireVolume || c.Volume > 0) &&

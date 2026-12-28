@@ -105,8 +105,50 @@ public sealed partial class UpstoxIndexStreamingTests
         await stop.CancelAsync();
     }
 
-    private sealed class RetryStrip : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck
+    [Theory]
+    [InlineData(-82000, true)]
+    [InlineData(82400, true)]
+    [InlineData(-82000, false)]
+    [InlineData(82400, false)]
+    public async Task DisputedComparisonUsesOnlyTheExactPublishedCloseAndReservesBothRequiredReads(int strike, bool published)
     {
+        var clock = new Clock { Now = At.AddMilliseconds(55) };
+        var b = Strike(strike);
+        var source = new RetryStrip
+        {
+            CanStamp = (k,_) => k.SignedStrike == strike,
+            Read = (_,_) => new Premium(662,664,652,655.85m,920,0),
+            Final = new(published ? "2026-12-07T11:29:00" : "2026-12-07T11:30:00", 661,664,652,657,930,null)
+        };
+        var feed = new SensexContinuationFeed(clock, source);
+        feed.Track([b, Strike(82200), Strike(-82200)]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var trade = At.AddMilliseconds(-230);
+        feed.Print(b.Key,trade,clock.Now,Book(trade,657m));
+        feed.CheckQuietStrikes(At,stop.Token);
+        Assert.Equal(published ? 657m : 0m,feed.Snapshot(At.AddMinutes(-16),16)!.Prices[strike][^1].Close);
+        feed.RequestBatch(At,null,[strike],stop.Token);
+        clock.Now = At.AddMilliseconds(350);
+        feed.CheckQuietStrikes(At,stop.Token,retry:true);
+        Assert.Equal(strike, Assert.Single(source.Finals));
+        Assert.Equal(published ? "Conflict:Recovered" : "Conflict:Missing",feed.Repairs(At)![strike]);
+        foreach (var required in new[] { 82200, -82200 })
+        {
+            await feed.RepairAsync(At,required,null,source.ReadOptionCloseAsync,stop.Token);
+            Assert.Contains(required, source.Finals);
+        }
+        await stop.CancelAsync();
+    }
+
+    private sealed class RetryStrip : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck, ISensexConflictClose
+    {
+        internal GrowwHistoricalCandle? Final;
+        internal List<int> Finals { get; } = [];
+        public Task<GrowwHistoricalCandle?> ReadOptionCloseAsync(Binding binding, DateTimeOffset end, CancellationToken token)
+        {
+            Finals.Add(binding.SignedStrike);
+            return Task.FromResult(Final);
+        }
         internal List<int[]> Requests { get; } = [];
         internal long? StampEpoch { get; init; }
         internal required Func<Binding, int, bool> CanStamp;

@@ -1,5 +1,14 @@
 # Current handover — 28 December 2026
 
+## Late switch after restart — baseline e41e58a
+
+- [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52252833857) passed on rerun with unchanged tests. [Deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52255057493) succeeded; readiness reported the correct SHA, normal mode and Healthy. At 13:48 only a Sensex completion was recorded. The next worker first reported engine activity after 13:49:07 IST. At 13:49 Nifty took 32.368s and Sensex took 34.065s waiting for the shared Nifty close. This was not a duplicate decision.
+- Groww futures pending; Upstox started +16.740s and retried +20.822s with neither current bar. The 12s cache policy could reuse a missing bar on the worker's own retry until the next continuity read. Let the existing bounded minute reader re-fetch an incomplete current response after a late switch; keep valid bars, coalescing, timestamps, volume checks and routing. No extra timer or change to trading rules.
+- Before this cache change: 13:50–14:00 IST, 11/11 Sensex under 1s, both sides, 100 available strike reads and one missing comparison. Nifty 10/11 under 1s (13:52 switch, 505ms to begin, 1060ms to finish). The Basic plan has one worker: a full process outage has no warm standby. Measure the transition separately from the next consecutive minutes on the [release workflow](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml).
+- At 13:57 Sensex selected 82700 PE at 239ms but a newer stream print contradicted the 82000 PE snapshot. Discard the disputed row. Allow one bounded read of the same contract’s published minute per close, without consuming either required setup repair, delaying selection, replacing the native stream or changing a completed decision.
+
+- 346 targeted tests passed locally, including late cash and futures cache misses, wrong-minute bars, both CE and PE conflicts and preservation of both setup reads. Two PostgreSQL cases require CI. Technical and entry-path checks passed.
+
 ## Restart and Sensex comparison recovery — baseline 7e07fad
 
 - [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52244955829) and [release](https://github.com/ketan2kt/AlgoTrading/actions/runs/52245984864) passed. At 12:47 IST neither stream had ticks, both Upstox preparation probes timed out, and both workers had been processing the prior close. Nifty decision 20.504s, Sensex 28.802s. Next ten minutes all below 1s but five Sensex comparison gaps. 13:07 selection 1.138s, rechecked 82200/82400 calls.

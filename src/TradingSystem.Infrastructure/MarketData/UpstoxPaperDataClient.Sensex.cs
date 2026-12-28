@@ -12,7 +12,7 @@ internal interface ISensexOptionSnapshots
     Task<GrowwQuote?> TradeAsync(Binding binding, CancellationToken token);
 }
 
-internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck
+internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck, ISensexConflictClose
 {
     private bool Verified(Binding b) => Enabled && b.Instrument.Exchange == "BSE" &&
         b.Instrument.TradingSymbol.StartsWith("SENSEX", StringComparison.Ordinal) &&
