@@ -117,6 +117,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
     private void ResetFuture()
     {
         generation++;
+        lastFutureTrade = null;
         Receipts.Reset("future");
         futureWindow.Reset();
         futureKey = null;

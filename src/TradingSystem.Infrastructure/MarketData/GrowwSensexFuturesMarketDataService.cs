@@ -25,7 +25,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     TimeProvider timeProvider,
     ILogger<GrowwSensexFuturesMarketDataService> logger, NativeMinuteTimings timings,
     SensexMinuteCache? minutes = null, NiftyDecisionFeed? nifty = null,
-    TradingEngineEvidenceRecorder? recorder = null, SensexContinuationFeed? optionFeed = null) : BackgroundService
+    TradingEngineEvidenceRecorder? recorder = null, SensexContinuationFeed? optionFeed = null,
+    UpstoxPaperDataClient? minuteReader = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
@@ -34,9 +35,26 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         if (!options.Value.Enabled) return;
         await Task.WhenAll(RunQuotesAsync(stoppingToken),
             RunCloseClockAsync(stoppingToken),
+            RunFutureProofAsync(stoppingToken),
             RunStandbyFutureAsync(stoppingToken),
             RunMinutesAsync(TradingMarketCatalog.Nifty, stoppingToken),
             RunMinutesAsync(TradingMarketCatalog.Sensex, stoppingToken));
+    }
+
+    private async Task RunFutureProofAsync(CancellationToken token)
+    {
+        if (nifty == null || minuteReader == null) return;
+        while (!token.IsCancellationRequested)
+        {
+            var now = timeProvider.GetUtcNow();
+            var end = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(1);
+            await Task.Delay(end.AddMilliseconds(115) - now, timeProvider, token);
+            if (!minuteReader.Enabled ||
+                !MinuteDue(TradingMarketCatalog.Nifty, TimeZoneInfo.ConvertTime(end, IndiaTimeZone), out var closing)
+                || closing) continue;
+            await nifty.RecoverFutureAsync(end, minuteReader.ReadFutureProofAsync, token);
+            nifty.WakeStandby(end);
+        }
     }
 
     // The 15-second route warmer is too late for a sub-second handoff.
@@ -145,7 +163,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             nifty.For("Groww").Pulse();
             optionFeed?.Prime(close, token);
             optionFeed?.CheckQuietStrikes(close, token);
-            foreach (var ms in new[] { 300, 450, 650, 825 })
+            foreach (var ms in new[] { 210, 300, 450, 650, 825 })
             {
                 var wait = close.AddMilliseconds(ms) - timeProvider.GetUtcNow();
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
@@ -158,6 +176,14 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 await recorder.RecordAsync("nifty", "latency", "IndexDelivery", "MinuteBoundary",
                     $"Nifty and Sensex inputs at {close:O}.", timeProvider.GetUtcNow(),
                     nifty.DeliverySnapshot(close, timings), token);
+            // A late verified close can still save this minute. The entry lane
+            // rechecks ownership, position state, readiness and the exact bar.
+            foreach (var ms in new[] { 1050, 1500, 2250, 3250 })
+            {
+                var wait = close.AddMilliseconds(ms) - timeProvider.GetUtcNow();
+                if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
+                nifty.WakeStandby(close);
+            }
         }
     }
 

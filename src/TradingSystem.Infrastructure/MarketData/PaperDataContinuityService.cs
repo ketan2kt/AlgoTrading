@@ -42,12 +42,13 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
                 {
                     // Separate provider clients and DbContexts. A slow Upstox
                     // request must not consume the Groww recovery window.
+                    var onBackup = source.GetSource(market) == "Upstox";
                     var standby = TryWarmAsync(market, true, stoppingToken);
-                    if (source.GetSource(market) == "Upstox")
+                    if (ShouldCheckGroww(onBackup, began))
                     {
                         var primary = TryWarmAsync(market, false, stoppingToken);
                         await Task.WhenAll(standby, primary);
-                        var ready = await primary && source.IsReady(market, "Groww") &&
+                        var ready = onBackup && await primary && source.IsReady(market, "Groww") &&
                             source.GetSource(market) == "Upstox";
                         if (recovery.Observe(ready, clock.GetUtcNow(), await standby))
                         {
@@ -68,6 +69,11 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
             await Task.Delay(NextProbe(market, began, clock.GetUtcNow()), clock, stoppingToken);
         }
     }
+
+    // The active route can change after the final probe. Keep both routes
+    // eligible at the boundary, without extending readiness or forcing failback.
+    internal static bool ShouldCheckGroww(bool onBackup, DateTimeOffset began) =>
+        onBackup || began.Second >= 45;
 
     // Run four bounded checks per minute, not a 15s sleep *after* each
     // several-second request chain. Stagger the two markets and start the

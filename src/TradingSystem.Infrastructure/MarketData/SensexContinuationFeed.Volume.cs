@@ -16,7 +16,15 @@ internal interface ISensexUnrolledCheck
 
 internal sealed partial class SensexContinuationFeed
 {
-    internal readonly record struct TradeStamp(long Epoch, decimal Price, long Total);
+    internal readonly record struct TradeStamp(long Epoch, decimal Price, long Total)
+    {
+        // A seconds-resolution quote may describe the same exchange print as
+        // the millisecond feed. Never accept proximity alone: require the exact
+        // cumulative volume and price of the latest trade in that same second.
+        internal bool Corroborates(TradeStamp stream) => this == stream ||
+            Epoch % 1000 == 0 && stream.Epoch > Epoch && stream.Epoch - Epoch < 1000 &&
+            Price == stream.Price && Total == stream.Total && Total > 0;
+    }
     private sealed record LastMinute(DateTimeOffset Start, Premium Candle, TradeStamp Stamp);
     private DateTimeOffset verifiedEnd;
     private int verified, verifiedReads;
@@ -151,8 +159,18 @@ internal sealed partial class SensexContinuationFeed
                     if (s.Bars.ContainsKey(end.AddMinutes(-1))) { TraceProof(b,"AlreadyClosed"); continue; }
                     if (!candles.TryGetValue(b.Key, out var bar) || !bar.Valid || bar.Volume <= 0)
                     { TraceProof(b,"NoMatch"); continue; }
-                    if (s.LatestTrade.ToUnixTimeMilliseconds() > rows[b.Key].Epoch)
-                    { TraceProof(b,s.LatestTrade >= end ? "NextPrint" : "NewerPrint"); continue; }
+                    var stamp = rows[b.Key];
+                    var last = s.LatestTrade.ToUnixTimeMilliseconds();
+                    if (last > stamp.Epoch)
+                    {
+                        if (s.LatestTrade >= end ||
+                            s.CurrentBook is not { Source: "Upstox", Volume: > 0 and <= long.MaxValue } book ||
+                            book.LastTradeTimeEpochMilliseconds != last ||
+                            !decimal.IsInteger(book.Volume.Value) ||
+                            !stamp.Corroborates(new(last, book.LastPrice, (long)book.Volume.Value)))
+                        { TraceProof(b,s.LatestTrade >= end ? "NextPrint" : "NewerPrint"); continue; }
+                        TraceProof(b, "VolumeMatched");
+                    }
                     ConfirmTail(s, new(end.AddMinutes(-1), bar, rows[b.Key]), end);
                     TraceProof(b,"Matched");
                 }

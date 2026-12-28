@@ -84,7 +84,14 @@ internal sealed partial class NiftyDecisionFeed
                 CheckSensex(now, NiftyClosedMinuteRefresh.CloseAt(now));
             }
             else if (key == CashKey) indexWindow.Add(at, received, price, null);
-            else if (key == futureKey) futureWindow.Add(published ?? at, received, price, cumulative, at);
+            else if (key == futureKey)
+            {
+                if (price > 0 && cumulative is > 0 && at <= (published ?? at) &&
+                    (published ?? at) <= received &&
+                    (lastFutureTrade == null || lastFutureTrade.Value.Epoch <= at.ToUnixTimeMilliseconds()))
+                    lastFutureTrade = new(at.ToUnixTimeMilliseconds(), price, cumulative.Value);
+                futureWindow.Add(published ?? at, received, price, cumulative, at);
+            }
         }
     }
 
@@ -222,6 +229,7 @@ internal sealed partial class NiftyDecisionFeed
                 niftyProbe = routing?.LastProbe("NIFTY", provider),
                 sensexProbe = routing?.LastProbe("SENSEX", provider),
                 wires = Receipts.Take(), groww = primary?.DeliverySnapshot(end),
+                futureRepair = proofEnd == end ? proofStatus : null,
                 niftyHistory = timings?.Read("nifty", routing?.Source ?? "Groww", end),
                 sensexHistory = timings?.Read("sensex", routing?.GetSource("SENSEX") ?? "Groww", end)
             };

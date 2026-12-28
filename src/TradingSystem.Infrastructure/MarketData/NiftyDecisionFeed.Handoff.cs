@@ -21,7 +21,7 @@ internal sealed partial class NiftyDecisionFeed
         var now = clock.GetUtcNow();
         var market = isSensex ? "SENSEX" : "NIFTY";
         var other = current == "Groww" ? "Upstox" : "Groww";
-        if (routing == null || now < end.AddMilliseconds(300) || now >= end.AddSeconds(1) ||
+        if (routing == null || now < end.AddMilliseconds(200) || now >= end.AddSeconds(4) ||
             routing.GetSource(market) != current || !routing.IsReady(market, other)) return null;
         lock (sync)
         {

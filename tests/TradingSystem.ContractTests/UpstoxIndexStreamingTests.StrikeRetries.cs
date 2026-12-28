@@ -11,6 +11,7 @@ public sealed partial class UpstoxIndexStreamingTests
     private sealed class RetryStrip : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck
     {
         internal List<int[]> Requests { get; } = [];
+        internal long? StampEpoch { get; init; }
         internal required Func<Binding, int, bool> CanStamp;
         internal required Func<Binding, int, Premium?> Read;
         public Task<Dictionary<string, TradeStamp>> ReadStampsAsync(Binding[] keys, DateTimeOffset end,
@@ -18,7 +19,7 @@ public sealed partial class UpstoxIndexStreamingTests
         {
             Requests.Add(keys.Select(b => b.SignedStrike).ToArray());
             return Task.FromResult(keys.Where(b => CanStamp(b,Requests.Count)).ToDictionary(b => b.Key,
-                _ => new TradeStamp(end.AddMilliseconds(-500 + Requests.Count).ToUnixTimeMilliseconds(),655.85m,9400)));
+                _ => new TradeStamp(StampEpoch ?? end.AddMilliseconds(-500 + Requests.Count).ToUnixTimeMilliseconds(),655.85m,9400)));
         }
 
         public Task<Dictionary<string, Premium>> ReadUnrolledAsync(Binding[] keys, DateTimeOffset end,

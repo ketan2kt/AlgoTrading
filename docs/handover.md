@@ -1,4 +1,10 @@
-# Current handover — 24 December 2026
+# Current handover — 28 December 2026
+
+## Closed-minute delivery and handoff — baseline 46f8281
+
+- Through 12:03 IST, 30/165 Nifty signals exceeded 1s. All 30 one-second snapshots showed both futures missing and Groww readiness expired. Sensex had 8/157 slow selections, each with an option recheck. No change to signal rules, volume requirements, execution or risk controls.
+- Keep Groww preflight on the last probe even when it is currently primary. Recheck a complete fresh alternate from +200ms through a bounded late window. Nifty can verify an exact futures close via the Upstox quote service independently of delayed historical bars. Sensex bracketed closes can reconcile a whole-second timestamp with the same millisecond trade only with exact price and total volume.
+- Local targeted suite: 322 passed, two PostgreSQL tests require CI. Entry-path check passed. Verify the [CI package](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) and [release](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) before sampling complete post-restart closes, missing minutes, closeToSignalMs, futureRepair, standby readiness, and signed Sensex strikes. Do not count warm-up, incomplete inputs or a dispatch as successful operational verification.
 
 ## Earlier regular entries — baseline 9df4a94
 
