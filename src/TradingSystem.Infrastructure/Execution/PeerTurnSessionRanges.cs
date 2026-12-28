@@ -17,21 +17,9 @@ internal sealed partial class PeerTurnSessionRanges(IServiceScopeFactory scopes,
 {
     internal sealed record Reference(DateTimeOffset Open, Guid Nifty, Guid Sensex,
         decimal NiftyRange,decimal SensexRange);
-    private readonly object sync = new();
-    private Task<Reference?>? pending;
-    private DateTimeOffset attempted, key;
-    internal Reference? Get(DateTimeOffset open)
-    {
-        lock (sync)
-        {
-            if (key == open && pending is { IsCompletedSuccessfully:true, Result: {} found }) return found;
-            if (pending is { IsCompleted:false } || key == open && clock.GetUtcNow()-attempted < TimeSpan.FromMinutes(10)) return null;
-            key=open;
-            attempted=clock.GetUtcNow();
-            pending=Task.Run(()=>LoadAsync(open,lifetime.ApplicationStopping), CancellationToken.None);
-            return null;
-        }
-    }
+    private readonly EntryReferenceCache<DateTimeOffset, Reference> cache = new(clock);
+    internal Reference? Get(DateTimeOffset open) =>
+        cache.Get(open, () => LoadAsync(open, lifetime.ApplicationStopping));
 
     private async Task<Reference?> LoadAsync(DateTimeOffset open,CancellationToken stopping)
     {
@@ -73,21 +61,10 @@ internal sealed partial class PeerTurnSessionRanges(IServiceScopeFactory scopes,
                         var inst=instruments[symbols[j]];
                         if(string.IsNullOrWhiteSpace(inst.GrowwSymbol))return null;
                         var req=new GrowwHistoricalCandleRequest(inst.Exchange,"CASH",inst.GrowwSymbol,from,until,"1minute");
-                        GrowwHistoricalCandles history;
-                        try {history=await primary.GetHistoricalCandlesAsync(req,token);}
-                        catch(Exception) when (!token.IsCancellationRequested && backup?.Enabled==true)
-                        {history=await backup.GetHistoryAsync(req,token);}
-                        if(history.IntervalInMinutes!=1)continue;
-                        foreach(var group in history.Candles.Select(c=>(At:GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp),Bar:c))
-                            .Where(x=>x.At>=from && x.At<=until && x.At<open && IndexEntrySession.Regular(x.At))
-                            .GroupBy(x=>DateOnly.FromDateTime(x.At.UtcDateTime)))
-                        {
-                            var bars=group.Distinct().OrderBy(x=>x.At).ToArray();
-                            if(bars.Length!=375 || bars.Where((x,k)=>x.At!=IndexEntrySession.Start(group.Key).AddMinutes(k) ||
-                                x.Bar.Low<=0 || x.Bar.High<x.Bar.Low).Any())continue;
-                            var range=bars.Max(x=>x.Bar.High)-bars.Min(x=>x.Bar.Low);
-                            if(range>0)daily[j][group.Key]=range;
-                        }
+                        var recovered = await EntryReferenceRecovery.WeekAsync(req, primary.GetHistoricalCandlesAsync,
+                            backup?.Enabled == true ? (r, ct) => backup.GetHistoryAsync(r, ct) : null, token);
+                        foreach (var (day, bars) in recovered)
+                            daily[j][day] = bars.Max(b => b.High) - bars.Min(b => b.Low);
                     }
                     dates=Common();
                     if(dates.Length==20 && IndexEntrySession.Start(dates[^1])>=from)break;

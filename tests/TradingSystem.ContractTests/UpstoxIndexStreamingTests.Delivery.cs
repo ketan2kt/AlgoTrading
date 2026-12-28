@@ -36,6 +36,7 @@ public sealed partial class UpstoxIndexStreamingTests
         Assert.Single(socket.Sent);
     }
 
+    private static readonly int[] HandoffDelays = [200, 300, 500, 1000];
     [Theory]
     [InlineData(2, true)]
     [InlineData(31, false)]
@@ -51,10 +52,28 @@ public sealed partial class UpstoxIndexStreamingTests
         }, clock, default);
         Assert.Equal(expected,acquired);
         Assert.Equal(Math.Min(31,conflicts+1),calls);
-        Assert.All(clock.Delays,d => Assert.Equal(TimeSpan.FromSeconds(2), d));
+        Assert.Equal(HandoffDelays.Take(Math.Min(4, conflicts)),
+            clock.Delays.Take(4).Select(d => (int)d.TotalMilliseconds));
+        Assert.All(clock.Delays.Skip(4), d => Assert.Equal(TimeSpan.FromSeconds(2), d));
         await Assert.ThrowsAsync<Azure.RequestFailedException>(() =>
             LivePriceStreamLease.AcquireDuringHandoffAsync(_ => throw new Azure.RequestFailedException(403,"denied"),
                 clock,default));
+    }
+
+    [Theory]
+    [InlineData(0, 1000, true)]
+    [InlineData(915, 1000, true)]
+    [InlineData(1000, 1000, false)]
+    [InlineData(2000, 3250, true)]
+    [InlineData(3250, 3250, false)]
+    [InlineData(57600, 3250, false)]
+    public void RestartRejoinsOnlyUnexpiredBoundaryOnce(int milliseconds, int limit, bool current)
+    {
+        var now = At.AddMilliseconds(milliseconds);
+        var initial = GrowwSensexFuturesMarketDataService.NextBoundary(now, default, limit);
+        Assert.Equal(current ? At : At.AddMinutes(1), initial);
+        Assert.Equal(initial.AddMinutes(1),
+            GrowwSensexFuturesMarketDataService.NextBoundary(initial.AddMilliseconds(200), initial, limit));
     }
 
     [Fact]

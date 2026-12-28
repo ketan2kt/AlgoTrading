@@ -57,8 +57,11 @@ public sealed partial class FastPositionProtectionTests
         CheckRecoveryAsync([(1, "failedSave"), (-1, "failedSave")]);
 
     [DockerFact]
-    public Task SensexRecoveryWaitsForComparisonBarsOnBothSides() =>
-        CheckRecoveryAsync([(1, "waitComparison"), (-1, "waitComparison")]);
+    public async Task SensexRecoveryWaitsForComparisonBarsOnBothSides()
+    {
+        foreach (var lots in new[] { 5, 10 })
+            await CheckRecoveryAsync([(1, "waitComparison"), (-1, "waitComparison")], lots);
+    }
 
     [DockerFact]
     public Task SensexRecoveryCreatesOnlyTheReboundedContractInTheRegularLedger() =>
@@ -76,7 +79,7 @@ public sealed partial class FastPositionProtectionTests
         (1, "waitPreferred"), (-1, "waitPreferred"),
         (1, "killDuringWatch"), (-1, "killDuringWatch") });
 
-    private static async Task CheckRecoveryAsync((int Side, string Scenario)[] scenarios)
+    private static async Task CheckRecoveryAsync((int Side, string Scenario)[] scenarios, int lots = 10)
     {
         foreach (var (side, scenario) in scenarios)
         {
@@ -105,6 +108,7 @@ public sealed partial class FastPositionProtectionTests
                     new("2026-12-18T09:45:00", 90000, 90001, 89999, 90000, 0, null)], idx, 1));
             }
             await using var f = await Fixture.CreateAsync(history: Repair);
+            f.Lots.Read = _ => Task.FromResult(new TradingLotConfiguration(lots, lots));
             var route = f.Services.GetRequiredService<PaperDataSource>();
             await using var scope = f.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
@@ -373,6 +377,7 @@ public sealed partial class FastPositionProtectionTests
             Assert.True(positions.Count > 0, $"{scenario} {side}: " + string.Join(", ", outcomes));
             if (scenario is "final" or "quote") Assert.Single(outcomes, o => o == "RecoveryFeedRecheck");
             var p = Assert.Single(positions);
+            Assert.Equal(20 * lots, p.Quantity);
             Assert.Equal(SensexContinuationEngine.Strategy, p.Strategy);
             Assert.Equal(target.Instrument.Id, p.ExecutionInstrumentId);
             Assert.Equal(1597.05m, p.EntryPrice);

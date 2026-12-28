@@ -8,6 +8,47 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     [Theory]
+    [InlineData(82200, "later")]
+    [InlineData(-82200, "later")]
+    [InlineData(-82200, "stream")]
+    [InlineData(82200, "switch")]
+    [InlineData(82200, "budget")]
+    [InlineData(-82200, "expired")]
+    public async Task UnpublishedFinalCanUseOnlyTheSpareNativeSlot(int strike, string scenario)
+    {
+        var clock = new FastClock { Now = At.AddMilliseconds(120) };
+        var feed = new SensexContinuationFeed(clock);
+        var b = Strike(strike);
+        var other = Strike(-strike);
+        feed.Track([b, other]);
+        var open = At.AddMinutes(-16);
+        var panel = feed.Snapshot(open, 16)!;
+        var start = At.AddMinutes(-1);
+        var stamp = start.ToOffset(TimeSpan.FromMinutes(330)).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+        int calls = 0;
+        GrowwHistoricalCandle bar = new(stamp, 100, 105, 99, 103, 150, 800);
+        Task<GrowwHistoricalCandle?> Fetch(SensexContinuationFeed.Binding key, DateTimeOffset end, CancellationToken token)
+        {
+            calls++;
+            if (calls == 1)
+            {
+                if (scenario == "switch") { feed.Track([]); feed.Track([b, other]); }
+                if (scenario == "stream") feed.Bar(b.Key, start, clock.Now, new(100,105,99,102,120,0));
+                if (scenario == "expired") clock.Now = At.AddSeconds(1);
+                return Task.FromResult<GrowwHistoricalCandle?>(null);
+            }
+            return Task.FromResult<GrowwHistoricalCandle?>(bar);
+        }
+        if (scenario == "budget")
+            await feed.RepairAsync(At, -strike, panel, (_,_,_) => Task.FromResult<GrowwHistoricalCandle?>(bar), default);
+        await feed.RepairAsync(At, strike, panel, Fetch, default);
+        await feed.RepairAsync(At, strike, panel, Fetch, default);
+        Assert.Equal(scenario == "later" ? 2 : 1, calls);
+        Assert.Equal(scenario == "later" ? 103 : scenario == "stream" ? 102 : 0,
+            feed.Snapshot(open, 16)!.Prices[strike][^1].Close);
+    }
+
+    [Theory]
     [InlineData(true, "commitFirst")]
     [InlineData(false, "commitFirst")]
     [InlineData(true, "streamFirst")]

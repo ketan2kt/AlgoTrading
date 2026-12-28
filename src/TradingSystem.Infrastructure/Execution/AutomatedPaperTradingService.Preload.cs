@@ -62,19 +62,30 @@ internal sealed partial class AutomatedPaperTradingService
         return new(selectedOption, afternoon, responseWindow, read);
     }
 
-    private sealed record ForecastWarm(NiftyOptionWindow Window, Task Work);
-    private ForecastSeed? nextForecast;
+    // The reference loaders may still be running at the close. Retain only
+    // closed data and bind the exact session reference on an idle heartbeat.
+    private sealed record PendingForecast(string Source, DateTimeOffset End, StrategyPriceBar[] Bars,
+        Candle[] Futures, int Forecasts);
+    private sealed record ForecastWarm(NiftyOptionWindow Window, Task Work, int Pass);
+    private PendingForecast? nextForecast;
     private ForecastWarm? forecastWarm;
 
     // Called only on an idle heartbeat after a completed decision. No new
     // service, polling loop, order-capable context or cross-session storage.
     internal Task? WarmNextForecast(ForecastSeed seed, string source, CancellationToken stopping)
     {
-        if (seed.Source != source || !NiftyOptionWindow.CanPreload(seed.End, timeProvider.GetUtcNow()) ||
-            forecastWarm?.Work.IsCompleted == false) return null;
-        nextForecast = null;
-        var window = new NiftyOptionWindow(source, seed.End, 13, timeProvider);
-        forecastWarm = new(window, Task.Run(() => WarmAsync(), CancellationToken.None));
+        var now = timeProvider.GetUtcNow();
+        if (seed.Source != source || stopping.IsCancellationRequested || forecastWarm?.Work.IsCompleted == false)
+            return null;
+        var prior = forecastWarm?.Window.Matches(source, seed.End, 13) == true ? forecastWarm : null;
+        // One late pass for a missed heartbeat, delayed references, or an incomplete
+        // preload. Keep good legs and finish before the next close. Never retry a throttle.
+        var late = now >= seed.End.AddSeconds(40) && now < seed.End.AddSeconds(50);
+        if (prior != null && (!late || prior.Pass >= 2 || !prior.Window.CanRecover)) return null;
+        if (!late && !NiftyOptionWindow.CanPreload(seed.End, now)) return null;
+        var window = prior?.Window ?? new NiftyOptionWindow(source, seed.End, 13, timeProvider);
+        window.Incomplete = true;
+        forecastWarm = new(window, Task.Run(() => WarmAsync(), CancellationToken.None), late ? 2 : 1);
         return forecastWarm.Work;
 
         async Task WarmAsync()
@@ -82,23 +93,30 @@ internal sealed partial class AutomatedPaperTradingService
             try
             {
                 var start = timeProvider.GetUtcNow();
-                if (!NiftyOptionWindow.CanPreload(seed.End, start) || source != DataSource) return;
-                using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(12), timeProvider);
+                var remaining = seed.End.AddSeconds(56) - start;
+                if (remaining <= TimeSpan.Zero || start < seed.End.AddSeconds(6) || source != DataSource) return;
+                using var timer = new CancellationTokenSource(remaining < TimeSpan.FromSeconds(12)
+                    ? remaining : TimeSpan.FromSeconds(12), timeProvider);
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopping, timer.Token);
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
                 var gateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
+                window.Incomplete = false;
                 await ReadForecastInputsAsync(db, gateway, seed, window, true, limit.Token);
-                if (!window.CanRecover) return;
+                if (late || !window.CanRecover) return;
                 // A delayed peer or strike must not leave every later wing
                 // cold. Retry once while idle, reusing successful legs.
                 await Task.Delay(TimeSpan.FromSeconds(1), timeProvider, limit.Token);
                 if (source == DataSource && NiftyOptionWindow.CanPreload(seed.End, timeProvider.GetUtcNow()))
+                {
+                    window.Incomplete = false;
                     await ReadForecastInputsAsync(db, gateway, seed, window, true, limit.Token);
+                }
             }
             catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
             catch (Exception e)
             {
+                window.Incomplete = true;
                 var failure = e.GetType().Name;
                 PreloadMiss(logger, failure);
             }

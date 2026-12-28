@@ -14,6 +14,31 @@ namespace TradingSystem.IntegrationTests;
 
 public sealed partial class FastPositionProtectionTests
 {
+    [DockerFact]
+    public async Task RestartUsesOnlyCompleteSameProviderCashSessions()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await using var scope = f.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var start = IndexEntrySession.Start(new DateOnly(2026, 12, 14));
+        var id = Guid.NewGuid();
+        db.Instruments.Add(new(id, "NSE", "NIFTY", InstrumentSegment.Cash, InstrumentType.Index, start));
+        Candle Bar(int d, int i, string provider = "Groww") => new(Guid.NewGuid(), id,
+            start.AddDays(d).AddMinutes(i), 60, 100, 105, 90, 100, 0, provider);
+        for (var d = -7; d <= -3; d++)
+            for (var i = 0; i < 375; i++)
+                if (d != -4 || i != 374) db.Candles.Add(Bar(d, i));
+        db.Candles.Add(Bar(-4, 374, "Upstox"));
+        await db.SaveChangesAsync();
+        Task<DateTimeOffset> From(string source) =>
+            GrowwSensexFuturesMarketDataService.FirstMissingCashAsync(db, id, source, start, default);
+        Assert.Equal(start.AddDays(-4), await From("Groww"));
+        Assert.Equal(start.AddDays(-7), await From("Upstox"));
+        db.Candles.Add(Bar(-4, 374));
+        await db.SaveChangesAsync();
+        Assert.Equal(start, await From("Groww"));
+    }
+
     private static Instrument NiftyTestOption(DateTimeOffset at, DateOnly expiry, int strike, bool call)
     {
         var symbol = $"NIFTY{strike}{(call ? "CE" : "PE")}";
@@ -121,7 +146,7 @@ public sealed partial class FastPositionProtectionTests
                 row.GetProperty("e").GetInt32(), strike, chain))!;
             var replies = new Dictionary<string, GrowwHistoricalCandles>();
             int reads = 0, faults = 0, otherLegReads = 0;
-            int misses = index == 1 ? 2 : 1;
+            int misses = index == 1 ? 4 : 1;
             Task<GrowwHistoricalCandles> Fetch(GrowwHistoricalCandleRequest req, CancellationToken token)
             {
                 Interlocked.Increment(ref reads);
@@ -176,6 +201,18 @@ public sealed partial class FastPositionProtectionTests
             Assert.NotNull(work);
             await work.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.True(reads >= 3);
+            if (index == 1)
+            {
+                Assert.Equal(misses, faults);
+                Assert.Null(f.Nifty.WarmNextForecast(seed, "Groww", default));
+                f.Clock.Now = end.AddSeconds(41);
+                var firstPass = reads;
+                var retry = f.Nifty.WarmNextForecast(seed, "Groww", default);
+                Assert.NotNull(retry);
+                await retry.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(firstPass + 1, reads);
+                Assert.Null(f.Nifty.WarmNextForecast(seed, "Groww", default));
+            }
             Assert.Equal(misses + 1, faults);
             if (index == 1) Assert.Equal(1, otherLegReads);
             var before = reads;

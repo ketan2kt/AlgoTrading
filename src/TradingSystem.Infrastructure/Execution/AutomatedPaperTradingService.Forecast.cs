@@ -119,6 +119,7 @@ internal sealed partial class AutomatedPaperTradingService
             (!inventory && forecasts >= 1)) return null;
 
         Guid ce = default, pe = default;
+        var incomplete = false;
         foreach (int wing in new[] { 0, -1, 1, -2, 2 })
         {
             if (!inventory && Math.Abs(wing) > 1) break;
@@ -137,12 +138,19 @@ internal sealed partial class AutomatedPaperTradingService
                 window.ReadAsync(gateway, pair[1].Id, pair[1].GrowwSymbol!, inventory, token));
             for (int i = 0; i < 2; i++)
                 if (legs[i] is not { } leg || !AddForecastBars(chain, leg, source, end, wing, i == 0))
-                    return MissingInput("Inconsistent or missing option history");
+                {
+                    if (!preparing || window.Throttled)
+                        return MissingInput("Inconsistent or missing option history");
+                    // One late strike must not leave all following pairs cold.
+                    // Never score this partial chain, even during preparation.
+                    incomplete = true;
+                }
             if (wing != 0) continue;
             ce = pair[0].Id;
             pe = pair[1].Id;
-            if (inventory && !HasAtmInterest(chain)) break;
+            if (inventory && !incomplete && !HasAtmInterest(chain)) break;
         }
+        if (incomplete) return MissingInput("Inconsistent or missing option history");
         return new(input, ce, pe, expiry, peerSource);
 
         ForecastInputs? MissingInput(string reason)

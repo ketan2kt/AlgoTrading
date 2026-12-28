@@ -1,0 +1,15 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "affected": ["nifty", "sensex"],
+  "baseline": "bea517b0f576388bb8ba1f2e4439c64d6ce0ca0c",
+  "reason": "Restore complete prior sessions without stitching partial days, let late references and missing option legs recover before Nifty scoring, reuse only an unspent Sensex final read, and join unexpired close windows on process restart. No change to decision criteria with identical inputs, contract selection, confidence rules, session hours, sizing, exits, stops, protection, risk checks, ownership requirement or order submission.",
+  "limitations": "Availability can change which minutes are evaluable. Local broker fixtures and loopback PostgreSQL do not measure production latency. The single website process cannot evaluate during an actual outage. No missed entry is replayed after expiry.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/NiftyMomentumInputTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.CloseLatency.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Delivery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyPreload.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ]
+}

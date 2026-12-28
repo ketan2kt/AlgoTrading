@@ -1,5 +1,11 @@
 # Current handover — 28 December 2026
 
+## Entry data recovery — authorised for deployment after CI, 28 December IST
+
+D19 in D:/AlgoTrading/.worktree-clock30, based on bea517b. Deploy only the exact successful main CI package. Nifty: single-flight prior-session retry after 10/20/40/80 seconds, whole-day Upstox fallback on incomplete Groww history, late reference binding, prefetch through a missing option and one spare pass before the close. Sensex: retry an unpublished required strike only inside the existing two-read allowance with generation, stream and expiry checks. Both: rejoin unexpired close windows after startup and reacquire the feed lease promptly without breaking it. Skip only a fully stored same-source prefix on Nifty startup. No trading, lot, stop, exit or risk-rule changes.
+
+Checks passed: 1,353 unit, 937 contract plus 30 focused contract checks (overlap, including a new retry clock test), 12 loopback PostgreSQL integration checks plus three focused reruns with the harder missing-leg case. CE/PE on both indexes at 5 and 10 lots. Technical reviews passed, including path retention for 21–24 Dec (Nifty 6/6, Sensex 2/2). Local tests only; no actual broker orders or production timing checks. A single worker cannot process during downtime, and missing broker data can still exceed the original time limits. Verify first post-start decisions, Nifty reference readiness, option cache misses and Sensex strike timing on the next authorised session check.
+
 ## Nifty entry candle preparation and recovery — authorised for main after CI
 
 D18 is in D:/AlgoTrading/.worktree-clock30, based on 1bb3304. New flat-position entries start the selected contract's six closed minutes before OI/admission, consuming that same task later. Hedge and handoff paths retain their original timing. At eligible momentum checkpoints the matched ATM read overlaps chart preparation (550 ms read limit); an incomplete peer can be rechecked. Forecast/OI prepares the prior window while idle, then revalidates inputs at decision. Retry missing/late history on the selected provider without reusing a cached miss, mixing feeds or re-submitting. Remaining foreground forecast allowance subtracts time waiting for momentum from 700 ms; not a full-cycle guarantee. No Sensex, trading-policy, sizing, stop, exit or risk changes.

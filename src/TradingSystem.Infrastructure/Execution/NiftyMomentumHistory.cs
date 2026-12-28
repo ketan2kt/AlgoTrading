@@ -16,27 +16,11 @@ namespace TradingSystem.Infrastructure.Execution;
 internal sealed partial class NiftyMomentumHistory(IServiceScopeFactory scopes, TimeProvider clock,
     IHostApplicationLifetime lifetime, ILogger<NiftyMomentumHistory> logger)
 {
-    private readonly object sync = new();
     internal sealed record Snapshot(NiftyMomentumPolicy.Reference[] Blocks, NiftyForecastDay[] PriorDays);
-    private Task<Snapshot?>? pending;
-    private DateTimeOffset session, attempted;
-    private Guid instrument;
+    private readonly EntryReferenceCache<(DateTimeOffset, Guid), Snapshot> cache = new(clock);
 
-    internal Snapshot? Get(DateTimeOffset open, Guid id)
-    {
-        lock (sync)
-        {
-            var same = open == session && id == instrument;
-            if (same && pending is { IsCompletedSuccessfully: true, Result: { } result }) return result;
-            if (pending is { IsCompleted: false } || same && clock.GetUtcNow() - attempted < TimeSpan.FromMinutes(30))
-                return null;
-            session = open;
-            instrument = id;
-            attempted = clock.GetUtcNow();
-            pending = Task.Run(() => LoadAsync(open, id), CancellationToken.None);
-            return null;
-        }
-    }
+    internal Snapshot? Get(DateTimeOffset open, Guid id) =>
+        cache.Get((open, id), () => LoadAsync(open, id));
 
     private async Task<Snapshot?> LoadAsync(DateTimeOffset open, Guid id)
     {
@@ -68,14 +52,9 @@ internal sealed partial class NiftyMomentumHistory(IServiceScopeFactory scopes, 
                     var from = open.AddDays(-7 * (week + 1));
                     var until = from.AddDays(7).AddMinutes(-1);
                     var req = new GrowwHistoricalCandleRequest("NSE", "CASH", symbol, from, until, "1minute");
-                    GrowwHistoricalCandles data;
-                    try { data = await gateway.GetHistoricalCandlesAsync(req, token); }
-                    catch (Exception) when (!token.IsCancellationRequested && backup?.Enabled == true)
-                    { data = await backup.GetHistoryAsync(req, token); }
-                    if (data.IntervalInMinutes == 1)
-                        Merge(days, data.Candles.Select(c => new StrategyPriceBar(
-                            GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp),
-                            c.Open, c.High, c.Low, c.Close)), open);
+                    var recovered = await EntryReferenceRecovery.WeekAsync(req, gateway.GetHistoricalCandlesAsync,
+                        backup?.Enabled == true ? (r, ct) => backup.GetHistoryAsync(r, ct) : null, token);
+                    foreach (var (day, bars) in recovered) days.TryAdd(day, bars);
                     if (days.Count >= 40 && IndexEntrySession.Start(days.Keys.Reverse().ElementAt(39)) >= from) break;
                 }
             }

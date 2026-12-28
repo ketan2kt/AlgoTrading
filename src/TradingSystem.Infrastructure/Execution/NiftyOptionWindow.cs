@@ -13,6 +13,7 @@ internal sealed class NiftyOptionWindow(string source, DateTimeOffset end, int m
     private volatile bool backoff;
     internal bool Incomplete { get; set; }
     internal bool CanRecover => Incomplete && !backoff;
+    internal bool Throttled => backoff;
     internal object Metrics => new { source, end, minutes, reads, hits, repairs, backoff };
     internal int Hits => hits;
     internal static bool CanPreload(DateTimeOffset end, DateTimeOffset now) =>

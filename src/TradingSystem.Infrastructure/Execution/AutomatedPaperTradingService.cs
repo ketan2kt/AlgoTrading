@@ -507,8 +507,11 @@ internal sealed partial class AutomatedPaperTradingService(
             marketOptions.Value.CandleIntervalSeconds, timeProvider.GetUtcNow()))
         {
             if (tradeState.OpenPositions.Count == 0 && nextForecast is { } seed &&
-                seed.End == lastEvaluatedCandleUtc?.AddMinutes(1))
-                _ = WarmNextForecast(seed, selectedSource, cancellationToken);
+                seed.End == lastEvaluatedCandleUtc?.AddMinutes(1) &&
+                peerRanges != null && peerRanges.Nifty == instrument.Id && peerRanges.Open == sessionStart &&
+                momentumHistory != null)
+                _ = WarmNextForecast(new(seed.Source, seed.End, seed.Bars, seed.Futures, peerRanges,
+                    momentumHistory.PriorDays, seed.Forecasts), selectedSource, cancellationToken);
             cycleInputs["lastSpotCandleAtUtc"] = lastEvaluatedCandleUtc;
             state.Record("Scanning", true, "Latest completed candle evaluated; waiting for the next candle.",
                 tradeState.TradesToday, tradeState.RealisedPnl);
@@ -616,12 +619,9 @@ internal sealed partial class AutomatedPaperTradingService(
             IndexEntryWindowPolicy.AllowsEntry(TimeOnly.FromTimeSpan(nextFill.ToOffset(TimeSpan.FromMinutes(330)).TimeOfDay),
                 entryWindowStart, entryCutoff) &&
             NiftyForecastPolicy.CanEnter(tradeState.TradesToday, tradeState.Additions, tradeState.Forecasts,
-                false, tradeState.LatestExit, nextFill) &&
-            peerRanges != null && peerRanges.Nifty == instrument.Id && peerRanges.Open == sessionStart &&
-            momentumHistory != null
+                false, tradeState.LatestExit, nextFill)
             ? new(source, candleDecisionTime, sessionBars, confirmationCandles.Where(c => c.OpenTimeUtc <= latestCandle.OpenTimeUtc).ToArray(),
-                peerRanges,
-                momentumHistory.PriorDays, tradeState.Forecasts) : null;
+                tradeState.Forecasts) : null;
         // A restart can recover only a provably unfinished quote read. Never
         // infer non-submission from a missing fill or broker response.
         if (NiftyRecheck.AlreadyDecided(recoverySignals, candleDecisionTime, handoff.Retry))

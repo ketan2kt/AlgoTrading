@@ -15,6 +15,7 @@ internal sealed partial class SensexContinuationFeed
     private int? conflictStrike;
     private string? conflictStatus;
     private readonly Dictionary<int,string> repairs = [];
+    private int nativeReads;
 
     internal Dictionary<int,string>? Repairs(DateTimeOffset end)
     {
@@ -42,9 +43,9 @@ internal sealed partial class SensexContinuationFeed
         lock (sync)
         {
             if (end < repairEnd || expectedGeneration.HasValue && expectedGeneration != generation) return;
-            if (end != repairEnd) { repairEnd = end; repairs.Clear(); conflictStrike = null; }
+            if (end != repairEnd) { repairEnd = end; repairs.Clear(); conflictStrike = null; nativeReads = 0; }
             if (repairs.ContainsKey(strike)) return;
-            if (conflict != null ? conflictStrike.HasValue : repairs.Count >= 2) return;
+            if (conflict != null ? conflictStrike.HasValue : nativeReads >= 2) return;
             var matches = contracts.Values.Where(s => s.Contract.SignedStrike == strike).Take(2).ToArray();
             if (matches.Length != 1 || matches[0].Bars.ContainsKey(start)) return;
             binding = matches[0].Contract;
@@ -53,6 +54,7 @@ internal sealed partial class SensexContinuationFeed
                 !ReferenceEquals(binding, panel.Contracts.GetValueOrDefault(strike)))) return;
             version = generation;
             if (conflict != null) conflictStrike = strike;
+            else nativeReads++;
             Record("Pending");
         }
         void Record(string status)
@@ -62,14 +64,40 @@ internal sealed partial class SensexContinuationFeed
         }
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(remaining < TimeSpan.FromMilliseconds(500) ? remaining : TimeSpan.FromMilliseconds(500));
-            var row = await read(binding, end, timeout.Token);
+            async Task<GrowwHistoricalCandle?> FetchAsync()
+            {
+                var left = end.AddSeconds(1) - clock.GetUtcNow();
+                if (left <= TimeSpan.Zero) return null;
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(left < TimeSpan.FromMilliseconds(500) ? left : TimeSpan.FromMilliseconds(500));
+                var result = await read(binding, end, timeout.Token).WaitAsync(timeout.Token);
+                timeout.Token.ThrowIfCancellationRequested();
+                return result;
+            }
+            var row = await FetchAsync();
+            // A verified contract can have no final published yet. Leave priority
+            // to a different required strike, then reuse only an unspent read.
+            if (row == null && conflict == null)
+            {
+                var wait = end.AddMilliseconds(520) - clock.GetUtcNow();
+                if (wait > TimeSpan.Zero) await Task.Delay(wait, clock, token);
+                bool retry;
+                lock (sync)
+                {
+                    var now = clock.GetUtcNow();
+                    retry = repairEnd == end && nativeReads < 2 && now >= end.AddMilliseconds(520) &&
+                        now < end.AddMilliseconds(790) && generation == version &&
+                        contracts.TryGetValue(binding.Key, out var current) &&
+                        ReferenceEquals(current.Contract, binding) && !current.Bars.ContainsKey(start);
+                    if (retry) nativeReads++;
+                }
+                if (retry) row = await FetchAsync();
+            }
             lock (sync)
             {
                 if (repairEnd != end) return;
                 var now = clock.GetUtcNow();
-                if (timeout.IsCancellationRequested || now < end || now >= end.AddSeconds(1) ||
+                if (token.IsCancellationRequested || now < end || now >= end.AddSeconds(1) ||
                     version != generation || !contracts.TryGetValue(binding.Key, out var series) ||
                     !ReferenceEquals(series.Contract, binding))
                 { Record("ExpiredOrChanged"); return; }

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TradingSystem.Application.Broker;
+using TradingSystem.Application.Execution;
 using TradingSystem.Application.MarketData;
 using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure.Broker.Groww;
@@ -41,14 +42,25 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             RunMinutesAsync(TradingMarketCatalog.Sensex, stoppingToken));
     }
 
+    // On startup, join the current publication window if it is still open.
+    // Subsequent iterations must advance even if the first pass finished early.
+    internal static DateTimeOffset NextBoundary(DateTimeOffset now, DateTimeOffset previous, int cutoffMs)
+    {
+        var current = NiftyClosedMinuteRefresh.CloseAt(now);
+        if (current <= previous) return previous.AddMinutes(1);
+        return now < current.AddMilliseconds(cutoffMs) ? current : current.AddMinutes(1);
+    }
+
     private async Task RunFutureProofAsync(CancellationToken token)
     {
         if (nifty == null || minuteReader == null) return;
+        DateTimeOffset end = default;
         while (!token.IsCancellationRequested)
         {
             var now = timeProvider.GetUtcNow();
-            var end = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(1);
-            await Task.Delay(end.AddMilliseconds(115) - now, timeProvider, token);
+            end = NextBoundary(now, end, 1000);
+            if (end.AddMilliseconds(115) > now)
+                await Task.Delay(end.AddMilliseconds(115) - now, timeProvider, token);
             if (!minuteReader.Enabled ||
                 !MinuteDue(TradingMarketCatalog.Nifty, TimeZoneInfo.ConvertTime(end, IndiaTimeZone), out var closing)
                 || closing) continue;
@@ -71,10 +83,11 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     private async Task RunStandbyFutureAsync(CancellationToken token)
     {
         if (nifty == null || gateway is not PaperMarketDataGateway paper) return;
+        DateTimeOffset end = default;
         while (!token.IsCancellationRequested)
         {
             var now = timeProvider.GetUtcNow();
-            var end = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(1);
+            end = NextBoundary(now, end, 1000);
             // A correction to cumulative volume can invalidate an apparently
             // complete pair AFTER the first check. Only the checks repeat,
             // never the broker request. Keep its deadline inside this second.
@@ -162,11 +175,13 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     private async Task RunCloseClockAsync(CancellationToken token)
     {
         if (nifty == null) return;
+        DateTimeOffset close = default;
         while (!token.IsCancellationRequested)
         {
             var now = timeProvider.GetUtcNow();
-            var close = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(1);
-            await Task.Delay(close.AddMilliseconds(50) - now, timeProvider, token);
+            close = NextBoundary(now, close, 3250);
+            if (close.AddMilliseconds(50) > now)
+                await Task.Delay(close.AddMilliseconds(50) - now, timeProvider, token);
             if (!MinuteDue(TradingMarketCatalog.Sensex, TimeZoneInfo.ConvertTime(close, IndiaTimeZone), out _)) continue;
             nifty.Pulse();
             nifty.For("Groww").Pulse();
@@ -279,6 +294,28 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     private static string FailureType(Exception error) =>
         error is OperationCanceledException or TimeoutException ? "Timeout" : "Failed";
 
+    internal static async Task<DateTimeOffset> FirstMissingCashAsync(TradingDbContext db, Guid instrument,
+        string provider, DateTimeOffset open, CancellationToken token)
+    {
+        // A new process is not a new trading day. Only skip a verified prefix
+        // of full regular sessions for this exact instrument and native source.
+        // A holiday or uncertain coverage falls back to the normal history API.
+        var from = open.AddDays(-7);
+        var saved = await db.Candles.AsNoTracking().RegularEntryHours().Where(c =>
+            c.InstrumentId == instrument && c.IntervalSeconds == 60 && c.Source == provider &&
+            c.OpenTimeUtc >= from && c.OpenTimeUtc < open && c.Low > 0 &&
+            c.Open >= c.Low && c.Close >= c.Low && c.Open <= c.High && c.Close <= c.High)
+            .Select(c => c.OpenTimeUtc).ToArrayAsync(token);
+        var stamps = saved.ToHashSet();
+        for (var day = from; day < open; day = day.AddDays(1))
+        {
+            if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
+            for (var i = 0; i < 375; i++)
+                if (!stamps.Contains(day.AddMinutes(i))) return day;
+        }
+        return open;
+    }
+
     private async Task<bool> RefreshPairAsync(TradingDbContext db, TradingMarketDefinition market,
         Instrument? future, Instrument? index,
         string provider, DateTimeOffset start, DateTimeOffset now, GrowwHistoricalCandleImporter importer,
@@ -291,7 +328,14 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             GrowwHistoricalCandles result;
             try
             {
-                var from = repair ? expected : bootstrap && segment == "CASH" ? start.AddDays(-7) : start;
+                var from = repair ? expected : start;
+                if (!repair && bootstrap && segment == "CASH" && index != null)
+                {
+                    // The future is already publishing on the original scope.
+                    await using var prior = scopeFactory.CreateAsyncScope();
+                    from = await FirstMissingCashAsync(prior.ServiceProvider.GetRequiredService<TradingDbContext>(),
+                        index.Id, provider, start, token);
+                }
                 var request = new GrowwHistoricalCandleRequest(market.Exchange, segment, symbol, from, now, "1minute");
                 // A supplemental Sensex future must not flip the cash/option provider.
                 var pinned = market == TradingMarketCatalog.Sensex ? segment == "FNO" : repair;

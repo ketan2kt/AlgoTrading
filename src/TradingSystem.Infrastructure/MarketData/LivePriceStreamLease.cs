@@ -68,7 +68,12 @@ internal sealed class LivePriceStreamLease(IConfiguration configuration, TimePro
                 error.ErrorCode == "LeaseAlreadyPresent")
             {
                 if (attempt >= 30) return false;
-                await Task.Delay(TimeSpan.FromSeconds(2), clock, token);
+                // The previous worker normally releases during its shutdown.
+                // Recheck promptly, then return to the usual bounded cadence.
+                await Task.Delay(TimeSpan.FromMilliseconds(attempt switch
+                {
+                    0 => 200, 1 => 300, 2 => 500, 3 => 1000, _ => 2000
+                }), clock, token);
             }
         }
     }
