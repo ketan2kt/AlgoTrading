@@ -16,11 +16,34 @@ public class NiftyPremiumResponseRecoveryTests
     {
         public DateTimeOffset Now = End;
         public override DateTimeOffset GetUtcNow() => Now;
+        // Keep UTC, elapsed time and one-shot timers on the same clock. A
+        // paused test worker must not accidentally simulate a late provider.
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => (Now - End).Ticks;
         public readonly System.Collections.Concurrent.ConcurrentQueue<TimeSpan> Budgets = new();
+        private readonly System.Collections.Concurrent.ConcurrentQueue<OneShot> timers = new();
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             Budgets.Enqueue(dueTime);
-            return base.CreateTimer(callback, state, dueTime, period);
+            var timer = new OneShot(Now + dueTime, callback, state);
+            timers.Enqueue(timer);
+            return timer;
+        }
+        public void Advance(int milliseconds)
+        {
+            Now = Now.AddMilliseconds(milliseconds);
+            foreach (var timer in timers) timer.FireIfDue(Now);
+        }
+        private sealed class OneShot(DateTimeOffset due, TimerCallback callback, object? state) : ITimer
+        {
+            private int done;
+            public void FireIfDue(DateTimeOffset now)
+            {
+                if (now >= due && Interlocked.Exchange(ref done, 1) == 0) callback(state);
+            }
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+            public void Dispose() => Interlocked.Exchange(ref done, 1);
+            public ValueTask DisposeAsync() { Dispose(); return default; }
         }
     }
 
@@ -93,15 +116,22 @@ public class NiftyPremiumResponseRecoveryTests
     [Fact]
     public async Task SlowPrimaryDoesNotHoldUpCallWhenBackupIsComplete()
     {
-        using var panel = new NiftyEntryPremium("Groww", End, new Clock(), default);
+        var clock = new Clock();
+        using var panel = new NiftyEntryPremium("Groww", End, clock, default);
         var waiting = new TaskCompletionSource<GrowwHistoricalCandles>(TaskCreationOptions.RunContinuationsAsynchronously);
         var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var result = await panel.ReadAsync(null, Warning, CallSymbol, End.AddMinutes(1),
+        var pending = panel.ReadAsync(null, Warning, CallSymbol, End.AddMinutes(1),
             (_, _, token) =>
             {
                 token.Register(() => canceled.TrySetResult());
                 return waiting.Task;
             }, (source, _, _) => Task.FromResult(Rows(source)), true);
+        clock.Advance(44);
+        Assert.Equal(1, panel.Reads);
+        Assert.False(pending.IsCompleted);
+        clock.Advance(1);
+        var result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, panel.Reads);
         Assert.Equal("Upstox", result.RiseSource);
         Assert.Equal(32m, result.PremiumRise);
         await canceled.Task.WaitAsync(TimeSpan.FromSeconds(1));
@@ -115,14 +145,38 @@ public class NiftyPremiumResponseRecoveryTests
         var clock = new Clock();
         using var panel = new NiftyEntryPremium("Upstox", End, clock, default);
         var never = new TaskCompletionSource<GrowwHistoricalCandles>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var result = await panel.ReadAsync(Put, Warning, PutSymbol, End.AddMinutes(1),
-            (_, _, _) => never.Task, (_, _, _) => never.Task, true).WaitAsync(TimeSpan.FromSeconds(2));
+        var fallbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = panel.ReadAsync(Put, Warning, PutSymbol, End.AddMinutes(1),
+            (_, _, _) => never.Task, (_, _, _) => { fallbackStarted.TrySetResult(); return never.Task; }, true);
+        clock.Advance(45);
+        await fallbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(154);
+        Assert.False(pending.IsCompleted);
+        clock.Advance(1);
+        var result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Null(result.PremiumRise);
         Assert.NotNull(result.Unavailable);
         Assert.False(result.Response!.Reject);
         Assert.Equal(2, panel.Reads);
-        Assert.All(clock.Budgets, budget => Assert.True(budget <= TimeSpan.FromMilliseconds(200)));
-        Assert.True(clock.Budgets.Last() < clock.Budgets.First());
+        Assert.Collection(clock.Budgets,
+            primary => Assert.Equal(TimeSpan.FromMilliseconds(200), primary),
+            delay => Assert.Equal(TimeSpan.FromMilliseconds(45), delay),
+            backup => Assert.Equal(TimeSpan.FromMilliseconds(155), backup));
+    }
+
+    [Fact]
+    public async Task DelayedWorkerCannotStartABackupAfterTheDeadline()
+    {
+        var clock = new Clock();
+        using var panel = new NiftyEntryPremium("Groww", End, clock, default);
+        var never = new TaskCompletionSource<GrowwHistoricalCandles>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = panel.ReadAsync(null, Warning, CallSymbol, End.AddMinutes(1),
+            (_, _, _) => never.Task, Unexpected, true);
+        clock.Advance(294);
+        var result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, panel.Reads);
+        Assert.Null(result.PremiumRise);
+        Assert.NotNull(result.Unavailable);
     }
 
     [Fact]
