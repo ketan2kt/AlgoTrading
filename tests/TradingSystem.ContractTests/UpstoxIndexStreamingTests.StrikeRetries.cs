@@ -126,6 +126,7 @@ public sealed partial class UpstoxIndexStreamingTests
         var trade = At.AddMilliseconds(-230);
         feed.Print(b.Key,trade,clock.Now,Book(trade,657m));
         feed.CheckQuietStrikes(At,stop.Token);
+        Assert.Equal(1,source.FinalReadsAtFirstUnrolled);
         Assert.Equal(published ? 657m : 0m,feed.Snapshot(At.AddMinutes(-16),16)!.Prices[strike][^1].Close);
         feed.RequestBatch(At,null,[strike],stop.Token);
         clock.Now = At.AddMilliseconds(350);
@@ -143,6 +144,7 @@ public sealed partial class UpstoxIndexStreamingTests
     private sealed class RetryStrip : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck, ISensexConflictClose
     {
         internal GrowwHistoricalCandle? Final;
+        internal int? FinalReadsAtFirstUnrolled;
         internal List<int> Finals { get; } = [];
         public Task<GrowwHistoricalCandle?> ReadOptionCloseAsync(Binding binding, DateTimeOffset end, CancellationToken token)
         {
@@ -164,6 +166,7 @@ public sealed partial class UpstoxIndexStreamingTests
         public Task<Dictionary<string, Premium>> ReadUnrolledAsync(Binding[] keys, DateTimeOffset end,
             IReadOnlyDictionary<string, TradeStamp> first, CancellationToken token)
         {
+            FinalReadsAtFirstUnrolled ??= Finals.Count;
             var rows = new Dictionary<string,Premium>();
             foreach (var b in keys)
                 if (Read(b,Requests.Count) is { } candle) rows.Add(b.Key,candle);

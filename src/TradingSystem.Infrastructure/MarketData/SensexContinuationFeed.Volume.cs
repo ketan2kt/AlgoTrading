@@ -121,6 +121,15 @@ internal sealed partial class SensexContinuationFeed
         strikeProof[strike] = $"{strikeProof.GetValueOrDefault(strike)}{elapsed}:{outcome};";
     }
 
+    private static bool Conflicts(Series series, TradeStamp stamp, DateTimeOffset end)
+    {
+        var last = series.LatestTrade.ToUnixTimeMilliseconds();
+        return last > stamp.Epoch && (series.LatestTrade >= end ||
+            series.CurrentBook is not { Source: "Upstox", Volume: > 0 and <= long.MaxValue } book ||
+            book.LastTradeTimeEpochMilliseconds != last || !decimal.IsInteger(book.Volume.Value) ||
+            !stamp.Corroborates(new(last, book.LastPrice, (long)book.Volume.Value)));
+    }
+
     private async Task ConfirmQuietAsync(ISensexVolumeCheck reader, Binding[] keys, long version,
         DateTimeOffset end, CancellationToken token)
     {
@@ -131,6 +140,13 @@ internal sealed partial class SensexContinuationFeed
             if (budget <= TimeSpan.Zero) return;
             timeout.CancelAfter(budget < TimeSpan.FromMilliseconds(850) ? budget : TimeSpan.FromMilliseconds(850));
             var rows = await reader.ReadStampsAsync(keys, end, timeout.Token).WaitAsync(timeout.Token);
+            Binding? conflict = null;
+            void Prefer(Binding b)
+            {
+                if (conflict == null || lateNeeded.Contains(b.SignedStrike) ||
+                    comparisons.Contains(b.SignedStrike) && !lateNeeded.Contains(conflict.SignedStrike))
+                    conflict = b;
+            }
             lock (sync)
             {
                 var now = clock.GetUtcNow();
@@ -143,6 +159,7 @@ internal sealed partial class SensexContinuationFeed
                     { TraceProof(b, "ChangedContract"); continue; }
                     if (series.Bars.ContainsKey(end.AddMinutes(-1))) { TraceProof(b,"AlreadyClosed"); continue; }
                     if (!rows.TryGetValue(b.Key, out var trade)) { TraceProof(b, "NoPriorStamp"); continue; }
+                    if (series.LatestTrade < end && Conflicts(series, trade, end)) Prefer(b);
                     if (series.Tail is not { } tail || tail.Start.AddMinutes(1) != end || trade != tail.Stamp ||
                         series.LatestTrade.ToUnixTimeMilliseconds() > trade.Epoch) continue;
                     ConfirmTail(series, tail, end);
@@ -152,8 +169,15 @@ internal sealed partial class SensexContinuationFeed
                     ReferenceEquals(b, s.Contract) && !s.Bars.ContainsKey(end.AddMinutes(-1))).ToArray();
             }
             if (keys.Length == 0 || reader is not ISensexUnrolledCheck verifier) return;
+            // The first stamp alone can rule out the provisional row. Start
+            // the independent final read before two further network trips.
+            if (conflict != null && reader is ISensexConflictClose early)
+            {
+                _ = RepairAsync(end, conflict.SignedStrike, null, early.ReadOptionCloseAsync,
+                    token, conflict, version);
+                conflict = null;
+            }
             var candles = await verifier.ReadUnrolledAsync(keys, end, rows, timeout.Token).WaitAsync(timeout.Token);
-            Binding? conflict = null;
             lock (sync)
             {
                 var now = clock.GetUtcNow();
@@ -171,16 +195,10 @@ internal sealed partial class SensexContinuationFeed
                     var last = s.LatestTrade.ToUnixTimeMilliseconds();
                     if (last > stamp.Epoch)
                     {
-                        if (s.LatestTrade >= end ||
-                            s.CurrentBook is not { Source: "Upstox", Volume: > 0 and <= long.MaxValue } book ||
-                            book.LastTradeTimeEpochMilliseconds != last ||
-                            !decimal.IsInteger(book.Volume.Value) ||
-                            !stamp.Corroborates(new(last, book.LastPrice, (long)book.Volume.Value)))
+                        if (Conflicts(s, stamp, end))
                         {
                             TraceProof(b, s.LatestTrade >= end ? "NextPrint" : "NewerPrint");
-                            if (s.LatestTrade < end && (conflict == null || lateNeeded.Contains(b.SignedStrike) ||
-                                comparisons.Contains(b.SignedStrike) && !lateNeeded.Contains(conflict.SignedStrike)))
-                                conflict = b;
+                            if (s.LatestTrade < end) Prefer(b);
                             continue;
                         }
                         TraceProof(b, "VolumeMatched");

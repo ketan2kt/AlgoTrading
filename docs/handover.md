@@ -1,5 +1,10 @@
 # Current handover — 28 December 2026
 
+## First-stamp recovery — baseline f95048c
+
+- [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52257590753) and [release](https://github.com/ketan2kt/AlgoTrading/actions/runs/52258774460) passed. The outgoing process completed the 14:13 IST close late (4.760s Nifty / 1.800s Sensex). Confirmed the new worker resumed the decided minute. At 14:14 both stream counters were zero, despite both history probes showing ready. Groww history recovered Nifty following an Upstox miss. 11.487s Nifty / 10.908s Sensex, then 1.061s / 0.666s at 14:15. Do not present steady-state latency as covering restarts.
+- 14:16–19 all below one second, including two Nifty handoffs. At 14:17, 82200 PE was still pending: proof began at +305ms, conflict noted at +584ms, comparison deadline +720ms. Race the existing single independent final read on the first contradictory timestamp, before waiting for OHLC and the second stamp. Still recheck newly arrived conflicts afterwards. Same exact-minute, instrument, generation, deadline and publication checks. Verify on [deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) and measure the handover and consecutive close samples separately.
+
 ## Late switch after restart — baseline e41e58a
 
 - [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52252833857) passed on rerun with unchanged tests. [Deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52255057493) succeeded; readiness reported the correct SHA, normal mode and Healthy. At 13:48 only a Sensex completion was recorded. The next worker first reported engine activity after 13:49:07 IST. At 13:49 Nifty took 32.368s and Sensex took 34.065s waiting for the shared Nifty close. This was not a duplicate decision.
