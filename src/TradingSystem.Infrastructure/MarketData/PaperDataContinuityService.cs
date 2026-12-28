@@ -50,7 +50,9 @@ internal sealed partial class PaperDataContinuityService(UpstoxPaperDataClient b
                         await Task.WhenAll(standby, primary);
                         var ready = onBackup && await primary && source.IsReady(market, "Groww") &&
                             source.GetSource(market) == "Upstox";
-                        if (recovery.Observe(ready, clock.GetUtcNow(), await standby))
+                        var backupHealthy = await standby;
+                        if (recovery.Observe(ready, clock.GetUtcNow(), backupHealthy) &&
+                            (!backupHealthy || nifty?.CanReturnToPrimary(market) != false))
                         {
                             await source.UsePrimaryAsync(market, stoppingToken);
                             Switched(logger, market, "Groww");

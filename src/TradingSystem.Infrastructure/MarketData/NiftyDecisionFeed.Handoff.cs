@@ -3,6 +3,38 @@ namespace TradingSystem.Infrastructure.MarketData;
 internal sealed partial class NiftyDecisionFeed
 {
     private DateTimeOffset niftyHandoff, sensexHandoff;
+    private readonly ReturnProof niftyReturn = new(), sensexReturn = new();
+
+    // A successful background quote/history probe alone says nothing about
+    // delivery at the minute boundary. A healthy replacement must not be
+    // displaced after a missed close until the primary catches up twice.
+    internal sealed class ReturnProof
+    {
+        private DateTimeOffset failed, last;
+        private bool consecutive;
+        internal void Switched(string to, DateTimeOffset end)
+        {
+            failed = to == "Upstox" ? end : default;
+            last = default;
+            consecutive = false;
+        }
+
+        internal void Timely(DateTimeOffset end)
+        {
+            if (failed == default || end <= failed || end <= last) return;
+            consecutive = last == end.AddMinutes(-1);
+            last = end;
+        }
+
+        internal bool CanReturn(DateTimeOffset now) =>
+            failed == default || failed.UtcDateTime.Date != now.UtcDateTime.Date ||
+            consecutive && last == NiftyClosedMinuteRefresh.CloseAt(now);
+    }
+
+    internal bool CanReturnToPrimary(string market)
+    {
+        lock (sync) return (market == "NIFTY" ? niftyReturn : sensexReturn).CanReturn(clock.GetUtcNow());
+    }
 
     private bool HasStreamClose(bool isSensex, DateTimeOffset end, DateTimeOffset now)
     {
@@ -35,6 +67,18 @@ internal sealed partial class NiftyDecisionFeed
     internal void WakeStandby(DateTimeOffset end)
     {
         if (routing == null) return;
+        var now = clock.GetUtcNow();
+        if (now >= end && now < end.AddMilliseconds(300))
+        {
+            var primaryFeed = For("Groww");
+            var timelyNifty = routing.IsReady("NIFTY", "Groww") && primaryFeed.HasStreamClose(false,end,now);
+            var timelySensex = routing.IsReady("SENSEX", "Groww") && primaryFeed.HasStreamClose(true,end,now);
+            lock (sync)
+            {
+                if (timelyNifty) niftyReturn.Timely(end);
+                if (timelySensex) sensexReturn.Timely(end);
+            }
+        }
         if (Standby(false, routing.Source, end) != null) ready.Writer.TryWrite(true);
         if (Standby(true, routing.GetSource("SENSEX"), end) != null) sensexReady.Writer.TryWrite(true);
     }
@@ -51,6 +95,7 @@ internal sealed partial class NiftyDecisionFeed
             {
                 if (isSensex) sensexHandoff = end;
                 else niftyHandoff = end;
+                (isSensex ? sensexReturn : niftyReturn).Switched(other, end);
             }
         }
         return changed;

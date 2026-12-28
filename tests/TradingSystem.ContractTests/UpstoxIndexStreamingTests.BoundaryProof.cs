@@ -7,6 +7,26 @@ namespace TradingSystem.ContractTests;
 
 public sealed partial class UpstoxIndexStreamingTests
 {
+    [Fact]
+    public void AHealthyQuoteCannotUndoACandleHandoffOrCountTheSameMinuteTwice()
+    {
+        var proof = new NiftyDecisionFeed.ReturnProof();
+        Assert.True(proof.CanReturn(At));
+        proof.Switched("Upstox",At);
+        proof.Timely(At);
+        proof.Timely(At.AddMinutes(1));
+        proof.Timely(At.AddMinutes(1));
+        Assert.False(proof.CanReturn(At.AddSeconds(105)));
+        proof.Timely(At.AddMinutes(3));
+        Assert.False(proof.CanReturn(At.AddSeconds(195)));
+        proof.Timely(At.AddMinutes(4));
+        Assert.True(proof.CanReturn(At.AddSeconds(255)));
+        Assert.False(proof.CanReturn(At.AddMinutes(5)));
+        Assert.True(proof.CanReturn(At.AddDays(1)));
+        proof.Switched("Groww",At.AddMinutes(5));
+        Assert.True(proof.CanReturn(At.AddMinutes(5)));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
