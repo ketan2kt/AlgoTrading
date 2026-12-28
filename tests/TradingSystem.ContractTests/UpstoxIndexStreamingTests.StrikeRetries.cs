@@ -9,6 +9,38 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     [Theory]
+    [InlineData(-82200)]
+    [InlineData(82400)]
+    public async Task PrimedStripCatchesUpBeforeDelayedScorerAndReservesFinalRetry(int strike)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(50) };
+        var premium = new Premium(662,664,652,655.85m,920,0);
+        var source = new RetryStrip
+        {
+            CanStamp = (_,_) => true,
+            Read = (b,n) => b.SignedStrike == strike && n < 3 ? null : premium
+        };
+        var feed = new SensexContinuationFeed(clock, source);
+        feed.Track([Strike(strike), Strike(-strike)]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        feed.Prime(At, stop.Token);
+        feed.CheckQuietStrikes(At, stop.Token);
+        foreach (var ms in new[] { 300, 450, 550 })
+        {
+            clock.Now = At.AddMilliseconds(ms);
+            feed.CheckQuietStrikes(At, stop.Token, retry: true);
+        }
+        Assert.Equal(2, source.Requests.Count);
+        Assert.Equal([strike], source.Requests[1]);
+        var open = At.AddMinutes(-16);
+        var panel = feed.Snapshot(open, 16)!;
+        Assert.True(feed.RequestComparisons(At, panel, new HashSet<int> { strike }, stop.Token));
+        Assert.Equal(3, source.Requests.Count);
+        Assert.Equal(premium, feed.Snapshot(open,16)!.Prices[strike][^1]);
+        await stop.CancelAsync();
+    }
+
+    [Theory]
     [InlineData(82200)]
     [InlineData(-82100)]
     public async Task ComparisonRetryCannotMixAReconnectedStripWithItsPreviousPanel(int strike)

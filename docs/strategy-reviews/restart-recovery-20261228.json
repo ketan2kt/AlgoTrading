@@ -1,0 +1,10 @@
+{
+  "kind": "strategy",
+  "affected": ["nifty", "sensex"],
+  "reason": "A restart can change timely data availability and cause duplicate processing of an already committed no-signal minute. Resume only a matching index and instrument's terminal no-signal receipt with the original writer's time convention. Leave pending and incomplete decisions eligible. Sensex can receive a verified prior-minute stock candle from the option batch during the decision minute, never a delayed live quote. No setup is added or removed. Trading rules, signal validity, stops, risk, sizing, exits, and switches are unchanged. This is an operational correction, not evidence of profitability.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.LeaderRecovery.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StrikeRetries.cs",
+    "tests/TradingSystem.IntegrationTests/PaperDataFallbackIntegrationTests.cs"
+  ]
+}

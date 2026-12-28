@@ -24,7 +24,7 @@ internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, IS
         if (clock.GetUtcNow() < end || clock.GetUtcNow() >= end.AddMinutes(1)) return [];
         var keys = contracts.Where(Verified).Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
         if (keys.Count is 0 or > 22) return [];
-        var repair = leaderCache?.RequestMissing(end);
+        var repair = leaderCache?.RequestMissing(end, finalOnly: true);
         using var response = await GetAsync("https://api.upstox.com/v3/market-quote/ohlc?interval=I1&instrument_key=" +
             WithLeaders(keys, repair), token);
         var result = ParseOptionCloses(response.RootElement, keys, end);
@@ -77,7 +77,8 @@ internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, IS
     internal static void SupplyLeaders(PeerTurnVolumeCache? cache, PeerTurnVolumeCache.Request? repair,
         JsonElement root, bool quotesOnly, DateTimeOffset received)
     {
-        if (cache == null || repair == null || received < repair.End || received >= repair.End.AddSeconds(1)) return;
+        if (cache == null || repair == null || received < repair.End || received >= repair.Deadline ||
+            quotesOnly && repair.FinalOnly) return;
         try
         {
             if (quotesOnly)

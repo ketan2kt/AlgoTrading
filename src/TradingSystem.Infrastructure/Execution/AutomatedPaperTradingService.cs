@@ -616,6 +616,15 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        if (lastEvaluatedCandleUtc == null && handoff.Retry == null && latestCandle.IntervalSeconds == 60 &&
+            await CompletedEntryMinute.NoSignal(db.MarketStrategyAudits, "nifty", instrument.Id,
+                latestCandle.OpenTimeUtc).AnyAsync(cancellationToken))
+        {
+            lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
+            state.Record("Scanning", true, "Resumed completed Nifty no-signal minute after restart.",
+                tradeState.TradesToday, tradeState.RealisedPnl);
+            return;
+        }
         cycleTiming.Enter("PreviousSessionAndAlignedFeatures");
         var previousCandidates = await db.Candles.AsNoTracking().Where(value =>
                 value.InstrumentId == instrument.Id && value.Source == source &&

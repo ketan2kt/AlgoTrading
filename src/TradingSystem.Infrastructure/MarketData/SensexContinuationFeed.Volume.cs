@@ -76,7 +76,7 @@ internal sealed partial class SensexContinuationFeed
         strikeProof.Clear();
     }
 
-    // Only retry outstanding scorer demand. The first full quote can precede
+    // The first full quote can precede
     // the exchange rollover, or disagree with a trade arriving during the read.
     // Re-read all three legs; never carry evidence across attempts.
     internal void CheckQuietStrikes(DateTimeOffset end, CancellationToken token, bool retry = false)
@@ -93,8 +93,14 @@ internal sealed partial class SensexContinuationFeed
                 (!retry && verifiedReads != 0) || (retry && (batchEnd != end || now >= end.AddMilliseconds(900)))) return;
             var start = end.AddMinutes(-1);
             var needAny = retry && needsLiquid && !Ready(start, null);
+            // If cash/peer inputs stall, the scorer may not yet have named
+            // comparison strikes. Use one existing retry slot on the primed
+            // strip, before the scorer starts. Reserve the final slot for
+            // explicit requests. Never enlarge the per-minute call budget.
+            var warmMissing = retry && primed == end && verifiedReads == 1 &&
+                lateNeeded.Count == 0 && comparisons.Count == 0 && now < end.AddMilliseconds(500);
             keys = contracts.Values.Where(s => (reader is ISensexUnrolledCheck || s.Tail?.Start == start) &&
-                    (!retry || needAny || lateNeeded.Contains(s.Contract.SignedStrike) ||
+                    (!retry || needAny || warmMissing || lateNeeded.Contains(s.Contract.SignedStrike) ||
                         now < end.AddMilliseconds(720) && comparisons.Contains(s.Contract.SignedStrike)) &&
                     !s.Bars.ContainsKey(start))
                 .Select(s => s.Contract).ToArray();

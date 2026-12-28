@@ -22,7 +22,11 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
 
     // Snapshot closes can supplement Sensex price reads only. Never insert them
     // into the Nifty volume series, or resurrect a socket reading after reset.
-    internal sealed record Request(long Generation, DateTimeOffset End, HashSet<string> Missing);
+    internal sealed record Request(long Generation, DateTimeOffset End, HashSet<string> Missing,
+        bool FinalOnly = false)
+    {
+        internal DateTimeOffset Deadline => FinalOnly ? End.AddMinutes(1) : End.AddSeconds(1);
+    }
     private long generation;
     private readonly Dictionary<string,(DateTimeOffset End,decimal Close)> recovered = new();
     internal void ResetPrints()
@@ -30,17 +34,17 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
         lock (sync) { prints.Clear(); recovered.Clear(); generation++; }
     }
 
-    internal Request? RequestMissing(DateTimeOffset end)
+    internal Request? RequestMissing(DateTimeOffset end, bool finalOnly = false)
     {
         lock (sync)
         {
             var now = clock.GetUtcNow();
             var open = end.AddMinutes(-1);
             if (end.Ticks % TimeSpan.TicksPerMinute != 0 || !IndexEntrySession.Regular(open) ||
-                now < end || now >= end.AddSeconds(1)) return null;
+                now < end || now >= (finalOnly ? end.AddMinutes(1) : end.AddSeconds(1))) return null;
             var missing = Keys.Where(k => !volumes[k].ContainsKey(open) && Latest(k,open) <= 0)
                 .ToHashSet(StringComparer.Ordinal);
-            return missing.Count == 0 ? null : new(generation,end,missing);
+            return missing.Count == 0 ? null : new(generation,end,missing,finalOnly);
         }
     }
 
@@ -50,7 +54,8 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
         {
             var now = clock.GetUtcNow();
             var open = request.End.AddMinutes(-1);
-            if (request.Generation != generation || now < request.End || now >= request.End.AddSeconds(1) ||
+            if (request.Generation != generation || now < request.End || now >= request.Deadline ||
+                request.FinalOnly && trade.HasValue ||
                 !request.Missing.Contains(key) || !volumes.TryGetValue(key,out var series) ||
                 series.ContainsKey(open) || close <= 0) return;
             if (trade is { } stamp)
@@ -126,8 +131,10 @@ internal sealed class PeerTurnVolumeCache(TimeProvider clock)
             return sample.Close is > 0 ? (double)sample.Close.Value : 0;
         var end = open.AddMinutes(1);
         var now = clock.GetUtcNow();
-        if (now < end || now - end > SensexMinuteCache.Deadline) return 0;
+        if (now < end || now >= end.AddMinutes(1)) return 0;
+        // Only a timestamp-matched final bar survives the print deadline.
         if (recovered.TryGetValue(key,out var row) && row.End == end) return (double)row.Close;
+        if (now - end > SensexMinuteCache.Deadline) return 0;
         return prints.TryGetValue(key, out var print) && print.Time >= open && print.Time < end
             ? (double)print.Price : 0;
     }

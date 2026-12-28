@@ -273,6 +273,14 @@ internal sealed partial class MultiMarketPaperTradingService(
         // the preferred source between the index and futures database reads.
         var candleSource = PaperDataSource.Of(gateway, market.Code);
         var close = NiftyClosedMinuteRefresh.CloseAt(now);
+        if (market == TradingMarketCatalog.Sensex && interval == 60 && handoff.Retry == null &&
+            !lastEvaluated.ContainsKey(market.Code) && recoverySession == null &&
+            await CompletedEntryMinute.NoSignal(db.MarketStrategyAudits, market.Code, underlying.Id,
+                close.AddMinutes(-1)).AnyAsync(cancellationToken))
+        {
+            lastEvaluated[market.Code] = close.AddMinutes(-1);
+            return;
+        }
         if (market == TradingMarketCatalog.Sensex && interval == 60 && decisionFeed != null &&
             lastEvaluated.GetValueOrDefault(market.Code) != close.AddMinutes(-1) &&
             decisionFeed.Standby(true, candleSource, close) != null &&

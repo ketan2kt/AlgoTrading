@@ -1,10 +1,65 @@
 using System.Text.Json;
+using TradingSystem.Domain.Trading;
+using TradingSystem.Infrastructure.Execution;
 using TradingSystem.Infrastructure.MarketData;
 
 namespace TradingSystem.ContractTests;
 
 public sealed partial class UpstoxIndexStreamingTests
 {
+    [Theory]
+    [InlineData("nifty", "EntryStage:NoSignal", 60)]
+    [InlineData("sensex", "NoSignal", 0)]
+    public void RestartOnlyResumesAnExactTerminalReceipt(string market, string terminal, int stampOffset)
+    {
+        var instrument = Guid.NewGuid();
+        var start = At.AddMinutes(-1);
+        var stamp = start.AddSeconds(stampOffset);
+        MarketStrategyAudit Row(string code, Guid id, DateTimeOffset at, string result) =>
+            new(Guid.NewGuid(), code, id, at, result, 0, "[]");
+        var rows = new List<MarketStrategyAudit>
+        {
+            Row(market, instrument, stamp.AddMinutes(-1), terminal),
+            Row(market, instrument, stamp.AddMinutes(1), terminal),
+            Row(market, Guid.NewGuid(), stamp, terminal),
+            Row(market == "nifty" ? "sensex" : "nifty", instrument, stamp, terminal),
+            Row(market, instrument, stamp, "DecisionSnapshot:v2"),
+            Row(market, instrument, stamp, "DataIncomplete"),
+            Row(market, instrument, stamp, "EntryStage:Candidate")
+        };
+        var query = CompletedEntryMinute.NoSignal(rows.AsQueryable(), market, instrument, start);
+        Assert.Empty(query);
+        rows.Add(Row(market, instrument, stamp, terminal));
+        Assert.Same(rows[^1], Assert.Single(query));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(13)]
+    [InlineData(48)]
+    public void RestartCanRecoverOnlyTheExactCompletedStockMinute(int seconds)
+    {
+        var clock = new Clock { Now = At.AddSeconds(seconds) };
+        var cache = new PeerTurnVolumeCache(clock);
+        var start = At.AddMinutes(-1);
+        var key = PeerTurnVolumeCache.Keys[0];
+        Assert.Null(cache.RequestMissing(At));
+        var repair = cache.RequestMissing(At, finalOnly: true)!;
+        var row = LeaderResponse(key, start.ToUnixTimeMilliseconds(), At.AddMilliseconds(-10).ToUnixTimeMilliseconds(), At);
+        void Supply(bool quotes, JsonElement data) =>
+            UpstoxPaperDataClient.SupplyLeaders(cache, repair, data, quotes, clock.Now);
+        Supply(true, row);
+        Supply(false, LeaderResponse(key, At.ToUnixTimeMilliseconds(), 0, At));
+        Assert.Equal(0, cache.Closes(start, 1)["hdfcbank"][0]);
+        Supply(false, row);
+        Assert.Equal(202, cache.Closes(start, 1)["hdfcbank"][0]);
+        cache.ResetPrints();
+        Supply(false, row);
+        Assert.Equal(0, cache.Closes(start, 1)["hdfcbank"][0]);
+        clock.Now = At.AddMinutes(1);
+        Assert.Null(cache.RequestMissing(At, finalOnly: true));
+    }
+
     private static JsonElement LeaderResponse(string key, long minute, long stamp, DateTimeOffset published,
         decimal price = 202) => JsonSerializer.SerializeToElement(new { status = "success", data = new {
             leader = new { instrument_token = key, last_trade_time = stamp.ToString(System.Globalization.CultureInfo.InvariantCulture),
