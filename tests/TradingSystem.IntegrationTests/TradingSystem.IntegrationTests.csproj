@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <EmbeddedResource Include="../TradingSystem.UnitTests/RegressionFixtures/nifty-forecast.json" LogicalName="NiftyForecast.Fixture" />
   </ItemGroup>
 
 </Project>

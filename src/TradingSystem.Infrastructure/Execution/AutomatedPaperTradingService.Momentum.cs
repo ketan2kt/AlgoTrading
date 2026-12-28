@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using TradingSystem.Application.Broker;
 using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
@@ -11,22 +12,23 @@ namespace TradingSystem.Infrastructure.Execution;
 
 internal sealed partial class AutomatedPaperTradingService
 {
-    private sealed record MomentumEntry(StrategySignal Signal, Guid Contract);
+    internal sealed record MomentumEntry(StrategySignal Signal, Guid Contract);
 
-    private async Task<MomentumEntry?> ReadMomentumAsync(TradingDbContext db, IGrowwReadOnlyGateway gateway,
-        StrategyEvaluationContext context, StrategyPriceBar[] bars, PeerTurnSessionRanges.Reference ranges,
-        NiftyMomentumPolicy.Reference basis, string source, RebuiltTradeState positions,
-        NiftyEntryPremium entryPremium, CancellationToken stopping)
+    internal sealed record MomentumPair(NiftyMomentumPolicy.Peer Peer, NiftyMomentumPolicy.Pair Prices,
+        decimal Strike, DateOnly Expiry, Guid Call, Guid Put, string CallSymbol, string PutSymbol,
+        GrowwHistoricalCandles Calls, GrowwHistoricalCandles Puts, string PeerSource);
+    internal sealed record MomentumLoad(MomentumPair? Pair, string? Error, bool PeerPending = false);
+
+    // Starts while the regular chart is still reading session data. This
+    // scope cannot touch the decision context, the order path or cycle logs.
+    internal async Task<MomentumLoad> LoadMomentumAsync(DateTimeOffset end, StrategyPriceBar[] bars,
+        PeerTurnSessionRanges.Reference ranges, NiftyMomentumPolicy.Reference basis, string source,
+        int onsets, int pullbacks, NiftyOptionWindow window, CancellationToken token)
     {
-        var end = context.ObservedAtUtc;
-        var now = timeProvider.GetUtcNow();
-        var deadline = end.AddMinutes(1);
-        if (now < end || deadline <= now || source is not ("Groww" or "Upstox")) return null;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-        timeout.CancelAfter(TimeSpan.FromMilliseconds(Math.Min(1250, (deadline - now).TotalMilliseconds)));
-        var token = timeout.Token;
         try
         {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
             var sensexSource = paperDataSource?.GetSource("SENSEX") ?? "Groww";
             DateTimeOffset[] times = [ranges.Open, end.AddMinutes(-16), end.AddMinutes(-6),
                 end.AddMinutes(-5), end.AddMinutes(-1)];
@@ -34,61 +36,90 @@ internal sealed partial class AutomatedPaperTradingService
                 times.Contains(c.OpenTimeUtc) && (c.InstrumentId == ranges.Sensex && c.Source == sensexSource))
                 .Select(c => new { c.InstrumentId, c.OpenTimeUtc, c.Open, c.Close }).ToArrayAsync(token);
             if (peers.Select(p => (p.InstrumentId, p.OpenTimeUtc)).Distinct().Count() != 5 || peers.Length != 5)
-                return Missing("Incomplete synchronized peer candles");
+                return new(null, "Incomplete synchronized peer candles", true);
             NiftyMomentumPolicy.Peer Peer(Guid id, decimal range)
             {
                 var p = peers.Where(x => x.InstrumentId == id).OrderBy(x => x.OpenTimeUtc).ToArray();
                 return new(p[0].Open, p[2].Close, p[1].Close, p[4].Close, p[3].Open, range);
             }
             var sensex = Peer(ranges.Sensex, ranges.SensexRange);
-            if (!NiftyMomentumPolicy.NeedsPair(bars, basis, sensex, positions.Onsets, positions.Pullbacks))
-                return null;
+            if (!NiftyMomentumPolicy.NeedsPair(bars, basis, sensex, onsets, pullbacks))
+                return new(null, null);
             var tradeDate = DateOnly.FromDateTime(end.UtcDateTime);
             var through = tradeDate.AddDays(Math.Min(8, options.Value.MaximumOptionDaysToExpiry));
-            var strike = Math.Round(context.CurrentPrice / 50m, MidpointRounding.AwayFromZero) * 50m;
+            var strike = Math.Round(bars[^1].Close / 50m, MidpointRounding.AwayFromZero) * 50m;
             var contracts = await db.Instruments.AsNoTracking().Where(x => x.Exchange == "NSE" &&
                 x.IsActive && x.TradingSymbol.StartsWith("NIFTY") && x.Segment == InstrumentSegment.FuturesAndOptions &&
                 x.StrikePrice == strike && x.ExpiryDate > tradeDate && x.ExpiryDate <= through &&
                 (x.Type == InstrumentType.CallOption || x.Type == InstrumentType.PutOption))
                 .OrderBy(x => x.ExpiryDate).Select(x => new { x.Id, x.Type, x.ExpiryDate, x.GrowwSymbol })
                 .ToArrayAsync(token);
-            if (contracts.Length == 0) return Missing("No ATM contract");
+            if (contracts.Length == 0) return MissingPair("No ATM contract");
             var expiry = contracts[0].ExpiryDate!.Value;
             var pair = contracts.Where(x => x.ExpiryDate == expiry).ToArray();
             if (pair.Length != 2 || pair[0].Type == pair[1].Type || pair.Any(x => string.IsNullOrWhiteSpace(x.GrowwSymbol)))
-                return Missing("No unique matched ATM pair");
+                return MissingPair("No unique matched ATM pair");
             var call = pair.Single(x => x.Type == InstrumentType.CallOption);
             var put = pair.Single(x => x.Type == InstrumentType.PutOption);
-            async Task<GrowwHistoricalCandles> Fetch(string symbol)
-            {
-                var req = new GrowwHistoricalCandleRequest("NSE", "FNO", symbol, end.AddMinutes(-6), end, "1minute");
-                return await (gateway is PaperMarketDataGateway paper
-                    ? paper.ReadPremiumHistoryAsync(source, req, token)
-                    : gateway.GetHistoricalCandlesAsync(req, token)).WaitAsync(token);
-            }
-            var legs = await Task.WhenAll(Fetch(call.GrowwSymbol!), Fetch(put.GrowwSymbol!));
-            entryPremium.Remember(call.GrowwSymbol!, legs[0]);
-            entryPremium.Remember(put.GrowwSymbol!, legs[1]);
-            if (Leg(legs[0], source, end) is not { } ce || Leg(legs[1], source, end) is not { } pe ||
-                timeProvider.GetUtcNow() >= deadline || token.IsCancellationRequested)
-                return Missing("Missing or late matching premiums");
+            var gateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
+            var legs = await Task.WhenAll(
+                window.ReadAsync(gateway, call.Id, call.GrowwSymbol!, false, token),
+                window.ReadAsync(gateway, put.Id, put.GrowwSymbol!, false, token));
+            if (legs[0] is not { } calls || legs[1] is not { } puts ||
+                Leg(calls, source, end) is not { } ce || Leg(puts, source, end) is not { } pe)
+                return MissingPair("Missing or late matching premiums");
             var prices = new NiftyMomentumPolicy.Pair(ce.Close, pe.Close, ce.Before, pe.Before,
                 expiry.DayNumber - tradeDate.DayNumber);
-            var signal = NiftyMomentumPolicy.Evaluate(context, bars, basis, sensex, prices,
-                positions.Onsets, positions.Pullbacks);
-            cycleInputs["niftyMomentum"] = new { route = signal?.StrategyId, strike, expiry, prices, source };
-            return signal is null ? null : new(signal, signal.Direction == Direction.Buy ? call.Id : put.Id);
+            token.ThrowIfCancellationRequested();
+            return new(new(sensex, prices, strike, expiry, call.Id, put.Id, call.GrowwSymbol!,
+                put.GrowwSymbol!, calls, puts, sensexSource), null);
         }
-        catch (Exception e) when (!stopping.IsCancellationRequested && e is GrowwApiException or
-            HttpRequestException or TimeoutException or OperationCanceledException or InvalidDataException or
-            InvalidOperationException or System.Text.Json.JsonException or System.Data.Common.DbException or FormatException)
-        { return Missing(e.GetType().Name); }
+        catch (Exception e) when (NiftyOptionWindow.Recoverable(e))
+        { return MissingPair(e.GetType().Name); }
 
-        MomentumEntry? Missing(string reason)
+        static MomentumLoad MissingPair(string reason) => new(null, reason);
+    }
+
+    internal async Task<MomentumEntry?> ReadMomentumAsync(Task<MomentumLoad> preload,
+        StrategyEvaluationContext context, StrategyPriceBar[] bars, PeerTurnSessionRanges.Reference ranges,
+        NiftyMomentumPolicy.Reference basis, string source, int onsets, int pullbacks, NiftyOptionWindow window,
+        NiftyEntryPremium entryPremium, CancellationToken token, CancellationToken stopping)
+    {
+        try
         {
-            cycleInputs["niftyMomentum"] = reason;
+            // The read budget limits I/O, not the lifetime of an already
+            // completed pair. Still reject a changed source or a new minute.
+            stopping.ThrowIfCancellationRequested();
+            var data = preload.IsCompletedSuccessfully ? await preload : await preload.WaitAsync(token);
+            if (data.PeerPending)
+            {
+                token.ThrowIfCancellationRequested();
+                data = await LoadMomentumAsync(context.ObservedAtUtc, bars, ranges, basis, source, onsets, pullbacks, window, token)
+                    .WaitAsync(token);
+            }
+            stopping.ThrowIfCancellationRequested();
+            if (data.Error != null) cycleInputs["niftyMomentum"] = data.Error;
+            if (data.Pair is not { } p) return null;
+            if (source != DataSource || timeProvider.GetUtcNow() >= context.ObservedAtUtc.AddMinutes(1) ||
+                p.PeerSource != (paperDataSource?.GetSource("SENSEX") ?? "Groww"))
+            {
+                cycleInputs["niftyMomentum"] = "Momentum expired or feed changed";
+                return null;
+            }
+            entryPremium.Remember(p.CallSymbol, p.Calls);
+            entryPremium.Remember(p.PutSymbol, p.Puts);
+            var signal = NiftyMomentumPolicy.Evaluate(context, bars, basis, p.Peer, p.Prices,
+                onsets, pullbacks);
+            cycleInputs["niftyMomentum"] = new { route = signal?.StrategyId, strike = p.Strike,
+                expiry = p.Expiry, prices = p.Prices, source };
+            return signal is null ? null : new(signal, signal.Direction == Direction.Buy ? p.Call : p.Put);
+        }
+        catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+        {
+            cycleInputs["niftyMomentum"] = "Momentum read deadline";
             return null;
         }
+        finally { cycleInputs["momentumHistory"] = window.Metrics; }
     }
 
     internal static (decimal Close, decimal? Before)? Leg(GrowwHistoricalCandles leg, string source, DateTimeOffset end)

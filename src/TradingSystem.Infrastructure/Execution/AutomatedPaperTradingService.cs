@@ -56,8 +56,15 @@ internal sealed partial class AutomatedPaperTradingService(
         if (broker.Mode != TradingMode.Paper)
             throw new InvalidOperationException("Automated paper trading can run only in Paper mode.");
 
-        await Task.WhenAll(RunTradingLoopAsync(stoppingToken), RunExitResearchLoopAsync(stoppingToken),
-            RunReadinessLoopAsync(stoppingToken));
+        try
+        {
+            await Task.WhenAll(RunTradingLoopAsync(stoppingToken), RunExitResearchLoopAsync(stoppingToken),
+                RunReadinessLoopAsync(stoppingToken));
+        }
+        finally
+        {
+            if (forecastWarm is { } warm) await warm.Work;
+        }
     }
 
     private async Task RunExitResearchLoopAsync(CancellationToken token)
@@ -499,6 +506,9 @@ internal sealed partial class AutomatedPaperTradingService(
         if (MarketEvaluationCadence.AwaitNextClose(lastEvaluatedCandleUtc,
             marketOptions.Value.CandleIntervalSeconds, timeProvider.GetUtcNow()))
         {
+            if (tradeState.OpenPositions.Count == 0 && nextForecast is { } seed &&
+                seed.End == lastEvaluatedCandleUtc?.AddMinutes(1))
+                _ = WarmNextForecast(seed, selectedSource, cancellationToken);
             cycleInputs["lastSpotCandleAtUtc"] = lastEvaluatedCandleUtc;
             state.Record("Scanning", true, "Latest completed candle evaluated; waiting for the next candle.",
                 tradeState.TradesToday, tradeState.RealisedPnl);
@@ -599,6 +609,19 @@ internal sealed partial class AutomatedPaperTradingService(
         if (closeToEvaluationMs >= 1000 && scope.ServiceProvider.GetService<NativeMinuteTimings>()
             ?.Read("nifty", source, candleDecisionTime) is { } history)
             cycleInputs["nativeMinuteHistory"] = history;
+        var sessionBars = candles.Select(c => new StrategyPriceBar(c.OpenTimeUtc, c.Open, c.High, c.Low, c.Close)).ToArray();
+        var nextFill = candleDecisionTime.AddMinutes(1);
+        nextForecast = tradeState.OpenPositions.Count == 0 && latestCandle.IntervalSeconds == 60 &&
+            sessionBars.Length is >= 15 and <= 343 &&
+            IndexEntryWindowPolicy.AllowsEntry(TimeOnly.FromTimeSpan(nextFill.ToOffset(TimeSpan.FromMinutes(330)).TimeOfDay),
+                entryWindowStart, entryCutoff) &&
+            NiftyForecastPolicy.CanEnter(tradeState.TradesToday, tradeState.Additions, tradeState.Forecasts,
+                false, tradeState.LatestExit, nextFill) &&
+            peerRanges != null && peerRanges.Nifty == instrument.Id && peerRanges.Open == sessionStart &&
+            momentumHistory != null
+            ? new(source, candleDecisionTime, sessionBars, confirmationCandles.Where(c => c.OpenTimeUtc <= latestCandle.OpenTimeUtc).ToArray(),
+                peerRanges,
+                momentumHistory.PriorDays, tradeState.Forecasts) : null;
         // A restart can recover only a provably unfinished quote read. Never
         // infer non-submission from a missing fill or broker response.
         if (NiftyRecheck.AlreadyDecided(recoverySignals, candleDecisionTime, handoff.Retry))
@@ -625,6 +648,19 @@ internal sealed partial class AutomatedPaperTradingService(
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
+        var momentumCheckpoint = tradeState.OpenPositions.Count == 0 && tradeState.TradesToday < 4 &&
+            (tradeState.LatestExit is null || tradeState.LatestExit < candleDecisionTime) &&
+            latestCandle.IntervalSeconds == 60 &&
+            NiftyMomentumPolicy.Checkpoint(sessionStart, candleDecisionTime, sessionBars.Length);
+        var canPrepareMomentum = momentumCheckpoint && momentumHistory != null && peerRanges != null &&
+            peerRanges.Nifty == instrument.Id && peerRanges.Open == sessionStart;
+        using var momentumLimit = canPrepareMomentum
+            ? new NiftyOptionWindow.Deadline(timeProvider, candleDecisionTime, cancellationToken) : null;
+        var momentumWindow = new NiftyOptionWindow(source, candleDecisionTime, 6, timeProvider);
+        var momentumPreload = momentumLimit == null ? null : LoadMomentumAsync(candleDecisionTime, sessionBars,
+            peerRanges!, momentumHistory!.Blocks[sessionBars.Length / 5 - 1], source,
+            tradeState.Onsets, tradeState.Pullbacks, momentumWindow,
+            momentumLimit.Token);
         cycleTiming.Enter("PreviousSessionAndAlignedFeatures");
         var previousCandidates = await db.Candles.AsNoTracking().Where(value =>
                 value.InstrumentId == instrument.Id && value.Source == source &&
@@ -736,7 +772,6 @@ internal sealed partial class AutomatedPaperTradingService(
         };
         var shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext);
         var discovered=strategy.EvaluateDetailed(strategyContext);
-        var sessionBars=candles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
         var previousBars=previousSessionCandles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
         var alternatives=discovered.Signal is {} selected?strategy.ConfirmedAlternatives(strategyContext,selected):[];
         var strategyEvaluation = NiftyEntryOpportunityPolicy.Evaluate(strategyContext,discovered,
@@ -744,17 +779,14 @@ internal sealed partial class AutomatedPaperTradingService(
         Guid? momentumContract = null;
         using var entryPremium = new NiftyEntryPremium(source, candleDecisionTime, timeProvider, cancellationToken);
         var peerSource = paperDataSource?.GetSource("SENSEX");
-        if (tradeState.OpenPositions.Count == 0 && tradeState.TradesToday < 4 &&
-            (tradeState.LatestExit is null || tradeState.LatestExit < candleDecisionTime) &&
-            strategyContext.CandleIntervalSeconds == 60 && strategyContext.RegimeTradingPermitted &&
-            NiftyMomentumPolicy.Checkpoint(sessionStart, candleDecisionTime, sessionBars.Length))
+        var momentumWait = timeProvider.GetTimestamp();
+        if (momentumCheckpoint && strategyContext.RegimeTradingPermitted)
         {
-            if (momentumHistory is null || peerRanges is null || peerRanges.Nifty != instrument.Id ||
-                peerRanges.Open != sessionStart)
+            if (momentumPreload is null || momentumLimit is null || momentumHistory is null || peerRanges is null)
                 cycleInputs["niftyMomentum"] = "Waiting for synchronized reference sessions";
-            else if (await ReadMomentumAsync(db, PaperMarketDataGateway.Resolve(scope.ServiceProvider),
-                strategyContext, sessionBars, peerRanges, momentumHistory.Blocks[sessionBars.Length / 5 - 1],
-                source, tradeState, entryPremium, cancellationToken) is { } candidate)
+            else if (await ReadMomentumAsync(momentumPreload, strategyContext, sessionBars, peerRanges,
+                momentumHistory.Blocks[sessionBars.Length / 5 - 1], source, tradeState.Onsets, tradeState.Pullbacks, momentumWindow,
+                entryPremium, momentumLimit.Token, cancellationToken) is { } candidate)
             {
                 var offer = NiftyEntryOpportunityPolicy.OfferMomentum(strategyContext, candidate.Signal,
                     sessionBars, previousBars, timeProvider.GetUtcNow());
@@ -766,6 +798,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 else cycleInputs["momentumRejected"] = offer.FailedConditions;
             }
         }
+        var historyRemaining = TimeSpan.FromMilliseconds(700) - timeProvider.GetElapsedTime(momentumWait);
         // Closed bars only. Existing accepted entries retain priority and do not wait on peer history.
         if(strategyEvaluation.Signal is null && tradeState.OpenPositions.Count==0 && tradeState.TradesToday<3 &&
             strategyContext.CandleIntervalSeconds==60 && strategyContext.RegimeTradingPermitted && candleDecisionTime<=now)
@@ -799,7 +832,7 @@ internal sealed partial class AutomatedPaperTradingService(
             momentumHistory is not null &&
             await ReadForecastAsync(db, PaperMarketDataGateway.Resolve(scope.ServiceProvider),
                 strategyContext, sessionBars, alignedConfirmation, peerRanges, momentumHistory.PriorDays,
-                source, tradeState.Forecasts, cancellationToken) is { } extra)
+                source, tradeState.Forecasts, timeProvider.GetUtcNow() + historyRemaining, cancellationToken) is { } extra)
         {
             strategyEvaluation = new(extra.Signal, []);
             momentumContract = extra.Contract;
@@ -956,6 +989,16 @@ internal sealed partial class AutomatedPaperTradingService(
         var underlyingRiskDistance = NiftyEntryOpportunityPolicy.InterestBarrierDistance(strategyContext, discovered, signal);
         if (signal.StrategyId == NiftyForecastPolicy.Interest)
             cycleInputs["niftyInterestBarrierDistance"] = underlyingRiskDistance;
+        // While flat the final direction and strike inputs are known now.
+        // Start the same single read before OI and admission; no entry is
+        // submitted here. Hedge and recovery paths retain their original order.
+        var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
+        Task<EntryOption?> PrepareAsync(StrategySignal candidate, bool early) =>
+            PrepareOptionAsync(db, growwGateway, entryPremium, candidate, momentumContract, currentPrice,
+                DateOnly.FromDateTime(indiaNow.Date), persistentDirectionalContext, sessionBars,
+                latestCandle.IntervalSeconds, candleDecisionTime, early, cancellationToken);
+        var preloadContract = tradeState.OpenPositions.Count == 0 && handoff.Retry == null;
+        var prepared = preloadContract ? await PrepareAsync(signal, true) : null;
         var optionInterest = await OptionOpenInterestEntryContext.EvaluateAsync(db, instrument.Id,
             signal.Direction, strategyContext.CurrentPrice, underlyingRiskDistance, now,
             cancellationToken, relaxedNiftyEntries: true);
@@ -1060,34 +1103,8 @@ internal sealed partial class AutomatedPaperTradingService(
         }
 
         var audit = scope.ServiceProvider.GetRequiredService<IPaperLifecycleAuditStore>();
-        var candidates = await db.Instruments.AsNoTracking().Where(value =>
-                value.Exchange == "NSE" && value.Segment == InstrumentSegment.FuturesAndOptions &&
-                (value.Type == InstrumentType.CallOption || value.Type == InstrumentType.PutOption) &&
-                value.TradingSymbol.StartsWith("NIFTY") &&
-                value.IsActive && value.ExpiryDate != null && value.StrikePrice != null)
-            .Select(value => new
-            {
-                Contract = new NiftyOptionContractCandidate(value.Id, value.TradingSymbol, value.Type,
-                    value.ExpiryDate!.Value, value.StrikePrice!.Value, value.LotSize, value.TickSize),
-                value.GrowwSymbol
-            })
-            .ToListAsync(cancellationToken);
-        // Never switch away from the ATM pair that justified this specific signal.
-        var selectedOption = momentumContract is { } pinned &&
-            (NiftyMomentumPolicy.Owns(signal.StrategyId) || NiftyForecastPolicy.Owns(signal.StrategyId))
-            ? candidates.SingleOrDefault(c => c.Contract.InstrumentId == pinned)?.Contract
-            : NiftyOptionContractSelector.Select(
-            candidates.Select(c => c.Contract).ToArray(), signal.Direction, currentPrice, DateOnly.FromDateTime(indiaNow.Date),
-            new NiftyOptionSelectionOptions(options.Value.MaximumOptionDaysToExpiry,
-                options.Value.ExpiryDayInTheMoneySteps, options.Value.NormalInTheMoneySteps,
-                options.Value.OptionStrikeStep) with
-            {
-                NormalInTheMoneySteps = ProfessionalTradeFramework.Map(marketStateV2) ==
-                    ProfessionalTradeRegime.Directional
-                    ? Math.Max(1, options.Value.NormalInTheMoneySteps)
-                    : options.Value.NormalInTheMoneySteps
-            });
-        if (selectedOption is null)
+        if (!preloadContract) prepared = await PrepareAsync(signal, false);
+        if (prepared is null)
         {
             if (handoff.Retry?.QuoteClaimed == true) return;
             handoff.Decided();
@@ -1104,6 +1121,7 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        var (selectedOption, afternoon, responseWindow, read) = prepared;
         if (handoff.Retry?.Matches(signal, selectedOption.InstrumentId, timeProvider.GetUtcNow()) == false)
         {
             state.Record("EntryRevalidationRejected", false, "Replacement feed did not confirm the same unexpired Nifty entry.",
@@ -1135,20 +1153,7 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
-        // Fetch once the dated contract is known. Overlap sizing, persistence,
-        // the order quote and admission rather than serializing a history wait.
-        var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
-        var afternoon = NiftyAfternoonEntryPolicy.Prepare(signal.StrategyId, selectedOption.Type,
-            sessionBars, latestCandle.IntervalSeconds, candleDecisionTime);
-        var responseWindow = signal.StrategyId.StartsWith("selective-hedge-", StringComparison.Ordinal) ? null :
-            OptionPremiumResponsePolicy.Prepare("nifty", selectedOption.Type, sessionBars,
-                latestCandle.IntervalSeconds, candleDecisionTime);
-        var premiumDeadline = signal.Opportunity is { } opportunity && opportunity.ExpiresAtUtc < signal.ExpiresAtUtc
-            ? opportunity.ExpiresAtUtc : signal.ExpiresAtUtc;
-        var premiumTask = entryPremium.ReadAsync(responseWindow, afternoon,
-            candidates.Single(c => c.Contract.InstrumentId == selectedOption.InstrumentId).GrowwSymbol,
-            growwGateway, premiumDeadline);
-
+        var premiumTask = read.Value;
         // Sizing is only required for a new entry. A slow configuration read must
         // never sit in front of position recovery, management or candle evaluation.
         cycleTiming.Enter("EntryLotConfiguration");

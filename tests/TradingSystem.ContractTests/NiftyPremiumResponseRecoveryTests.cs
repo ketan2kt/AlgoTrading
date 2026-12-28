@@ -12,7 +12,7 @@ public class NiftyPremiumResponseRecoveryTests
     private const string CallSymbol = "NSE-NIFTY-15Dec26-25500-CE";
     private const string PutSymbol = "NSE-NIFTY-15Dec26-25500-PE";
 
-    private sealed class Clock : TimeProvider
+    internal sealed class Clock : TimeProvider
     {
         public DateTimeOffset Now = End;
         public override DateTimeOffset GetUtcNow() => Now;

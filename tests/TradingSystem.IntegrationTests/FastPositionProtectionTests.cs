@@ -373,7 +373,7 @@ public sealed partial class FastPositionProtectionTests
                 .AddScoped<IMarketRegimePersistence, EfMarketRegimePersistence>()
                 .AddScoped<MarketRegimeService>()
                 .AddSingleton<ITradingStrategy>(IndexStrategyPortfolio.Create(new(), new()))
-                .AddSingleton<IGrowwReadOnlyGateway>(new NoNetwork(fetch))
+                .AddSingleton<IGrowwReadOnlyGateway>(new NoNetwork(fetch, history))
                 .AddSingleton<ITradingLotConfigurationService>(f.Lots)
                 .AddSingleton(Options.Create(new LiveNiftyOptions()))
                 .AddSingleton<IAuditWriter, Audit>().AddDbContext<TradingDbContext>(x =>

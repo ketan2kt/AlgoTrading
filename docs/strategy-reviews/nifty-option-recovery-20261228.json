@@ -1,0 +1,15 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "affected": ["nifty"],
+  "baseline": "1bb3304ae60786240f901eca32606ab5a7ee8e8a",
+  "reason": "Nifty option candle availability only. Start selected-contract history earlier, overlap the momentum read with chart work and warm the prior closed forecast window during idle time. Recover missing closed data on the selected provider. The same complete inputs use the same selectors, entry priority, eligibility, session windows and expiry. No strategy removed, no change to Sensex, configured lots, stops, exits, protection, risk checks or order execution.",
+  "limitations": "Bounded I/O and recovery can change which data are available in time. The 550 ms momentum read and remaining 700 ms shared foreground history allowance are not full-cycle latency guarantees. No profitability, live timing or fill claims.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/NiftyOptionWindowTests.cs",
+    "tests/TradingSystem.ContractTests/NiftyPremiumResponseRecoveryTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyPreload.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.UnitTests/NiftyAfternoonEntryTests.cs"
+  ]
+}

@@ -1,6 +1,14 @@
 # Current handover — 28 December 2026
 
-## Nifty afternoon warning and candle recovery — authorised for main after CI
+## Nifty entry candle preparation and recovery — authorised for main after CI
+
+D18 is in D:/AlgoTrading/.worktree-clock30, based on 1bb3304. New flat-position entries start the selected contract's six closed minutes before OI/admission, consuming that same task later. Hedge and handoff paths retain their original timing. At eligible momentum checkpoints the matched ATM read overlaps chart preparation (550 ms read limit); an incomplete peer can be rechecked. Forecast/OI prepares the prior window while idle, then revalidates inputs at decision. Retry missing/late history on the selected provider without reusing a cached miss, mixing feeds or re-submitting. Remaining foreground forecast allowance subtracts time waiting for momentum from 700 ms; not a full-cycle guarantee. No Sensex, trading-policy, sizing, stop, exit or risk changes.
+
+Checks: 434 unit, 198 contract and 1 non-DB integration passed. The initial local PostgreSQL suite passed 26 cases before moving the regular read earlier. On the final build all 11 focused PostgreSQL tests passed (10 Nifty plus legacy trail persistence), including regular, momentum and forecast/OI at 5 and 10 lots, CE/PE recovery, one read per warm contract, missing strike, expiry and no submissions in the new paths. Offline broker fixtures only; no orders, deployment or live latency measurements. At an authorised session check inspect niftyPremiumRead, momentumHistory, forecastHistory and closeToSignalMs. A slow or incomplete source may still leave inputs unavailable.
+
+See [entry-path impact](entry-path-reviews/nifty-option-recovery-20261228.json), [engineering review](strategy-reviews/nifty-option-recovery-20261228.json), [CI](https://github.com/ketan2kt/AlgoTrading/actions/workflows/ci.yml) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml).
+
+## Nifty afternoon warning and candle recovery — dispatched at 1bb3304
 
 D17, based on e485ca4 in .worktree-clock30. Ten-lot cost-inclusive reference for the warning only; actual approved quantity, stops, exits, risk and Sensex unchanged. Reuse the exact same-minute contract if already fetched. Overlap the supplemental history with entry work, retry incomplete history without the stale cache, and allow the alternate feed only for a complete independent warning window. No chart switch, merged bars or substitute PE response. One 200 ms budget capped by signal expiry. Both missing means unavailable, not an invented warning. Inspect niftyPremiumRead and niftyAfternoonWarning on any later authorised production check.
 
