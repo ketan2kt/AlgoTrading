@@ -6,6 +6,35 @@ namespace TradingSystem.ContractTests;
 
 public sealed class DailyExecutionEvidenceTests
 {
+    [Theory]
+    [InlineData("NIFTY", 2000, true)]
+    [InlineData("SENSEX", 2001, false)]
+    public void OnlyPairedFullFillEvidenceCanVerifyTwoSeconds(string market, int elapsed, bool within)
+    {
+        var signalAt = DateTimeOffset.UnixEpoch;
+        var paperAt = signalAt.AddMilliseconds(700);
+        var intent = new LiveExecutionIntent(Guid.NewGuid(), "test", Guid.NewGuid(), market, Guid.NewGuid(),
+            Direction.Buy, 100, 100, 90, 110, "ref", paperAt);
+        var json = System.Text.Json.JsonSerializer.Serialize(new
+            { entryClock = new { signalAt, approvedAt = signalAt.AddMilliseconds(670), paperAt = paperAt.AddTicks(1) } });
+        DailyExecutionEvidence.Observation Receipt(Guid intentId, int size, int ack = 980) =>
+            DailyExecutionEvidence.Parse(signalAt.AddSeconds(4), "LiveExecution:EntryFilledAndProtected",
+                System.Text.Json.JsonSerializer.Serialize(new { intentId, sourceIdCompact = intent.SourceId.ToString("N"),
+                    details = new { FilledQuantity = size, AverageFillPrice = 101m, entryClock = new
+                    { paperAt, beforeSendAt = paperAt.AddMilliseconds(120), acknowledgedAt = signalAt.AddMilliseconds(ack),
+                        fillConfirmedAt = signalAt.AddMilliseconds(elapsed), full = size == 100 } } }))!;
+        var result = DailyExecutionEvidence.Timing(json, paperAt, [Receipt(intent.Id, 100)], intent)!;
+        Assert.Equal(within, result.SignalToFullFillObservedWithinTwoSeconds);
+        Assert.True(result.ApprovalToFullFillObservedWithinTwoSeconds);
+        Assert.True(result.SignalToPaperWithinTwoSeconds);
+        Assert.Equal(160d, result.SendToAcknowledgementMs);
+        Assert.Null(DailyExecutionEvidence.Timing(json, paperAt,
+            [Receipt(intent.Id, 50), Receipt(Guid.NewGuid(), 100), Receipt(intent.Id, 100, 2200)], intent)!
+            .SignalToFullFillObservedWithinTwoSeconds);
+        Assert.Null(DailyExecutionEvidence.Timing(json, paperAt.AddSeconds(1), [], intent));
+        Assert.Null(DailyExecutionEvidence.Timing("{", paperAt, [], null));
+    }
+
     [Fact]
     public void LiveRouteUsesOnlyTheCorrectMarketAndStateAtPaperFill()
     {

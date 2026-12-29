@@ -255,6 +255,7 @@ public sealed partial class FeedIndependentLiveEntryTests
         public string Source { get; set; } = "Upstox";
         public decimal Bid { get; set; } = 99m;
         public decimal Last { get; set; } = 100m;
+        public decimal Ask { get; set; } = 101m;
         public Func<Task>? DuringQuote { get; set; }
         public int AgeSeconds;
         public bool MissingDepth;
@@ -264,7 +265,7 @@ public sealed partial class FeedIndependentLiveEntryTests
             OnQuote?.Invoke();
             if (DuringQuote is not null) await DuringQuote();
             return new GrowwQuote(Last, clock.GetUtcNow().AddSeconds(-AgeSeconds).ToUnixTimeMilliseconds(),
-                Bid, MissingDepth ? 0 : 1000, 101, 1000, 100, 10, null) { Source = Source };
+                Bid, MissingDepth ? 0 : 1000, Ask, 1000, 100, 10, null) { Source = Source };
         }
         public Task<GrowwUserProfile> GetUserProfileAsync(CancellationToken token) => throw new NotSupportedException();
         public Task<IReadOnlyList<GrowwPosition>> GetPositionsAsync(string segment, CancellationToken token) => throw new NotSupportedException();
@@ -282,6 +283,7 @@ public sealed partial class FeedIndependentLiveEntryTests
         public bool UnknownOutcome;
         public bool LoseStopReply;
         public bool DelayFillPrice;
+        public bool AcknowledgeOnly;
         public List<(string Id, int Quantity, decimal Trigger)> Resizes { get; } = [];
         public bool FailStopVerification;
         public LiveAccountSnapshot? Snapshot;
@@ -289,6 +291,7 @@ public sealed partial class FeedIndependentLiveEntryTests
         public List<BrokerPositionSnapshot> Positions { get; } = [];
         public Action<string>? CancelStop;
         public Action<BrokerOrderRequest>? OnSubmit;
+        public Action? OnProtection;
         public List<BrokerOrderRequest> Orders { get; } = [];
         public List<BrokerProtectionRequest> Stops { get; } = [];
         public decimal ProtectionLimit(decimal stopLoss) => stopLoss - 1;
@@ -305,16 +308,25 @@ public sealed partial class FeedIndependentLiveEntryTests
             Orders.Add(request);
             OnSubmit?.Invoke(request);
             if (UnknownOutcome) throw new BrokerOrderOutcomeUnknownException(request.ClientReference);
+            if (AcknowledgeOnly && request.Direction == Direction.Buy)
+                return Task.FromResult(new BrokerOrderSnapshot(request.ClientReference, "order-" + Orders.Count, request.InstrumentId,
+                    request.Direction, request.Quantity, 0, null, OrderState.BrokerAcknowledged, clock.GetUtcNow()));
             return Task.FromResult(new BrokerOrderSnapshot(request.ClientReference, "order-" + Orders.Count, request.InstrumentId,
                 request.Direction, request.Quantity, request.Quantity, DelayFillPrice ? null : 100, OrderState.Filled, clock.GetUtcNow()));
         }
         public Task<BrokerProtectionSnapshot> CreateProtectionAsync(BrokerProtectionRequest request, CancellationToken token)
         {
             Stops.Add(request);
+            OnProtection?.Invoke();
             if (LoseStopReply) throw new BrokerOrderOutcomeUnknownException(request.ClientReference);
             return Task.FromResult(new BrokerProtectionSnapshot(request.ClientReference, "stop-" + Stops.Count, "TRIGGER_PENDING", request.Quantity, request.StopLoss, clock.GetUtcNow()));
         }
-        public Task<IReadOnlyList<BrokerPositionSnapshot>> GetPositionsAsync(CancellationToken token) => Task.FromResult<IReadOnlyList<BrokerPositionSnapshot>>(Positions);
+        public int PositionChecks;
+        public Task<IReadOnlyList<BrokerPositionSnapshot>> GetPositionsAsync(CancellationToken token)
+        {
+            PositionChecks++;
+            return Task.FromResult<IReadOnlyList<BrokerPositionSnapshot>>(Positions);
+        }
         public Task<BrokerOrderSnapshot?> GetOrderAsync(string reference, CancellationToken token) => Task.FromResult(Lookup?.Invoke(reference));
         public Task<BrokerOrderSnapshot> CancelAsync(string reference, CancellationToken token) => throw new NotSupportedException();
         public Task<BrokerReconciliationResult> ReconcileAsync(IReadOnlyCollection<ExpectedBrokerPosition> expectedPositions, CancellationToken token) => throw new NotSupportedException();

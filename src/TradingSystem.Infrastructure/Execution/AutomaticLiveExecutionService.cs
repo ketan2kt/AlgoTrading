@@ -53,7 +53,11 @@ internal sealed partial class AutomaticLiveExecutionService(
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         // Already-sent buys are exposure, not admission requests. A disconnected
         // arm service or an unrelated reconciliation hold must not strand a fill.
-        var recoveredEntry = await RecoverSubmittedEntryAsync(db, cancellationToken);
+        // No recovery, stop rollover or external exit is possible without a
+        // managed order. Read the authoritative ledger each cycle (no TTL).
+        var hasWork = await OwnIntents(db).AnyAsync(i =>
+            (i.Status != "Closed" && i.Status != "Rejected") || i.ExternalReconciliationPending, cancellationToken);
+        var recoveredEntry = hasWork && await RecoverSubmittedEntryAsync(db, cancellationToken);
         var armService = scope.ServiceProvider.GetRequiredService<ILiveTradingArmService>();
         var arm = await armService.GetAsync(cancellationToken);
         arm = arm with { Markets = arm.Markets.Where(x => x.ExecutionBroker == broker.Broker).ToArray() };
@@ -63,17 +67,19 @@ internal sealed partial class AutomaticLiveExecutionService(
             if (readiness?.Read(market.Market, broker.Broker, timeProvider.GetUtcNow()).Status == "Unknown")
                 readiness.Report(market.Market, broker.Broker, "Unknown", "Checking broker readiness and managed exposure.", timeProvider.GetUtcNow());
         }
-        if (broker.Broker == "Upstox" && !arm.Markets.Any(x => x.Armed) &&
-            !await OwnIntents(db).AnyAsync(x => x.Status != "Closed" && x.Status != "Rejected", cancellationToken)) return;
+        if (broker.Broker == "Upstox" && !arm.Markets.Any(x => x.Armed) && !hasWork) return;
 
         // Disarming prevents new entries, not the management of positions already
         // opened while armed. Paper exits and protection changes still have to flow.
-        await RenewSwingProtectionAsync(db, cancellationToken);
-        // Reconcile external actions and our own stop fills before paper
-        // lifecycle changes can issue another sell or add-on.
-        await ReconcileExternalExitsAsync(db, cancellationToken);
-        await ReconcileAsync(db, cancellationToken);
-        await SyncProtectedPositionsAsync(db, cancellationToken);
+        if (hasWork)
+        {
+            await RenewSwingProtectionAsync(db, cancellationToken);
+            await ReconcileExternalExitsAsync(db, cancellationToken);
+            await ReconcileAsync(db, cancellationToken);
+            await SyncProtectedPositionsAsync(db, cancellationToken);
+        }
+        // Always reconcile live exposure and re-read blockers before entry,
+        // including when another worker created an intent after the first read.
         foreach (var marketArm in arm.Markets.Where(value => value.Armed && value.ChangedAtUtc is not null))
             await AuditMissedClosedPositionsAsync(db, marketArm.Market.ToLowerInvariant(),
                 marketArm.ChangedAtUtc!.Value, cancellationToken);
@@ -1285,6 +1291,8 @@ internal sealed partial class AutomaticLiveExecutionService(
             if (intent.StopLoss <= .05m)
                 throw new InvalidOperationException("Paper stop cannot be protected by a valid stop-limit order.");
             BrokerOrderSnapshot order;
+            DateTimeOffset? paperAt = null, beforeSendAt = null, acknowledgedAt = null;
+            var checksStartedAt = timeProvider.GetUtcNow();
             if (intent.Status == "Pending")
             {
                 if (recovered is not null) throw new InvalidOperationException("Cannot resume an unsent order.");
@@ -1320,7 +1328,8 @@ internal sealed partial class AutomaticLiveExecutionService(
                     (routeScope.ServiceProvider.GetService<IOptions<MarketDataOptions>>()?.Value ?? new MarketDataOptions()).MaximumAgeSeconds));
                 var check = await LiveEntryQuoteVerifier.CheckAsync(
                     PaperMarketDataGateway.Resolve(routeScope.ServiceProvider),
-                    new(instrument.Exchange, "FNO", instrument.TradingSymbol), timeProvider, maximumAge, intent.StopLoss, cancellationToken);
+                    new(instrument.Exchange, "FNO", instrument.TradingSymbol), timeProvider, maximumAge, intent.StopLoss, cancellationToken,
+                    routeScope.ServiceProvider.GetService<ProtectionQuoteCache>());
                 if (!check.Allowed)
                 {
                     intent.Reject(check.Reason, timeProvider.GetUtcNow());
@@ -1347,6 +1356,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                     DirectionalLimitPrice(intent.Direction, intent.RequestedEntry),
                     TradingSymbol: instrument.TradingSymbol, Exchange: instrument.Exchange,
                     Segment: "FNO", Product: "NRML", OrderType: "LIMIT"), VerifyBeforeSendAsync, cancellationToken);
+                acknowledgedAt = timeProvider.GetUtcNow();
 
                 async Task VerifyBeforeSendAsync(CancellationToken token)
                 {
@@ -1362,6 +1372,8 @@ internal sealed partial class AutomaticLiveExecutionService(
                     var finalQuote = LiveEntryQuoteVerifier.EvaluateEntry(check.Quote!, now, maximumAge, intent.StopLoss);
                     if (!finalQuote.Allowed) throw new EntryWithdrawnException(finalQuote.Reason);
                     token.ThrowIfCancellationRequested();
+                    paperAt = sourceAt;
+                    beforeSendAt = now;
                 }
             }
             else
@@ -1376,15 +1388,47 @@ internal sealed partial class AutomaticLiveExecutionService(
                 intent.Submitted(order.BrokerOrderId, timeProvider.GetUtcNow());
                 await db.SaveChangesAsync(cancellationToken);
             }
+            // Read a new buy once ahead of the normal cadence. A missing, empty or
+            // partial book this early must not trigger cancellation, a resend or a
+            // shorter fill window. Only an exact full fill can advance protection.
+            var firstWait = 500;
+            var earlierQuantity = 0;
+            if (!intent.IsSwing && beforeSendAt.HasValue && order.State == OrderState.BrokerAcknowledged && order.FilledQuantity == 0)
+            {
+                var pollStarted = timeProvider.GetTimestamp();
+                await Task.Delay(TimeSpan.FromMilliseconds(150), timeProvider, cancellationToken);
+                // This extra read must not turn a short network interruption
+                // into a failed entry. Keep the original 500 ms poll as fallback.
+                using var probe = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                probe.CancelAfter(TimeSpan.FromMilliseconds(350));
+                BrokerOrderSnapshot? early = null;
+                try { early = await broker.GetOrderAsync(intent.ClientReference, probe.Token); }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+                catch (TimeoutException) { }
+                catch (GrowwApiException ex) when (ex.StatusCode is 408 or >= 500) { }
+                catch (Infrastructure.Broker.Upstox.UpstoxExecutionException ex) when (ex.HttpStatus is 408 or >= 500) { }
+                catch (HttpRequestException ex) when (ex.GetType() == typeof(HttpRequestException) && ex.StatusCode == null) { }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (early is not null)
+                {
+                    CheckRecoveredOrder(early);
+                    earlierQuantity = early.FilledQuantity;
+                    if (early.State == OrderState.Filled && early.FilledQuantity == intent.Quantity)
+                        order = early;
+                }
+                firstWait = (int)Math.Max(0, Math.Ceiling(500 - timeProvider.GetElapsedTime(pollStarted).TotalMilliseconds));
+            }
             for (var attempt = 0; attempt < 20 &&
                      order.FilledQuantity == 0 && order.State is not
                      (OrderState.Cancelled or OrderState.RejectedByBroker or
                       OrderState.ReconciliationRequired); attempt++)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+                await Task.Delay(TimeSpan.FromMilliseconds(attempt == 0 ? firstWait : 500), timeProvider, cancellationToken);
                 order = await broker.GetOrderAsync(intent.ClientReference, cancellationToken)
                         ?? throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
                 CheckRecoveredOrder(order);
+                if (order.FilledQuantity < earlierQuantity)
+                    throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
             }
             if (order.FilledQuantity <= 0)
             {
@@ -1434,6 +1478,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                  await AvailableManagedQuantityAsync(db, intent, cancellationToken) != order.FilledQuantity))
                 throw new BrokerOrderOutcomeUnknownException(intent.ClientReference);
             var fillPriceMissing = order.AverageFillPrice is null;
+            var fillConfirmedAt = timeProvider.GetUtcNow();
             // Groww can report a filled quantity before its trades endpoint has a
             // price. Protect the real position using the paper stop anyway, then
             // block further live entries until its fill price is reconciled.
@@ -1457,6 +1502,8 @@ internal sealed partial class AutomaticLiveExecutionService(
             await TryRecordLiveEventAsync(db, intent, "EntryFilledAndProtected",
                 new { order.BrokerOrderId, order.FilledQuantity,
                     order.AverageFillPrice, order.PricedQuantity, entryObservedAtUtc = order.UpdatedAtUtc,
+                    entryClock = new { paperAt, intent.CreatedAtUtc, checksStartedAt, beforeSendAt,
+                        acknowledgedAt, fillConfirmedAt, full = order.FilledQuantity == intent.Quantity },
                     protection.BrokerProtectionId, protection.StopLoss,
                     protectiveLimit = broker.ProtectionLimit(protection.StopLoss),
                     protectionObservedAtUtc = protection.UpdatedAtUtc, protectionCallStartedAt, verifiedStop = protection }, cancellationToken);

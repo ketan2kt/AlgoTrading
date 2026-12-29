@@ -1,5 +1,11 @@
 # Current handover — 29 December 2026
 
+## D22 — entry timing and cold start, 29 December IST
+
+Release based on 1a9e449. Read-only journal preparation, independent quote and persistence work, empty-ledger fast path, source-fenced live quotes, scoped Groww lookup, fresh Upstox buy status, early full-fill check and signal/approval-to-fill timing in Daily Analysis. No strategy, sizing, exit, risk or switch changes. Both broker exposure checks remain. Startup preparation is opportunistic, never an approval or a barrier to protection.
+
+Local PostgreSQL, four isolated .NET test processes, 10 lots, scripted feed and broker acknowledgements. From Nifty signal policy (fixture market inputs, actual admission, journal and fill path) or Sensex recovery evaluation to checked full fill by protection request: Nifty Groww 1,615 ms, Upstox 1,760 ms; Sensex Groww 1,135 ms, Upstox 1,109 ms. Startup reads separate; no preceding idle execution cycle. NOT live timings. A simultaneous local build and a separate, unprepared, already-saved-fill restart test took 5,720 ms to the mock fill. Do not infer an SLA. No linked actual live entries in the 21–29 December sample. Verify future paired signal/approval, paper, send, acknowledgement and complete-fill timestamps; missing links or partials are unknown. No orders placed. Deployment via [Azure deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml) only on successful main CI and exact package.
+
 ## D21 release — stale Nifty ticks and Sensex closed-strike verification
 
 Based on 2f18c6a, authorised for deployment after CI. Nifty schedules the first quote poll at the open and only while flat waits up to 220 ms for an actual new tick on a stale read; keep one-second stream age, source/version, cancellation, next-minute and late-wake checks. Sensex reuses a catalog-verified exact prev_ohlc during bracket verification, prioritises the requested comparison when several disagree and allows a targeted proof during a stalled broad request. Earlier retries, same three proof attempts and 720 ms comparison window. No strategy, stop, exit, risk, lot or order changes.

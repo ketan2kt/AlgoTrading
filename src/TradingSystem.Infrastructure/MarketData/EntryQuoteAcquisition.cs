@@ -9,6 +9,14 @@ internal static class EntryQuoteAcquisition
 {
     internal sealed record Receipt(GrowwQuote Quote, DateTimeOffset ReceivedAtUtc, bool CacheHit);
 
+    // A live recheck needs a new book, never the cached snapshot that admitted
+    // the paper trade. Require BOTH exchange time and receipt after this fence.
+    internal static Task<Receipt> ReadLiveAsync(
+        Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>> fetch,
+        ProtectionQuoteCache cache, GrowwQuoteRequest request, TimeProvider clock, CancellationToken token) =>
+        ReadCoreAsync(fetch, cache, request, clock, TimeSpan.FromSeconds(12), null, null,
+            clock.GetUtcNow().AddTicks(1), token);
+
     // Match the held-book worker's two 2s attempts. The independent stop
     // observer stays active; never use a stale receipt to meet this budget.
     internal static async Task<GrowwQuote> ReadHeldAsync(
@@ -76,13 +84,13 @@ internal static class EntryQuoteAcquisition
             }
             // A failing REST task and the other feed can complete together.
             // Check the book once more without reviving a cancelled read.
-            if (openedAt.HasValue && pending is { IsCompletedSuccessfully: false } &&
+            if (watch && pending is { IsCompletedSuccessfully: false } &&
                 cache is not null && !linked.IsCancellationRequested &&
                 clock.GetUtcNow() is var checkedAt && checkedAt < requestDeadline &&
-                cache.TryGetObservation(request, checkedAt, out var alternative, openedAt))
+                cache.TryGetObservation(request, checkedAt, out var alternative, openedAt, requiredSource))
                 return new(alternative.Quote, alternative.ReceivedAtUtc, true);
             pending ??= fetch(request, linked.Token);
-            var quote = openedAt.HasValue ? await pending.WaitAsync(linked.Token) : await pending;
+            var quote = await pending.WaitAsync(linked.Token);
             // A provider which finishes after cancellation cannot revive an
             // expired request merely by returning a successful payload.
             if (budget.IsCancellationRequested || clock.GetUtcNow() > requestDeadline)

@@ -103,6 +103,8 @@ public sealed class UpstoxExecutionContractTests
         await http.SendAsync(HttpMethod.Put, "v3/order/modify", new { quantity = 50 }, default);
         await http.SendAsync(HttpMethod.Get, "v2/order/retrieve-all", null, default);
         Assert.Equal(3, handler.Calls);
+        await http.SendAsync(HttpMethod.Get, "v2/order/retrieve-all", null, default, freshRead: true);
+        Assert.Equal(4, handler.Calls);
     }
 
     [Fact]

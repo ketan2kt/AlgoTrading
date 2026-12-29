@@ -31,15 +31,19 @@ internal static class LiveEntryQuoteVerifier
     }
 
     internal static async Task<Result> CheckAsync(IGrowwReadOnlyGateway marketData, GrowwQuoteRequest request,
-        TimeProvider clock, TimeSpan? maximumAge, decimal stop, CancellationToken token)
+        TimeProvider clock, TimeSpan? maximumAge, decimal stop, CancellationToken token, ProtectionQuoteCache? cache = null)
     {
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
-            var quote = await (marketData is PaperMarketDataGateway routed && maximumAge.HasValue
-                ? routed.ReadQuoteAsync(request, maximumAge, timeout.Token)
-                : marketData.GetQuoteAsync(request, timeout.Token));
+            Task<GrowwQuote> Read(GrowwQuoteRequest contract, CancellationToken ct) =>
+                marketData is PaperMarketDataGateway routed && maximumAge.HasValue
+                    ? routed.ReadQuoteAsync(contract, maximumAge, ct)
+                    : marketData.GetQuoteAsync(contract, ct);
+            var quote = maximumAge.HasValue && cache is not null
+                ? (await EntryQuoteAcquisition.ReadLiveAsync(Read, cache, request, clock, timeout.Token)).Quote
+                : await Read(request, timeout.Token).WaitAsync(timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
             return EvaluateEntry(quote, clock.GetUtcNow(), maximumAge, stop);
         }

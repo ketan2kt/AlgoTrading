@@ -66,7 +66,8 @@ internal sealed class UpstoxBrokerGateway(UpstoxExecutionHttp http, UpstoxPaperD
     public async Task<BrokerOrderSnapshot?> GetOrderAsync(string reference, CancellationToken token)
     {
         ValidateReference(reference);
-        var rows = Array(await http.SendAsync(HttpMethod.Get, "v2/order/retrieve-all", null, token));
+        var rows = Array(await http.SendAsync(HttpMethod.Get, "v2/order/retrieve-all", null, token,
+            freshRead: reference.StartsWith("LE", StringComparison.Ordinal)));
         var matches = rows.Where(x => OptionalText(x, "tag") == reference).ToArray();
         if (matches.Length == 0) return null;
         if (matches.Length != 1) throw new BrokerOrderOutcomeUnknownException(reference);
@@ -230,7 +231,8 @@ internal sealed class UpstoxBrokerGateway(UpstoxExecutionHttp http, UpstoxPaperD
         // quantity is identical. Missing prices or additional fills always reread.
         if (pricedFills.TryGetValue(id, out var saved) && saved.Side == side && saved.Quantity == expectedQuantity &&
             clock.GetUtcNow() - saved.At < TimeSpan.FromMinutes(2)) return (saved.Quantity, saved.Price);
-        var rows = Array(await http.SendAsync(HttpMethod.Get, "v2/order/trades?order_id=" + Uri.EscapeDataString(id), null, token));
+        var rows = Array(await http.SendAsync(HttpMethod.Get, "v2/order/trades?order_id=" + Uri.EscapeDataString(id), null, token,
+            freshRead: side == Direction.Buy && expectedQuantity > 0));
         var fills = new Dictionary<string, (int Quantity, decimal Price)>(StringComparer.Ordinal);
         foreach (var row in rows)
         {

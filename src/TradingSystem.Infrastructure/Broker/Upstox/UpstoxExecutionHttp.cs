@@ -20,7 +20,7 @@ internal sealed class UpstoxExecutionHttp(IHttpClientFactory clients, IServiceSc
     public void Dispose() => budget.Dispose();
 
     internal async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken token,
-        Func<CancellationToken, Task>? beforeSend = null)
+        Func<CancellationToken, Task>? beforeSend = null, bool freshRead = false)
     {
         if (!options.Value.Enabled || options.Value.Sandbox || !options.Value.StaticIpVerified)
             throw new InvalidOperationException("Upstox execution is not configured with verified egress.");
@@ -35,6 +35,13 @@ internal sealed class UpstoxExecutionHttp(IHttpClientFactory clients, IServiceSc
         }
         lock (readLock)
         {
+            if (method == HttpMethod.Get && freshRead)
+            {
+                // A pre-submit scan can finish after the order was accepted.
+                // Retire both the cached result and outstanding writers.
+                mutationVersion++;
+                reads.Remove(path);
+            }
             readVersion = mutationVersion;
             if (method == HttpMethod.Get && reads.TryGetValue(path, out var saved) &&
                 clock.GetUtcNow() - saved.At < TimeSpan.FromSeconds(1)) return saved.Data;

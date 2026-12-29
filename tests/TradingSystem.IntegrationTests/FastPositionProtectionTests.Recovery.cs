@@ -86,7 +86,15 @@ public sealed partial class FastPositionProtectionTests
         (1, "waitPreferred"), (-1, "waitPreferred"),
         (1, "killDuringWatch"), (-1, "killDuringWatch") });
 
-    private static async Task CheckRecoveryAsync((int Side, string Scenario)[] scenarios, int lots = 10)
+    [DockerFact]
+    public Task SensexDecisionClockIncludesConfirmationAndBrokerFill() =>
+        CheckRecoveryAsync([(1, "regular")], clockRoute: "Groww");
+
+    [DockerFact]
+    public Task SensexUpstoxDecisionClockIncludesConfirmationAndBrokerFill() =>
+        CheckRecoveryAsync([(-1, "regular")], clockRoute: "Upstox");
+
+    private static async Task CheckRecoveryAsync((int Side, string Scenario)[] scenarios, int lots = 10, string? clockRoute = null)
     {
         foreach (var (side, scenario) in scenarios)
         {
@@ -390,6 +398,9 @@ public sealed partial class FastPositionProtectionTests
                 f.Lots.Release.SetResult();
                 await pending;
             }
+            if (clockRoute != null)
+                await FeedIndependentLiveEntryTests.MeasureDecisionAsync(db, f.Clock.Now, "SENSEX", clockRoute,
+                    f.Wake, 1597.05m, () => f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token));
             for (var i = 0; i < 2 && scenario != "expired"; i++)
                 await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
             var positions = await db.MarketPaperPositions.AsNoTracking().ToListAsync();

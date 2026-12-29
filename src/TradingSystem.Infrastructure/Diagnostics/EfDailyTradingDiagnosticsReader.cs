@@ -490,6 +490,17 @@ internal sealed class EfDailyTradingDiagnosticsReader(
                     incomparablePeaks.Add(trade.TradeId);
             }
         }
+        var fillsByTrade = trades.ToDictionary(t => t.TradeId);
+        reviews = reviews.Select(review =>
+        {
+            var trade = fillsByTrade[review.TradeId];
+            var source = trade.SignalId ?? trade.TradeId;
+            var paperAt = trade.OpenedAtUtc;
+            if (trade.SignalId.HasValue && !fills.TryGetValue($"{source:N}-ENTRY", out paperAt)) return review;
+            return review with { EntryTiming = DailyExecutionEvidence.Timing(
+                entryEvidence.GetValueOrDefault(trade.TradeId)?.Json, paperAt, lifecycle[source],
+                intents.GetValueOrDefault(source)) };
+        }).ToArray();
         var profitReview = DailyProfitReviewBuilder.Build(trades, entryEvidence, postExit, finalUnits, incomparablePeaks);
         // Capital needs only durable fills, never quote archives or a replay job.
         var capitalTrades = new List<DailyCapitalTrade>();

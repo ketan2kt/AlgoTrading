@@ -18,18 +18,39 @@ internal sealed class EfPaperLifecycleAuditStore(
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    private static Task<bool> SignalExists(TradingDbContext db, Guid id, CancellationToken token) =>
+        db.Signals.AnyAsync(s => s.Id == id, token);
+
+    private static Task<Strategy?> FindStrategy(TradingDbContext db, string code, CancellationToken token) =>
+        db.Strategies.SingleOrDefaultAsync(s => s.Code == code, token);
+
+    private static Task<StrategyVersion?> FindVersion(TradingDbContext db, Guid id, string version, CancellationToken token) =>
+        db.StrategyVersions.SingleOrDefaultAsync(s => s.StrategyId == id && s.Version == version, token);
+
+    private static Task<bool> HasRisk(TradingDbContext db, Guid id, CancellationToken token) =>
+        db.RiskDecisions.AnyAsync(r => r.SignalId == id, token);
+
+    // Run the same parameterised reads as the real journal. No signal, order,
+    // decision or risk response is cached, constructed or written by this path.
+    internal static async Task PrimeReadsAsync(TradingDbContext db, CancellationToken token)
+    {
+        await SignalExists(db, Guid.Empty, token);
+        await FindStrategy(db, string.Empty, token);
+        await FindVersion(db, Guid.Empty, string.Empty, token);
+        await HasRisk(db, Guid.Empty, token);
+        await EfPaperKillSwitchService.ActiveAsync(db, token);
+    }
+
     public async Task PersistSignalAsync(
         StrategySignal signal,
         CancellationToken cancellationToken)
     {
-        if (await dbContext.Signals.AnyAsync(value => value.Id == signal.SignalId, cancellationToken))
+        if (await SignalExists(dbContext, signal.SignalId, cancellationToken))
         {
             return;
         }
 
-        var strategy = await dbContext.Strategies.SingleOrDefaultAsync(
-            value => value.Code == signal.StrategyId,
-            cancellationToken);
+        var strategy = await FindStrategy(dbContext, signal.StrategyId, cancellationToken);
         if (strategy is null)
         {
             strategy = new Strategy(Guid.NewGuid(), signal.StrategyId,
@@ -37,9 +58,7 @@ internal sealed class EfPaperLifecycleAuditStore(
             dbContext.Strategies.Add(strategy);
         }
 
-        var version = await dbContext.StrategyVersions.SingleOrDefaultAsync(
-            value => value.StrategyId == strategy.Id && value.Version == signal.StrategyVersion,
-            cancellationToken);
+        var version = await FindVersion(dbContext, strategy.Id, signal.StrategyVersion, cancellationToken);
         if (version is null)
         {
             version = new StrategyVersion(
@@ -88,9 +107,7 @@ internal sealed class EfPaperLifecycleAuditStore(
         CancellationToken cancellationToken,
         PaperOptionExecutionProposal? optionProposal = null)
     {
-        if (await dbContext.RiskDecisions.AnyAsync(
-                value => value.SignalId == signalId,
-                cancellationToken))
+        if (await HasRisk(dbContext, signalId, cancellationToken))
         {
             return;
         }

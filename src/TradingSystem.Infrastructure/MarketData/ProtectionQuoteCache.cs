@@ -66,6 +66,9 @@ internal sealed class ProtectionQuoteCache : IBrokerBookReceiptSink
             var source = GrowwQuoteTimestamp.ToUtc(observation.Quote.LastTradeTimeEpochMilliseconds);
             var prior = GrowwQuoteTimestamp.ToUtc(old.Quote.LastTradeTimeEpochMilliseconds);
             if (source is not null && prior is not null && source < prior) return old;
+            // A batch can carry two prints stamped with the same local clock.
+            // Prefer only a demonstrably newer exchange print in that tie.
+            if (observation.ReceivedAtUtc == old.ReceivedAtUtc && source > prior) return observation;
             return observation.ReceivedAtUtc > old.ReceivedAtUtc ? observation : old;
         });
         BookUpdated?.Invoke(observation.Request, observation.Quote.Source);

@@ -330,6 +330,7 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
+        cycleTiming.Enter("SpotSnapshot");
         var selectedSource = DataSource;
         var latest = await db.MarketObservations.AsNoTracking()
             .Where(value => value.InstrumentId == instrument.Id && value.Source == selectedSource)
@@ -904,7 +905,8 @@ internal sealed partial class AutomatedPaperTradingService(
                 return;
             }
         }
-        cycleInputs["closeToSignalMs"] = (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
+        var signalAt = timeProvider.GetUtcNow();
+        cycleInputs["closeToSignalMs"] = (long)(signalAt - candleDecisionTime).TotalMilliseconds;
         var preEntryStateV2 = MarketStateRouterV2.Analyze(strategyContext.RecentCandles,
             vwap, fast, slow);
         // Observation-only challenger. It records a persistent multi-candle thesis but
@@ -1218,20 +1220,43 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
         cycleInputs["configuredLots"] = configuredLots;
-        cycleTiming.Enter("EntryQuote");
+        cycleTiming.Enter("EntrySignalJournal");
+        var quoteAgeLimit = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
+        var contractRequest = new GrowwQuoteRequest("NSE", "FNO", selectedOption.TradingSymbol);
+        var quoteStartedAt = timeProvider.GetUtcNow();
+        using var quoteCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var pendingQuote = EntryQuoteAcquisition.ReadAsync(growwGateway.GetQuoteAsync, protectionQuotes,
+            contractRequest, timeProvider, quoteAgeLimit, signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc,
+            quoteCancellation.Token, latestCandle.Source);
+        // Only the read overlaps the durable claim; no risk, fill or live action
+        // before persistence. A journal failure is never a quote retry.
         if (handoff.Retry?.QuoteClaimed != true)
         {
-            handoff.Decided();
-            NiftyQuoteRecovery.Stage(db, signal, selectedOption.InstrumentId);
-            await audit.PersistSignalAsync(signal, cancellationToken);
+            try
+            {
+                handoff.Decided();
+                NiftyQuoteRecovery.Stage(db, signal, selectedOption.InstrumentId);
+                await audit.PersistSignalAsync(signal, cancellationToken);
+            }
+            catch
+            {
+                await quoteCancellation.CancelAsync();
+                try { await pendingQuote; } catch (Exception) { /* preserve the persistence error */ }
+                throw;
+            }
         }
+        var journaledAt = timeProvider.GetUtcNow();
+        cycleTiming.Enter("EntryQuote");
         EntryQuoteAcquisition.Receipt receipt;
-        var quoteAgeLimit = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
         try
         {
-            receipt = await EntryQuoteAcquisition.ReadAsync(growwGateway.GetQuoteAsync, protectionQuotes,
-                new("NSE", "FNO", selectedOption.TradingSymbol), timeProvider, quoteAgeLimit,
-                signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc, cancellationToken, latestCandle.Source);
+            receipt = await pendingQuote;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (receipt.Quote.Source == latestCandle.Source && protectionQuotes?.TryGetObservation(
+                    contractRequest, timeProvider.GetUtcNow(), out var latestBook, requiredSource: latestCandle.Source) == true &&
+                latestBook.ReceivedAtUtc > receipt.ReceivedAtUtc &&
+                latestBook.Quote.LastTradeTimeEpochMilliseconds >= receipt.Quote.LastTradeTimeEpochMilliseconds)
+                receipt = new(latestBook.Quote, latestBook.ReceivedAtUtc, true);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
             NiftyQuoteRecovery.Transient(ex))
@@ -1255,6 +1280,8 @@ internal sealed partial class AutomatedPaperTradingService(
                 signalId: signal.SignalId, optionSymbol: selectedOption.TradingSymbol);
             return;
         }
+        var quotedAt = timeProvider.GetUtcNow();
+        cycleTiming.Enter("EntryAdmission");
         if (handoff.Retry?.QuoteClaimed != true &&
             !await NiftyQuoteRecovery.SealAsync(db, signal, false, cancellationToken)) return;
         var quote = receipt.Quote;
@@ -1408,6 +1435,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 return;
             }
         }
+        var approvedAt = timeProvider.GetUtcNow();
         if (decision.Approved)
         {
             // Store only on the immutable proposal, never on the decision or broker request.
@@ -1518,14 +1546,13 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
-        var entryReference = $"{signal.SignalId:N}-ENTRY";
-        await broker.SubmitAsync(new BrokerOrderRequest(entryReference,
-            selectedOption.InstrumentId, Direction.Buy, decision.ApprovedQuantity,
-            pricing.EntryPrice), cancellationToken);
-        var entry = await paperControl.ProcessNextFillAsync(entryReference, cancellationToken);
-        if (entry.State != OrderState.Filled)
-            throw new InvalidOperationException($"Paper option entry ended in state {entry.State}.");
-        scope.ServiceProvider.GetRequiredService<LiveExecutionWakeSignal>().Notify();
+        cycleTiming.Enter("PaperFill");
+        var entry = await CommitApprovedEntryAsync(broker, paperControl,
+            scope.ServiceProvider.GetRequiredService<LiveExecutionWakeSignal>(), signal.SignalId,
+            selectedOption.InstrumentId, decision.ApprovedQuantity, pricing.EntryPrice, cancellationToken);
+        cycleInputs["entryClock"] = new { signalAt, quoteStartedAt, journaledAt, quotedAt,
+            receipt.ReceivedAtUtc, receipt.CacheHit, approvedAt, submitAt, paperAt = entry.UpdatedAtUtc,
+            candleClose = candleDecisionTime, committedAt = timeProvider.GetUtcNow() };
 
         await TracePaperProtectionAsync(db, signal.SignalId, instrument.Id, decision.FinalStopLoss,
             entry.FilledQuantity, entry.UpdatedAtUtc, cancellationToken);
@@ -1546,6 +1573,7 @@ internal sealed partial class AutomatedPaperTradingService(
             "{}", JsonSerializer.Serialize(new
             {
                 version = "nifty-reasoning-v1", market = "nifty", advisoryOnly = true,
+                entryClock = cycleInputs["entryClock"],
                 signalId = signal.SignalId, signal.StrategyId, signal.StrategyVersion,
                 entryReview = new { setup = signal.StrategyId, regime = regime.Regime.ToString(),
                     configuredLots, lotSize = selectedOption.LotSize, approvedUnits = decision.ApprovedQuantity,
@@ -1590,6 +1618,19 @@ internal sealed partial class AutomatedPaperTradingService(
             optionType: selectedOption.Type.ToString(), optionExpiry: selectedOption.ExpiryDate,
             optionStrike: selectedOption.StrikePrice, optionLotSize: selectedOption.LotSize,
             currentOptionPrice: entry.AverageFillPrice);
+    }
+
+    internal static async Task<BrokerOrderSnapshot> CommitApprovedEntryAsync(IBrokerGateway gateway,
+        IPaperBrokerControl paper, LiveExecutionWakeSignal wake, Guid signalId, Guid instrumentId,
+        int quantity, decimal price, CancellationToken token)
+    {
+        var reference = $"{signalId:N}-ENTRY";
+        await gateway.SubmitAsync(new BrokerOrderRequest(reference, instrumentId, Direction.Buy, quantity, price), token);
+        var entry = await paper.ProcessNextFillAsync(reference, token);
+        if (entry.State != OrderState.Filled)
+            throw new InvalidOperationException($"Paper option entry ended in state {entry.State}.");
+        wake.Notify();
+        return entry;
     }
 
     private async Task<bool> ManageOpenPositionAsync(IServiceProvider services, RebuiltTradeState tradeState,

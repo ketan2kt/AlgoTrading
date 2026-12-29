@@ -839,6 +839,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
 
         entryTimings[market.Code].Enter("OptionQuote");
+        var candidateAt = timeProvider.GetUtcNow();
         SensexContinuationFeed.Fill? recoveryFill = null;
         EntryQuoteAcquisition.Receipt entryQuote;
         var window = recovery is { Plan.Stage: RecoveryStage.Signal, Early: null } ? null : OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, priceBars,
@@ -880,7 +881,6 @@ internal sealed partial class MultiMarketPaperTradingService(
         if (recovery != null)
         {
             entryTimings[market.Code].Enter("OptionDipRecovery");
-            await premiumTask;
             var trace = new SensexContinuationFeed.WatchTrace();
             // This offer is from the independent option socket, not either cash
             // route. Never refresh its timestamp or infer a fill on a new book.
@@ -892,9 +892,14 @@ internal sealed partial class MultiMarketPaperTradingService(
             }
             else if (recoveryFill == null && handoff.Retry?.Watch?.BeforeSignal == null)
             {
-                recoveryFill = await recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
+                // Observe the crossing while loading the closed premium bars.
+                // Both checks must finish under the original quote deadline.
+                var watchTask = recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
                     recovery.Engine, recovery.Plan, cancellationToken, trace);
+                await Task.WhenAll(watchTask, premiumTask);
+                recoveryFill = await watchTask;
             }
+            await premiumTask;
             entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
             entryTimings[market.Code].Enter("OptionRecoveryValidation");
             if (recoveryFill == null)
@@ -943,6 +948,8 @@ internal sealed partial class MultiMarketPaperTradingService(
             lastEvaluated.TryRemove(market.Code, out _);
             throw new GrowwApiException("Paper provider changed; refresh the setup from the new candle stream.", "PAPER_SOURCE_CHANGED");
         }
+        var signalAt = recoveryFill?.Tick.Received ?? candidateAt;
+        entryTimings[market.Code].Enter("EntryExposure");
         var entry = market.ExecuteOptions ? quote.OfferPrice ?? quote.LastPrice : quote.LastPrice;
         if (entry <= 0)
         {
@@ -1043,6 +1050,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 return;
             }
         }
+        var approvedAt = timeProvider.GetUtcNow();
         SensexReasoningSnapshot? reasoning = null;
         if (market == TradingMarketCatalog.Sensex)
         {
@@ -1072,6 +1080,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 sameSide.Count(x => x.Status == "Active"),
                 sameSide.Count(x => x.Status != "Active" && x.RealisedPnl < 0));
         }
+        entryTimings[market.Code].Enter("EntryRevalidation");
         var recordedStrategy = decision.Strategy;
         if(entryOpportunity is {} intent && !await OpportunityStillValidAsync(db,market,underlying,latest,intent,priceBars,cancellationToken))
         {
@@ -1149,6 +1158,8 @@ internal sealed partial class MultiMarketPaperTradingService(
             {
                 positionId = position.Id,
                 strategy = decision.Strategy,
+                entryClock = new { candleClose = latest.OpenTimeUtc.AddSeconds(interval), signalAt,
+                    approvedAt, paperAt = filledAt, receivedAtUtc = quoteReceivedAt, confirmedTickAt = recoveryFill?.Intent.At },
                 reasoning, professionalPlan, riskBudget, premiumResponse,
                 entryReview = market == TradingMarketCatalog.Sensex ? new {
                     setup = recordedStrategy, regime = marketStateV2?.State.ToString(),
@@ -1196,6 +1207,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                     supplementalSensexEntry
                 })));
         }
+        entryTimings[market.Code].Enter("EntryCommit");
         await db.SaveChangesAsync(cancellationToken);
         if (market == TradingMarketCatalog.Sensex)
         {

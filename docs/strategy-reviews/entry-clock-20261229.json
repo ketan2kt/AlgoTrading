@@ -1,0 +1,16 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "baseline": "1a9e449fe111d84c2a7646585af23fbdc9c23150",
+  "affected": ["nifty", "sensex"],
+  "reason": "Move journal query preparation off the first order, overlap independent reads, remove redundant empty-account work and check an acknowledged intraday buy for a verified complete fill sooner. Preserve both exposure checks, broker identity, quote freshness, final admission, risk, stop, exit and sizing policies. Report signal, approval and full-fill timing separately. No strategy path or prerequisite removed.",
+  "limitations": "Receiving a valid book sooner can restore an evaluation previously lost to delay. Local decision-to-fill measurements use simulated broker replies; no exchange latency or execution guarantee is implied. Historical unpaired observations are unknown.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/DailyExecutionEvidenceTests.cs",
+    "tests/TradingSystem.ContractTests/EntryQuoteAcquisitionTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxExecutionContractTests.cs",
+    "tests/TradingSystem.IntegrationTests/FeedIndependentLiveEntryTests.DecisionClock.cs",
+    "tests/TradingSystem.IntegrationTests/FeedIndependentLiveEntryTests.EntryGuards.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ]
+}

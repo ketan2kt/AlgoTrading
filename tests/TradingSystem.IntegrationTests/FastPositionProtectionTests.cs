@@ -346,6 +346,7 @@ public sealed partial class FastPositionProtectionTests
         public ServiceProvider Services { get; private set; } = null!;
         public TradingEngineEvidenceRecorder Evidence { get; private set; } = null!;
         public MultiMarketPaperTradingService Markets { get; private set; } = null!;
+        public LiveExecutionWakeSignal Wake => wake;
         public AutomatedPaperTradingService Nifty { get; private set; } = null!;
         public FailAuditOnce Fault { get; } = new();
         private PostgreSqlContainer? container;

@@ -100,6 +100,7 @@ public static class DependencyInjection
             return provider.GetRequiredService<PaperBrokerGateway>();
         });
         services.AddHostedService<PaperBrokerRecoveryService>();
+        services.AddHostedService<EntryReadWarmup>();
 
         services.AddOptions<GrowwOptions>()
             .Bind(configuration.GetSection(GrowwOptions.SectionName))

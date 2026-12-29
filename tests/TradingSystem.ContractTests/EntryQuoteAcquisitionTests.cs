@@ -6,6 +6,46 @@ namespace TradingSystem.ContractTests;
 public sealed class EntryQuoteAcquisitionTests
 {
     [Theory]
+    [InlineData("NSE", "NIFTY26DEC25750PE", "Groww")]
+    [InlineData("NSE", "NIFTY26DEC25750CE", "Upstox")]
+    [InlineData("BSE", "SENSEX26DEC84000CE", "Groww")]
+    [InlineData("BSE", "SENSEX26DEC84000PE", "Upstox")]
+    public async Task LiveRecheckRacesSlowReadOnlyWithANewExactBook(string exchange, string symbol, string source)
+    {
+        var clock = new Clock();
+        var cache = new ProtectionQuoteCache();
+        var contract = new GrowwQuoteRequest(exchange, "FNO", symbol);
+        var old = Quote(clock.Now) with { Source = source };
+        cache.ObserveBrokerBook(contract, old, clock.Now);
+        var blocked = new TaskCompletionSource<GrowwQuote>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken readToken = default;
+        var read = EntryQuoteAcquisition.ReadLiveAsync((_, ct) => { readToken = ct; return blocked.Task; },
+            cache, contract, clock, default);
+        clock.Now = clock.Now.AddMilliseconds(120);
+        cache.ObserveBrokerBook(contract, old, clock.Now);
+        var book = Quote(clock.Now) with { Source = source };
+        cache.ObserveBrokerBook(new(exchange, "FNO", symbol + "X"), book, clock.Now);
+        Assert.False(read.IsCompleted);
+        cache.ObserveBrokerBook(contract, book, clock.Now);
+        var receipt = await read.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.Same(book, receipt.Quote);
+        Assert.Equal(clock.Now, receipt.ReceivedAtUtc);
+        Assert.True(readToken.IsCancellationRequested);
+        blocked.SetResult(old);
+    }
+
+    [Fact]
+    public async Task NonCooperativeGatewayCannotHoldAnExpiredRequestWithoutCache()
+    {
+        var blocked = new TaskCompletionSource<GrowwQuote>();
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => EntryQuoteAcquisition.ReadAsync((_, _) => blocked.Task,
+            null, new("BSE", "FNO", "SENSEXCE"), TimeProvider.System, TimeSpan.FromMilliseconds(30), null, default)
+            .WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Contains("freshness budget", error.Message);
+        blocked.SetResult(Quote(DateTimeOffset.UtcNow));
+    }
+
+    [Theory]
     [InlineData("Groww")]
     [InlineData("Upstox")]
     public async Task NiftyHeldQuoteDoesNotWaitForStalledGatewayOrRevivePreEntryBook(string provider)

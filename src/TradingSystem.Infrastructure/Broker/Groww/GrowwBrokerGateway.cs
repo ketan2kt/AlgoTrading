@@ -233,23 +233,32 @@ public sealed partial class GrowwBrokerGateway(
     {
         var payload = await SendAsync<PositionsPayload>(HttpMethod.Get,
             "/v1/positions/user?segment=FNO", null, cancellationToken);
+        var positions = payload.Positions ?? [];
+        var symbols = positions.Where(p => p.Quantity != 0 && !string.IsNullOrWhiteSpace(p.TradingSymbol))
+            .Select(p => p.TradingSymbol!).Distinct(StringComparer.Ordinal).ToArray();
+        if (symbols.Length == 0) return [];
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-        var instruments = await db.Instruments.AsNoTracking()
-            .Where(value => value.IsActive)
-            .ToDictionaryAsync(value => value.TradingSymbol, StringComparer.Ordinal, cancellationToken);
+        // Do not materialize the entire active derivatives catalogue at every
+        // account check. Duplicate matches for an exposed symbol still fail closed.
+        var instruments = await ActivePositionContracts(db, symbols)
+            .Select(value => new { value.TradingSymbol, value.Id })
+            .ToDictionaryAsync(value => value.TradingSymbol, value => value.Id, StringComparer.Ordinal, cancellationToken);
         var result = new List<BrokerPositionSnapshot>();
-        foreach (var position in payload.Positions ?? [])
+        foreach (var position in positions)
         {
             if (position.Quantity == 0 || string.IsNullOrWhiteSpace(position.TradingSymbol) ||
-                !instruments.TryGetValue(position.TradingSymbol, out var instrument))
+                !instruments.TryGetValue(position.TradingSymbol, out var instrumentId))
                 continue;
-            result.Add(new BrokerPositionSnapshot(instrument.Id,
+            result.Add(new BrokerPositionSnapshot(instrumentId,
                 position.Quantity > 0 ? Direction.Buy : Direction.Sell,
                 Math.Abs(position.Quantity), position.NetPrice));
         }
         return result;
     }
+
+    internal static IQueryable<Instrument> ActivePositionContracts(TradingDbContext db, string[] symbols) =>
+        db.Instruments.AsNoTracking().Where(value => value.IsActive && symbols.Contains(value.TradingSymbol));
 
     public async Task<BrokerReconciliationResult> ReconcileAsync(
         IReadOnlyCollection<ExpectedBrokerPosition> expectedPositions,

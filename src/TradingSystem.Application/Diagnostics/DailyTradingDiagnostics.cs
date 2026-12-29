@@ -60,8 +60,21 @@ public sealed record DailyExecutionReview(Guid TradeId, string Market, string Sy
     double? PaperToIntentSeconds, double? IntentToSubmittedSeconds)
 {
     public string? EntryRoute { get; init; }
+    public EntryTimingReview? EntryTiming { get; init; }
     public IReadOnlyList<StopComparisonRow> StopHistory { get; init; } = [];
     public LivePnlComparison? Pnl { get; init; }
+}
+
+// Broker fill *observation* is an upper bound on execution, never an exchange timestamp.
+public sealed record EntryTimingReview(double? CloseToSignalMs, double? SignalToApprovalMs,
+    double? ApprovalToPaperMs, double? SignalToPaperMs, double? PaperToSendMs,
+    double? SendToAcknowledgementMs, double? SendToFullFillObservedMs,
+    double? ApprovalToFullFillObservedMs, double? SignalToFullFillObservedMs)
+{
+    public bool? SignalToPaperWithinTwoSeconds => Within(SignalToPaperMs);
+    public bool? ApprovalToFullFillObservedWithinTwoSeconds => Within(ApprovalToFullFillObservedMs);
+    public bool? SignalToFullFillObservedWithinTwoSeconds => Within(SignalToFullFillObservedMs);
+    private static bool? Within(double? ms) => ms.HasValue ? ms.Value is >= 0 and <= 2000 : null;
 }
 
 public sealed record LivePnlComparison(string Status, string Reason, int? ClosedUnits = null,

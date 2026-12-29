@@ -8,7 +8,25 @@ namespace TradingSystem.Infrastructure.Diagnostics;
 internal static class DailyExecutionEvidence
 {
     internal sealed record Observation(Guid SourceId, DateTimeOffset At, string Event,
-        decimal? Fill, int? Quantity, decimal? PaperPrice = null, decimal? RequestedQuantity = null, string? Reason = null);
+        decimal? Fill, int? Quantity, decimal? PaperPrice = null, decimal? RequestedQuantity = null, string? Reason = null)
+    {
+        internal LiveClock? Clock { get; init; }
+    }
+    internal sealed record LiveClock(Guid IntentId, DateTimeOffset Paper, DateTimeOffset Send,
+        DateTimeOffset Acknowledged, DateTimeOffset Observed);
+
+    private static DateTimeOffset? Stamp(JsonElement json, string name) =>
+        json.ValueKind == JsonValueKind.Object && json.TryGetProperty(name, out var x) &&
+        x.ValueKind == JsonValueKind.String && x.TryGetDateTimeOffset(out var at) ? at : null;
+
+    private static LiveClock? ReadClock(JsonElement root, JsonElement d) =>
+        d.ValueKind == JsonValueKind.Object && d.TryGetProperty("entryClock", out var clock) &&
+        clock.ValueKind == JsonValueKind.Object && clock.TryGetProperty("full", out var full) &&
+        full.ValueKind == JsonValueKind.True && root.TryGetProperty("intentId", out var id) &&
+        id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var key) &&
+        Stamp(clock, "paperAt") is { } paper && Stamp(clock, "beforeSendAt") is { } send &&
+        Stamp(clock, "acknowledgedAt") is { } ack && Stamp(clock, "fillConfirmedAt") is { } fill &&
+        paper <= send && send <= ack && ack <= fill ? new(key, paper, send, ack, fill) : null;
 
     internal static Observation? Parse(DateTimeOffset at, string outcome, string json)
     {
@@ -33,9 +51,45 @@ internal static class DailyExecutionEvidence
             return new(source, at, outcome["LiveExecution:".Length..], Number("AverageFillPrice"),
                 d.ValueKind == JsonValueKind.Object && d.TryGetProperty("FilledQuantity", out var q) &&
                 q.ValueKind == JsonValueKind.Number && q.TryGetInt32(out var v) ? v : null,
-                Number("paperPrice"), Number("paperQuantity"));
+                Number("paperPrice"), Number("paperQuantity")) { Clock = ReadClock(root, d) };
         }
         catch (JsonException) { return null; }
+    }
+
+    internal static EntryTimingReview? Timing(string? json, DateTimeOffset paper, IEnumerable<Observation> events,
+        LiveExecutionIntent? intent)
+    {
+        static double? Ms(DateTimeOffset? start, DateTimeOffset? end) =>
+            start.HasValue && end.HasValue && end.Value >= start.Value ? (end.Value - start.Value).TotalMilliseconds : null;
+        // PostgreSQL stores microseconds while a .NET JSON timestamp can contain a seventh digit.
+        static bool Same(DateTimeOffset x, DateTimeOffset y) => Math.Abs((x - y).Ticks) < 10;
+        DateTimeOffset? signal = null, approval = null, close = null;
+        if (json is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("entryClock", out var c) &&
+                    Stamp(c, "paperAt") is { } when && Same(when, paper) &&
+                    Stamp(c, "approvedAt") is { } a && Stamp(c, "signalAt") is { } s &&
+                    s <= a && a <= when)
+                {
+                    signal = s;
+                    approval = a;
+                    paper = when;
+                    close = Stamp(c, "candleClose");
+                }
+            }
+            catch (JsonException) { /* old evidence has no reliable start clock */ }
+        }
+        var live = intent == null ? null : events.FirstOrDefault(e =>
+            e.Event == "EntryFilledAndProtected" && e.SourceId == intent.SourceId && e.Quantity == intent.Quantity &&
+            e.Clock is { } c && c.IntentId == intent.Id && Same(c.Paper, paper) && c.Observed <= e.At)?.Clock;
+        if (signal == null && live == null) return null;
+        return new(Ms(close, signal), Ms(signal, approval), Ms(approval, paper), Ms(signal, paper),
+            Ms(live?.Paper, live?.Send), Ms(live?.Send, live?.Acknowledged), Ms(live?.Send, live?.Observed),
+            Ms(approval, live?.Observed), Ms(signal, live?.Observed));
     }
 
     internal static DailyExecutionReview Review(DailyTradingTrade trade, LiveExecutionIntent? intent,
