@@ -55,11 +55,14 @@ internal sealed partial class AutomaticLiveExecutionService(
         // arm service or an unrelated reconciliation hold must not strand a fill.
         // No recovery, stop rollover or external exit is possible without a
         // managed order. Read the authoritative ledger each cycle (no TTL).
-        var hasWork = await OwnIntents(db).AnyAsync(i =>
-            (i.Status != "Closed" && i.Status != "Rejected") || i.ExternalReconciliationPending, cancellationToken);
+        var hasWork = (await EntryLedger.ReadAsync(db, """
+            SELECT EXISTS(SELECT 1 FROM trading.live_execution_intents
+             WHERE "ExecutionBroker" = $1 AND "ExecutionAccount" = $2
+               AND ("Status" NOT IN ('Closed','Rejected') OR "ExternalReconciliationPending"))
+            """, r => r.GetBoolean(0), cancellationToken, broker.Broker, broker.Account)).Single();
         var recoveredEntry = hasWork && await RecoverSubmittedEntryAsync(db, cancellationToken);
         var armService = scope.ServiceProvider.GetRequiredService<ILiveTradingArmService>();
-        var arm = await armService.GetAsync(cancellationToken);
+        var arm = await armService.GetRoutingAsync(cancellationToken);
         arm = arm with { Markets = arm.Markets.Where(x => x.ExecutionBroker == broker.Broker).ToArray() };
         foreach (var market in arm.Markets.Where(x => x.Armed))
         {
@@ -93,9 +96,10 @@ internal sealed partial class AutomaticLiveExecutionService(
             // this from the first observation, or carry it into the next cycle.
             var positions = hasWork ? null : await broker.GetPositionsAsync(cancellationToken);
             emptyLedger = positions is { Count: 0 } &&
-                !await db.LiveExecutionIntents.AnyAsync(i =>
-                    (i.Status != "Closed" && i.Status != "Rejected") || i.ExternalReconciliationPending,
-                    cancellationToken);
+                (await EntryLedger.ReadAsync(db, """
+                    SELECT NOT EXISTS(SELECT 1 FROM trading.live_execution_intents
+                    WHERE "Status" NOT IN ('Closed','Rejected') OR "ExternalReconciliationPending")
+                    """, r => r.GetBoolean(0), cancellationToken)).Single();
             reconciled = emptyLedger
                 ? ReconcileManagedPositions([], positions!, timeProvider.GetUtcNow()).TradingPermitted
                 : await ReconcileAsync(db, cancellationToken, positions);
@@ -167,7 +171,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             arm.ForMarket(value.Market)?.ChangedAtUtc <= value.CreatedAtUtc);
         if (recoverable is not null)
         {
-            var current = await armService.GetAsync(cancellationToken);
+            var current = await armService.GetRoutingAsync(cancellationToken);
             if (current.ForMarket(recoverable.Market) is { Armed: true } route && route.ExecutionBroker == broker.Broker)
                 await SubmitEntryAsync(db, recoverable, cancellationToken);
             else await NoteEntryAsync(recoverable.Market.ToLowerInvariant(), recoverable.SourceId, recoverable.InstrumentId,
@@ -204,7 +208,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             }
             db.LiveExecutionIntents.Add(intent);
             await db.SaveChangesAsync(cancellationToken); // durable idempotency boundary before broker I/O
-            var current = await armService.GetAsync(cancellationToken);
+            var current = await armService.GetRoutingAsync(cancellationToken);
             if (current.ForMarket(intent.Market) is not { Armed: true } route || route.ExecutionBroker != broker.Broker)
             {
                 await NoteEntryAsync(intent.Market.ToLowerInvariant(), intent.SourceId, intent.InstrumentId,
@@ -221,13 +225,14 @@ internal sealed partial class AutomaticLiveExecutionService(
         string market, DateTimeOffset armedAtUtc, CancellationToken cancellationToken)
     {
         var cutoff = timeProvider.GetUtcNow().AddSeconds(-options.Value.SignalMaximumAgeSeconds);
-        var closed = await db.MarketPaperPositions.AsNoTracking().Where(value =>
-                value.Market == market &&
-                value.Status != "Active" && value.OpenedAtUtc >= armedAtUtc &&
-                value.ClosedAtUtc >= cutoff)
-            .OrderByDescending(value => value.ClosedAtUtc).Take(50)
-            .Select(p => new { p.Id, p.Market, p.Strategy, p.StopLoss, p.UnderlyingInstrumentId, p.OpenedAtUtc, p.ClosedAtUtc })
-            .ToListAsync(cancellationToken);
+        var closed = await EntryLedger.ReadAsync(db, """
+            SELECT "Id", "Market", "Strategy", "StopLoss", "UnderlyingInstrumentId", "OpenedAtUtc", "ClosedAtUtc"
+            FROM trading.market_paper_positions WHERE "Market" = $1 AND "Status" <> 'Active'
+              AND "OpenedAtUtc" >= $2 AND "ClosedAtUtc" >= $3 ORDER BY "ClosedAtUtc" DESC LIMIT 50
+            """, r => new { Id = r.GetGuid(0), Market = r.GetString(1), Strategy = r.GetString(2),
+                StopLoss = r.GetDecimal(3), UnderlyingInstrumentId = r.GetGuid(4),
+                OpenedAtUtc = r.GetFieldValue<DateTimeOffset>(5), ClosedAtUtc = r.GetFieldValue<DateTimeOffset>(6) },
+            cancellationToken, market, armedAtUtc, cutoff);
         foreach (var source in closed)
         {
             if (!IsLiveBrokerProtectable(source.Strategy, source.StopLoss)) continue;
@@ -1126,28 +1131,29 @@ internal sealed partial class AutomaticLiveExecutionService(
         DateTimeOffset armedAtUtc, CancellationToken cancellationToken)
     {
         var cutoff = timeProvider.GetUtcNow().AddSeconds(-options.Value.SignalMaximumAgeSeconds);
-        var filledEntries = await db.PaperBrokerEvents.AsNoTracking()
-            .Where(value => value.EventType == "OrderFilled" &&
-                            value.ClientReference.EndsWith("-ENTRY") &&
-                            value.OccurredAtUtc >= armedAtUtc && value.OccurredAtUtc >= cutoff)
-            .OrderBy(value => value.OccurredAtUtc)
-            .Select(e => new { e.EventType, e.ClientReference, e.PayloadJson }).ToListAsync(cancellationToken);
+        var filledEntries = await EntryLedger.ReadAsync(db, """
+            SELECT "EventType", "ClientReference", "PayloadJson" FROM trading.paper_broker_events
+            WHERE "EventType" = 'OrderFilled' AND "ClientReference" LIKE '%-ENTRY'
+              AND "OccurredAtUtc" >= $1 AND "OccurredAtUtc" >= $2 ORDER BY "OccurredAtUtc"
+            """, r => new { EventType = r.GetString(0), ClientReference = r.GetString(1), PayloadJson = r.GetString(2) },
+            cancellationToken, armedAtUtc, cutoff);
         foreach (var entry in filledEntries)
         {
             if (!TryParseNiftyEntrySignalId(entry.EventType, entry.ClientReference,
                     out var signalId)) continue;
             var exitReference = $"{signalId:N}-EXIT";
-            var signal = await db.Signals.AsNoTracking()
-                .Where(s => s.Id == signalId && !db.LiveExecutionIntents.Any(i =>
-                    i.SourceType == "NIFTY" && i.SourceId == s.Id))
-                .Select(s => new
-                {
-                    s.Id, s.InstrumentId,
-                    Exited = db.PaperBrokerEvents.Any(e => e.ClientReference == exitReference && e.EventType == "OrderFilled"),
-                    // The ledger has a unique index on RiskDecisions.SignalId.
-                    Proposal = db.RiskDecisions.Where(r => r.SignalId == s.Id && r.Approved)
-                        .Select(r => r.SnapshotJson).FirstOrDefault()
-                }).SingleOrDefaultAsync(cancellationToken);
+            var signal = (await EntryLedger.ReadAsync(db, """
+                SELECT s."Id", s."InstrumentId",
+                    EXISTS(SELECT 1 FROM trading.paper_broker_events
+                           WHERE "ClientReference" = $2 AND "EventType" = 'OrderFilled'),
+                    r."SnapshotJson"
+                FROM trading.signals s
+                LEFT JOIN trading.risk_decisions r ON r."SignalId" = s."Id" AND r."Approved"
+                WHERE s."Id" = $1 AND NOT EXISTS(SELECT 1 FROM trading.live_execution_intents
+                    WHERE "SourceType" = 'NIFTY' AND "SourceId" = s."Id")
+                """, r => new { Id = r.GetGuid(0), InstrumentId = r.GetGuid(1), Exited = r.GetBoolean(2),
+                    Proposal = r.IsDBNull(3) ? null : r.GetString(3) },
+                cancellationToken, signalId, exitReference)).SingleOrDefault();
             if (signal is null) continue;
             if (signal.Exited)
             {
@@ -1178,8 +1184,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                 await NoteEntryAsync("nifty", signalId, signal.InstrumentId, "Paper fill quantity missing or invalid.", cancellationToken);
                 continue;
             }
-            var instrument = await db.Instruments.AsNoTracking().SingleOrDefaultAsync(value =>
-                value.Id == proposal.InstrumentId && value.IsActive, cancellationToken);
+            var instrument = await ReadContractAsync(db, proposal.InstrumentId, true, cancellationToken);
             var routingIssue = ContractRoutingIssue(instrument, "NSE", paperQuantity);
             if (routingIssue is not null || instrument is null)
             {
@@ -1201,13 +1206,18 @@ internal sealed partial class AutomaticLiveExecutionService(
         var cutoff = timeProvider.GetUtcNow().AddSeconds(-options.Value.SignalMaximumAgeSeconds);
         if (swing && !SwingAutomationPolicy.ExchangeOpen(timeProvider.GetUtcNow())) return null;
         var sourceMarket = swing ? "swing-" + market : market;
-        var sources = await db.MarketPaperPositions.AsNoTracking()
-            .Where(value => value.Market == sourceMarket && value.Status == "Active" &&
-                            value.OpenedAtUtc >= armedAtUtc && value.OpenedAtUtc >= cutoff &&
-                            !db.LiveExecutionIntents.Any(i => i.SourceType == "MARKET_POSITION" && i.SourceId == value.Id))
-            .OrderBy(value => value.OpenedAtUtc)
-            .Select(p => new { p.Id, p.Strategy, p.StopLoss, p.UnderlyingInstrumentId, p.OpenedAtUtc,
-                p.ExecutionInstrumentId, p.Quantity, p.EntryPrice, p.Target }).ToListAsync(cancellationToken);
+        var sources = await EntryLedger.ReadAsync(db, """
+            SELECT p."Id", p."Strategy", p."StopLoss", p."UnderlyingInstrumentId", p."OpenedAtUtc",
+                   p."ExecutionInstrumentId", p."Quantity", p."EntryPrice", p."Target"
+            FROM trading.market_paper_positions p
+            WHERE p."Market" = $1 AND p."Status" = 'Active' AND p."OpenedAtUtc" >= $2 AND p."OpenedAtUtc" >= $3
+              AND NOT EXISTS(SELECT 1 FROM trading.live_execution_intents i
+                  WHERE i."SourceType" = 'MARKET_POSITION' AND i."SourceId" = p."Id")
+            ORDER BY p."OpenedAtUtc"
+            """, r => new { Id = r.GetGuid(0), Strategy = r.GetString(1), StopLoss = r.GetDecimal(2),
+                UnderlyingInstrumentId = r.GetGuid(3), OpenedAtUtc = r.GetFieldValue<DateTimeOffset>(4),
+                ExecutionInstrumentId = r.GetGuid(5), Quantity = r.GetInt32(6), EntryPrice = r.GetDecimal(7),
+                Target = r.GetDecimal(8) }, cancellationToken, sourceMarket, armedAtUtc, cutoff);
         foreach (var source in sources)
         {
             if (!IsLiveBrokerProtectable(source.Strategy, source.StopLoss))
@@ -1260,8 +1270,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                     continue;
                 }
             }
-            var instrument = await db.Instruments.AsNoTracking().SingleOrDefaultAsync(value =>
-                value.Id == source.ExecutionInstrumentId && value.IsActive, cancellationToken);
+            var instrument = await ReadContractAsync(db, source.ExecutionInstrumentId, true, cancellationToken);
             var expectedExchange = market is "nifty" ? "NSE" : "BSE";
             var routingIssue = ContractRoutingIssue(instrument, expectedExchange, source.Quantity);
             if (routingIssue is not null || instrument is null)
@@ -1276,8 +1285,17 @@ internal sealed partial class AutomaticLiveExecutionService(
         return null;
     }
 
+    private sealed record EntryContract(Guid Id, string Exchange, string TradingSymbol, int LotSize);
+
+    private static async Task<EntryContract?> ReadContractAsync(TradingDbContext db, Guid id, bool activeOnly,
+        CancellationToken token) => (await EntryLedger.ReadAsync(db, """
+            SELECT "Id", "Exchange", "TradingSymbol", "LotSize"
+            FROM trading.instruments WHERE "Id" = $1 AND (NOT $2 OR "IsActive")
+            """, r => new EntryContract(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetInt32(3)),
+            token, id, activeOnly)).SingleOrDefault();
+
     private LiveExecutionIntent NewIntent(string sourceType, string market, Guid sourceId,
-        Instrument instrument,
+        EntryContract instrument,
         int quantity, decimal entry, decimal stop, decimal target, bool swing = false)
     {
         var id = Guid.NewGuid();
@@ -1322,8 +1340,8 @@ internal sealed partial class AutomaticLiveExecutionService(
     {
         if (intent.ExecutionBroker != broker.Broker || intent.ExecutionAccount != broker.Account)
             throw new InvalidOperationException("Execution account differs from immutable trade ownership.");
-        var instrument = await db.Instruments.AsNoTracking().SingleAsync(value =>
-            value.Id == intent.InstrumentId, cancellationToken);
+        var instrument = await ReadContractAsync(db, intent.InstrumentId, false, cancellationToken)
+            ?? throw new InvalidOperationException("Execution contract was missing.");
         try
         {
             if (intent.StopLoss <= .05m)
@@ -1335,7 +1353,7 @@ internal sealed partial class AutomaticLiveExecutionService(
             {
                 if (recovered is not null) throw new InvalidOperationException("Cannot resume an unsent order.");
                 await using var routeScope = scopeFactory.CreateAsyncScope();
-                var currentRoute = await routeScope.ServiceProvider.GetRequiredService<ILiveTradingArmService>().GetAsync(cancellationToken);
+                var currentRoute = await routeScope.ServiceProvider.GetRequiredService<ILiveTradingArmService>().GetRoutingAsync(cancellationToken);
                 if (currentRoute.ForMarket(intent.Market) is not { Armed: true } selected || selected.ExecutionBroker != broker.Broker)
                 {
                     intent.Reject("Execution selection changed before submission.", timeProvider.GetUtcNow());
@@ -1349,14 +1367,13 @@ internal sealed partial class AutomaticLiveExecutionService(
                     return;
                 }
                 var sameContract = await broker.GetPositionsAsync(cancellationToken);
-                var managed = await OwnIntents(db).AsNoTracking().Where(value =>
-                        value.Id != intent.Id && value.InstrumentId == intent.InstrumentId &&
-                        value.Status == "Protected")
-                    .Select(value => new { value.Direction, value.FilledQuantity })
-                    .ToListAsync(cancellationToken);
-                if (!HasOnlyManagedExposure(intent.InstrumentId,
-                        managed.Select(value => new ExpectedBrokerPosition(intent.InstrumentId,
-                            value.Direction, value.FilledQuantity)).ToArray(), sameContract))
+                var managed = await EntryLedger.ReadAsync(db, """
+                    SELECT "Direction", "FilledQuantity" FROM trading.live_execution_intents
+                    WHERE "ExecutionBroker" = $1 AND "ExecutionAccount" = $2
+                      AND "Id" <> $3 AND "InstrumentId" = $4 AND "Status" = 'Protected'
+                    """, r => new ExpectedBrokerPosition(intent.InstrumentId, (Direction)r.GetInt32(0), r.GetInt32(1)),
+                    cancellationToken, broker.Broker, broker.Account, intent.Id, intent.InstrumentId);
+                if (!HasOnlyManagedExposure(intent.InstrumentId, managed, sameContract))
                     throw new InvalidOperationException(
                         "Broker contract has unmanaged exposure; reconcile before opening a live entry.");
                 // Market data and execution routing are independent. This adapter
@@ -1400,7 +1417,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                 {
                     // Broker lookups and rate limits can outlast the original
                     // admission. Never re-date the quote or resize a late buy.
-                    var route = await routeScope.ServiceProvider.GetRequiredService<ILiveTradingArmService>().GetAsync(token);
+                    var route = await routeScope.ServiceProvider.GetRequiredService<ILiveTradingArmService>().GetRoutingAsync(token);
                     if (route.ForMarket(intent.Market) is not { Armed: true } latest || latest.ExecutionBroker != broker.Broker)
                         throw new EntryWithdrawnException("Live selection changed during data verification; no order submitted.");
                     var sourceAt = await UnchangedPaperEntryAsync(db, intent, token);

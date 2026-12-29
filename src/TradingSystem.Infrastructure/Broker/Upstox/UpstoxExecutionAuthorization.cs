@@ -79,6 +79,11 @@ internal sealed class UpstoxExecutionAuthorization(TradingDbContext db, IDataPro
     public async Task<Credential> ReadAsync(CancellationToken token)
     {
         var secret = await db.BrokerAccessTokenSecrets.AsNoTracking().SingleOrDefaultAsync(x => x.Provider == Provider, token);
+        return Validate(secret);
+    }
+
+    private Credential Validate(BrokerAccessTokenSecret? secret)
+    {
         if (!Options.Enabled || secret is null || secret.ExpiresAtUtc <= clock.GetUtcNow())
             throw new InvalidOperationException("Upstox trading authorization is missing or expired; reconnect in Controls.");
         Credential? saved;
@@ -95,7 +100,7 @@ internal sealed class UpstoxExecutionAuthorization(TradingDbContext db, IDataPro
         var secret = await db.BrokerAccessTokenSecrets.AsNoTracking().SingleOrDefaultAsync(x => x.Provider == Provider, token);
         try
         {
-            var value = await ReadAsync(token);
+            var value = Validate(secret);
             return new(Configured, true, Options.StaticIpVerified, Options.Sandbox, secret?.ExpiresAtUtc, value.Exchanges,
                 Options.StaticIpVerified ? "Trading authorization connected; relay order-book and position reads verified at connection." : "Execution static IP needs verification.");
         }

@@ -21,11 +21,19 @@ internal sealed class EfLiveTradingArmService(
 {
     internal const string KeyPrefix = "LiveExecutionArm:";
 
-    public async Task<LiveTradingArmStatus> GetAsync(CancellationToken cancellationToken)
+    public Task<LiveTradingArmStatus> GetAsync(CancellationToken cancellationToken) =>
+        ReadAsync(true, cancellationToken);
+
+    public Task<LiveTradingArmStatus> GetRoutingAsync(CancellationToken cancellationToken) =>
+        ReadAsync(false, cancellationToken);
+
+    private async Task<LiveTradingArmStatus> ReadAsync(bool dashboard, CancellationToken cancellationToken)
     {
-        var settings = await db.ApplicationSettings.AsNoTracking().Where(value =>
-            value.Mode == TradingMode.Live && value.Key.StartsWith(KeyPrefix))
-            .ToListAsync(cancellationToken);
+        var settings = await EntryLedger.ReadAsync(db, """
+            SELECT "Key", "ValueJson" FROM trading.application_settings
+            WHERE "Mode" = $1 AND starts_with("Key", $2)
+            """, r => new { Key = r.GetString(0), ValueJson = r.GetString(1) },
+            cancellationToken, (int)TradingMode.Live, KeyPrefix);
         var allowedMarkets = options.Value.AllowedMarkets
             .Where(market => market is "NIFTY" or "SENSEX").ToArray();
         var markets = allowedMarkets.Select(market =>
@@ -34,14 +42,20 @@ internal sealed class EfLiveTradingArmService(
             return new LiveMarketArmStatus(market, value?.Armed == true,
                 value?.ChangedAtUtc, value?.ChangedBy, value?.ExecutionBroker ?? "Groww");
         }).ToArray();
-        var tested = await db.ApplicationSettings.AsNoTracking().AnyAsync(item =>
+        var tested = dashboard && await db.ApplicationSettings.AsNoTracking().AnyAsync(item =>
             item.Mode == TradingMode.Live && item.Key == AutomaticLiveExecutionService.ControlledTestKey &&
             item.ValueJson == "true", cancellationToken);
-        var latestIntent = await db.LiveExecutionIntents.AsNoTracking()
-            .OrderByDescending(item => item.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken);
-        var unresolved = await db.LiveExecutionIntents.AsNoTracking().AnyAsync(x =>
-            x.Status != "Closed" && x.Status != "Rejected" && x.Status != "Pending" &&
-            (x.Status != "Protected" || x.ExternalReconciliationPending || x.LastError != null), cancellationToken);
+        var latestIntent = dashboard ? await db.LiveExecutionIntents.AsNoTracking()
+            .OrderByDescending(item => item.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken) : null;
+        var unresolved = (await EntryLedger.ReadAsync(db, """
+            SELECT EXISTS (SELECT 1 FROM trading.live_execution_intents
+            WHERE "Status" NOT IN ('Closed','Rejected','Pending')
+              AND ("Status" <> 'Protected' OR "ExternalReconciliationPending" OR "LastError" IS NOT NULL))
+            """, r => r.GetBoolean(0), cancellationToken)).Single();
+        // One account snapshot per call. Check each segment separately; never
+        // carry a credential or readiness result across order revalidation.
+        var authorization = upstox is not null && markets.Any(m => m.Armed && m.ExecutionBroker == "Upstox")
+            ? await upstox.GetStatusAsync(cancellationToken) : null;
         for (var i = 0; i < markets.Length; i++)
         {
             var row = markets[i];
@@ -53,7 +67,6 @@ internal sealed class EfLiveTradingArmService(
                 : receipt?.Reason ?? "Awaiting a current execution-worker check.";
             if (row.Armed && row.ExecutionBroker == "Upstox")
             {
-                var authorization = upstox is null ? null : await upstox.GetStatusAsync(cancellationToken);
                 if (authorization is not { Configured: true, Authorized: true, StaticIpVerified: true, Sandbox: false } ||
                     !authorization.Exchanges.Contains(row.Market == "SENSEX" ? "BFO" : "NFO", StringComparer.Ordinal))
                 { status = "Blocked"; reason = "Upstox execution authorization or segment/IP readiness is incomplete."; }

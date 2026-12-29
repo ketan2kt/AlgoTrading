@@ -136,8 +136,8 @@ public sealed partial class FeedIndependentLiveEntryTests
             await worker.RunCycleAsync(default);
             timer.Stop();
             Assert.Equal(2, checksAtSend);
-            // Guard work, not host speed. Old path required 26/22 reader
-            // commands before submit. Wall time is measured in isolated runs.
+            // Guard connection checkouts across both read APIs, not host speed.
+            // Wall time is measured in isolated runs.
             Assert.InRange(commandsAtSend, 1, 19);
             Assert.Equal(3, broker.PositionChecks);
             Assert.Equal(size, Assert.Single(broker.Orders).Quantity);
@@ -153,16 +153,18 @@ public sealed partial class FeedIndependentLiveEntryTests
         }
     }
 
-    private sealed class ColdReadTrace : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    // Count connection checkouts for both EF queries and direct ledger reads.
+    private sealed class ColdReadTrace : Microsoft.EntityFrameworkCore.Diagnostics.DbConnectionInterceptor
     {
         internal System.Diagnostics.Stopwatch Timer { get; } = new();
         internal int Commands { get; private set; }
-        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
-            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData data,
-            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
+        internal List<long> At { get; } = [];
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult> ConnectionOpeningAsync(
+            System.Data.Common.DbConnection connection, Microsoft.EntityFrameworkCore.Diagnostics.ConnectionEventData data,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult result,
             CancellationToken cancellationToken = default)
         {
-            if (Timer.IsRunning) Commands++;
+            if (Timer.IsRunning) { Commands++; At.Add(Timer.ElapsedMilliseconds); }
             return ValueTask.FromResult(result);
         }
     }

@@ -1,9 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
-using Npgsql;
 using TradingSystem.Application.Auditing;
 using TradingSystem.Application.Execution;
 using TradingSystem.Application.Risk;
@@ -13,45 +12,40 @@ using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.Execution;
 
-internal sealed class EfPaperLifecycleAuditStore(
+internal sealed partial class EfPaperLifecycleAuditStore(
     TradingDbContext dbContext,
     IAuditWriter auditWriter,
     TimeProvider timeProvider) : IPaperLifecycleAuditStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private sealed record SignalEvidence(IReadOnlyList<string> Supporting, EntryOpportunity? Opportunity,
+        decimal? IndexConfirmationLevel, IReadOnlyList<string> Invalidating, SignalEntryType EntryType,
+        decimal RewardToRiskRatio, MarketRegime Regime);
+    private sealed record RiskEvidence(decimal FinalStopLoss, decimal FinalTarget, decimal RiskAmount,
+        decimal CapitalExposure, PaperOptionExecutionProposal? OptionProposal);
+
+    [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+    [JsonSerializable(typeof(SignalEvidence))]
+    [JsonSerializable(typeof(RiskEvidence))]
+    [JsonSerializable(typeof(IReadOnlyList<string>))]
+    private sealed partial class EntryJson : JsonSerializerContext;
 
     // Only IDs are needed. A single read also covers the first-ever signal for a
     // strategy. Keep writes, uniqueness and retries under the original context.
-    private static Task<(bool Exists, Guid? Strategy, Guid? Version)> LookupAsync(
+    private static async Task<(bool Exists, Guid? Strategy, Guid? Version)> LookupAsync(
         TradingDbContext db, Guid id, string code, string version, CancellationToken token) =>
-        db.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
-        {
-            await db.Database.OpenConnectionAsync(ct);
-            try
-            {
-                await using var cmd = db.Database.GetDbConnection().CreateCommand();
-                cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
-                cmd.CommandText = """
-                    SELECT EXISTS(SELECT 1 FROM trading.signals WHERE "Id" = @id), s."Id", v."Id"
-                    FROM (VALUES (1)) AS anchor(n)
-                    LEFT JOIN trading.strategies s ON s."Code" = @code
-                    LEFT JOIN trading.strategy_versions v ON v."StrategyId" = s."Id" AND v."Version" = @version
-                    """;
-                cmd.Parameters.Add(new NpgsqlParameter("id", id));
-                cmd.Parameters.Add(new NpgsqlParameter("code", code));
-                cmd.Parameters.Add(new NpgsqlParameter("version", version));
-                await using var row = await cmd.ExecuteReaderAsync(ct);
-                if (!await row.ReadAsync(ct)) throw new InvalidOperationException("Journal identity check returned no row.");
-                var found = (row.GetBoolean(0), row.IsDBNull(1) ? (Guid?)null : row.GetGuid(1),
-                    row.IsDBNull(2) ? (Guid?)null : row.GetGuid(2));
-                if (await row.ReadAsync(ct)) throw new InvalidOperationException("Ambiguous strategy identity.");
-                return found;
-            }
-            finally { await db.Database.CloseConnectionAsync(); }
-        }, token);
+        (await EntryLedger.ReadAsync(db, """
+            SELECT EXISTS(SELECT 1 FROM trading.signals WHERE "Id" = $1), s."Id", v."Id"
+            FROM (VALUES (1)) AS anchor(n)
+            LEFT JOIN trading.strategies s ON s."Code" = $2
+            LEFT JOIN trading.strategy_versions v ON v."StrategyId" = s."Id" AND v."Version" = $3
+            """, r => (r.GetBoolean(0), r.IsDBNull(1) ? (Guid?)null : r.GetGuid(1),
+                r.IsDBNull(2) ? (Guid?)null : r.GetGuid(2)), token, id, code, version)).Single();
 
-    private static Task<bool> HasRisk(TradingDbContext db, Guid id, CancellationToken token) =>
-        db.RiskDecisions.AnyAsync(r => r.SignalId == id, token);
+    private static async Task<bool> HasRisk(TradingDbContext db, Guid id, CancellationToken token) =>
+        (await EntryLedger.ReadAsync(db, """
+            SELECT EXISTS (SELECT 1 FROM trading.risk_decisions WHERE "SignalId" = $1)
+            """, r => r.GetBoolean(0), token, id)).Single();
 
     // Run the same parameterised reads as the real journal. No signal, order,
     // decision or risk response is cached, constructed or written by this path.
@@ -73,37 +67,17 @@ internal sealed class EfPaperLifecycleAuditStore(
         }
 
         var strategyId = lookup.Strategy ?? Guid.NewGuid();
-        if (lookup.Strategy is null)
-        {
-            var strategy = new Strategy(strategyId, signal.StrategyId,
-                HumaniseStrategyName(signal.StrategyId), timeProvider.GetUtcNow());
-            dbContext.Strategies.Add(strategy);
-        }
-
         var versionId = lookup.Version ?? Guid.NewGuid();
-        if (lookup.Version is null)
-        {
-            var version = new StrategyVersion(
-                versionId,
-                strategyId,
-                signal.StrategyVersion,
-                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-                    $"{signal.StrategyId}:{signal.StrategyVersion}"))),
-                timeProvider.GetUtcNow());
-            dbContext.StrategyVersions.Add(version);
-        }
+        var strategy = new Strategy(strategyId, signal.StrategyId,
+            HumaniseStrategyName(signal.StrategyId), timeProvider.GetUtcNow());
+        var version = new StrategyVersion(versionId, strategyId, signal.StrategyVersion,
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                $"{signal.StrategyId}:{signal.StrategyVersion}"))), timeProvider.GetUtcNow());
 
-        var reasons = JsonSerializer.Serialize(new
-        {
-            supporting = signal.SupportingReasons,
-            opportunity = signal.Opportunity,
-            indexConfirmationLevel = signal.IndexConfirmationLevel,
-            invalidating = signal.InvalidatingReasons,
-            entryType = signal.EntryType,
-            rewardToRiskRatio = signal.RewardToRiskRatio,
-            regime = signal.Regime
-        }, JsonOptions);
-        dbContext.Signals.Add(new Signal(
+        var reasons = JsonSerializer.Serialize(new SignalEvidence(signal.SupportingReasons, signal.Opportunity,
+            signal.IndexConfirmationLevel, signal.InvalidatingReasons, signal.EntryType, signal.RewardToRiskRatio,
+            signal.Regime), EntryJson.Default.SignalEvidence);
+        var row = new Signal(
             signal.SignalId,
             versionId,
             signal.InstrumentId,
@@ -115,8 +89,36 @@ internal sealed class EfPaperLifecycleAuditStore(
             signal.MarketDataTimestampUtc,
             signal.ExpiresAtUtc,
             $"{signal.StrategyId}:{signal.StrategyVersion}:{signal.SignalId:N}",
-            reasons));
-        await dbContext.SaveChangesAsync(cancellationToken);
+            reasons);
+        if (dbContext.ChangeTracker.HasChanges())
+        {
+            // An existing caller may have staged other writes in this unit of work.
+            if (!lookup.Strategy.HasValue) dbContext.Strategies.Add(strategy);
+            if (!lookup.Version.HasValue) dbContext.StrategyVersions.Add(version);
+            dbContext.Signals.Add(row);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return;
+        }
+        // The strategy and version must commit atomically with the signal.
+        await EntryLedger.AppendAsync(dbContext, $"""
+            WITH new_strategy AS (
+                INSERT INTO trading.strategies
+                    ("Id","Code","DisplayName","IsEnabled","CreatedAtUtc","UpdatedAtUtc","ConcurrencyToken")
+                SELECT {strategy.Id},{strategy.Code},{strategy.DisplayName},{strategy.IsEnabled},
+                       {strategy.CreatedAtUtc},{strategy.UpdatedAtUtc},{strategy.ConcurrencyToken}
+                WHERE {!lookup.Strategy.HasValue}
+            ), new_version AS (
+                INSERT INTO trading.strategy_versions ("Id","StrategyId","Version","DefinitionHash","CreatedAtUtc")
+                SELECT {version.Id},{version.StrategyId},{version.Version},{version.DefinitionHash},{version.CreatedAtUtc}
+                WHERE {!lookup.Version.HasValue}
+            )
+            INSERT INTO trading.signals
+                ("Id","StrategyVersionId","InstrumentId","Direction","ProposedEntry","ProposedStopLoss",
+                 "ProposedTarget","Confidence","MarketDataTimestampUtc","ExpiresAtUtc","Fingerprint","ReasonsJson","Status")
+            VALUES ({row.Id},{row.StrategyVersionId},{row.InstrumentId},{(int)row.Direction},{row.ProposedEntry},
+                    {row.ProposedStopLoss},{row.ProposedTarget},{row.Confidence},{row.MarketDataTimestampUtc},
+                    {row.ExpiresAtUtc},{row.Fingerprint},{row.ReasonsJson}::jsonb,{(int)row.Status})
+            """, cancellationToken);
     }
 
     private static string HumaniseStrategyName(string strategyId) => string.Join(' ',
@@ -134,22 +136,27 @@ internal sealed class EfPaperLifecycleAuditStore(
             return;
         }
 
-        dbContext.RiskDecisions.Add(new RiskDecision(
+        var row = new RiskDecision(
             Guid.NewGuid(),
             signalId,
             decision.Approved,
             decision.ApprovedQuantity,
-            JsonSerializer.Serialize(decision.RejectionReasons, JsonOptions),
-            JsonSerializer.Serialize(new
-            {
-                decision.FinalStopLoss,
-                decision.FinalTarget,
-                decision.RiskAmount,
-                decision.CapitalExposure,
-                optionProposal
-            }, JsonOptions),
-            timeProvider.GetUtcNow()));
-        await dbContext.SaveChangesAsync(cancellationToken);
+            JsonSerializer.Serialize(decision.RejectionReasons, EntryJson.Default.Options),
+            JsonSerializer.Serialize(new RiskEvidence(decision.FinalStopLoss, decision.FinalTarget,
+                decision.RiskAmount, decision.CapitalExposure, optionProposal), EntryJson.Default.RiskEvidence),
+            timeProvider.GetUtcNow());
+        if (dbContext.ChangeTracker.HasChanges())
+        {
+            dbContext.RiskDecisions.Add(row);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return;
+        }
+        await EntryLedger.AppendAsync(dbContext, $"""
+            INSERT INTO trading.risk_decisions
+                ("Id","SignalId","Approved","ApprovedQuantity","ReasonsJson","SnapshotJson","DecidedAtUtc")
+            VALUES ({row.Id},{row.SignalId},{row.Approved},{row.ApprovedQuantity},{row.ReasonsJson}::jsonb,
+                    {row.SnapshotJson}::jsonb,{row.DecidedAtUtc})
+            """, cancellationToken);
     }
 
     public async Task PersistReportAsync(

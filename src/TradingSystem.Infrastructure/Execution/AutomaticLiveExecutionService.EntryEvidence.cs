@@ -25,7 +25,7 @@ internal sealed partial class AutomaticLiveExecutionService
     private readonly Dictionary<string,DateTimeOffset> inspectedThrough = new(StringComparer.Ordinal);
     private readonly Dictionary<string,DateTimeOffset> lastDeferredScan = new(StringComparer.Ordinal);
     internal const string ExpiredObservation = "Paper entry was outside the live freshness window at inspection; this does not establish why an earlier cycle missed it.";
-    private static string? ContractRoutingIssue(Instrument? instrument, string exchange, int quantity)
+    private static string? ContractRoutingIssue(EntryContract? instrument, string exchange, int quantity)
     {
         if (instrument is null) return "Execution contract was missing or inactive.";
         if (instrument.Exchange != exchange) return $"Execution contract exchange was {instrument.Exchange}; expected {exchange}.";

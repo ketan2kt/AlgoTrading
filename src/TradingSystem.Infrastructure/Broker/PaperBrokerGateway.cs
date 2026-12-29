@@ -1,12 +1,13 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using TradingSystem.Application.Broker;
 using TradingSystem.Domain;
 using TradingSystem.Domain.Trading;
 
 namespace TradingSystem.Infrastructure.Broker;
 
-internal sealed class PaperBrokerGateway(
+internal sealed partial class PaperBrokerGateway(
     PaperBrokerStateStore store,
     IPaperBrokerJournal journal,
     TimeProvider timeProvider) : IBrokerGateway, IPaperBrokerControl
@@ -14,7 +15,11 @@ internal sealed class PaperBrokerGateway(
     private const string SubmittedEvent = "OrderSubmitted";
     private const string FilledEvent = "OrderFilled";
     private const string CancelledEvent = "OrderCancelled";
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+    [JsonSerializable(typeof(SubmittedPayload))]
+    [JsonSerializable(typeof(FilledPayload))]
+    [JsonSerializable(typeof(CancelledPayload))]
+    private sealed partial class JournalJson : JsonSerializerContext;
 
     public TradingMode Mode => TradingMode.Paper;
 
@@ -325,7 +330,7 @@ internal sealed class PaperBrokerGateway(
             sequence,
             eventType,
             clientReference,
-            JsonSerializer.Serialize(payload, JsonOptions),
+            JsonSerializer.Serialize(payload, JournalJson.Default.Options),
             occurredAtUtc);
         try
         {
@@ -390,7 +395,7 @@ internal sealed class PaperBrokerGateway(
             : throw CorruptJournal(entry, "event references an unknown order");
 
     private static TPayload Deserialize<TPayload>(PaperBrokerJournalEntry entry) =>
-        JsonSerializer.Deserialize<TPayload>(entry.PayloadJson, JsonOptions)
+        JsonSerializer.Deserialize<TPayload>(entry.PayloadJson, JournalJson.Default.Options)
         ?? throw CorruptJournal(entry, "payload is empty or invalid");
 
     private static InvalidOperationException CorruptJournal(

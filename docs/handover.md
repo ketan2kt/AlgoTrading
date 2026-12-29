@@ -1,5 +1,13 @@
 # Current handover — 29 December 2026
 
+## D24 — execution under contention
+
+Only entry persistence and routing overhead changed. Keep the original durable sequence, all paper, quote, broker, risk and position checks, and separate authorization on every revalidation. First use no longer compiles the paper journal and evidence JSON formats dynamically; narrow PostgreSQL reads, atomic signal creation and append-only writes avoid first-use query compilation. The execution path omits dashboard history. No new schema, strategy, order, live toggle or job.
+
+Final Windows ReadyToRun tests, 10 lots, no hosted warmup or prior execution cycle: 16/16 under 2s from policy (Nifty) or recovery confirmation (Sensex) through checked full mock fill, timed conservatively at stop submission. Nifty Groww 1241/1273/1289/1303 ms, Upstox 1299/1201/1308/1294; Sensex Groww 1486/1240/1356/1791, Upstox 1295/1462/1561/1609. Fresh process per route with two competing threads on two logical CPUs; fourth run with synchronous disk flush. Fixture quotes, authorization and broker responses; loopback PostgreSQL. Excludes host boot and upstream market discovery. Not evidence of real broker latency; production requires linked actual fills.
+
+To reproduce: publish the integration project for win-x64 with PublishReadyToRun=true; use a fresh testhost per DecisionClock with RUN_POSTGRES_TESTS=true, local scratch PostgreSQL and SARTHICO_ENTRY_CPU_TEST=1. The opt-in clock requires <2000 ms; shared CI still checks behavior and protection rather than treating runner speed as broker latency.
+
 ## D23 — cold restart without read preparation
 
 [Previous deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52518385715) of 1e0d0ac completed successfully. Keep all strategy, approval, sizing, expiry, exit and protection rules. The empty-account shortcut needs zero actual broker positions and a new cross-account ledger check after the reply. The per-contract broker check and final revalidation are mandatory. Narrow projections, combined Nifty discovery and one parameterised journal identity read; keep uniqueness and durable writes unchanged.
