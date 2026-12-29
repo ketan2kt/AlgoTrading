@@ -132,15 +132,23 @@ internal sealed partial class UpstoxPaperDataClient : ISensexOptionSnapshots, IS
     // Until its next print Upstox can leave the completed I1 under live_ohlc.
     // Bracket that exact row with two post-boundary provider observations.
     async Task<Dictionary<string, Premium>> ISensexUnrolledCheck.ReadUnrolledAsync(Binding[] contracts,
-        DateTimeOffset end, IReadOnlyDictionary<string, SensexContinuationFeed.TradeStamp> first, CancellationToken token)
+        DateTimeOffset end, IReadOnlyDictionary<string, SensexContinuationFeed.TradeStamp> first,
+        Action<IReadOnlyDictionary<string, Premium>> onFinals, CancellationToken token)
     {
         if (clock.GetUtcNow() < end || clock.GetUtcNow() >= end.AddSeconds(1)) return [];
-        var keys = contracts.Where(Verified).Select(b => b.Key).Where(first.ContainsKey).ToHashSet(StringComparer.Ordinal);
+        var keys = contracts.Where(Verified).Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
         if (keys.Count is 0 or > 22) return [];
         var query = Uri.EscapeDataString(string.Join(',', keys));
         using var bars = await GetAsync("https://api.upstox.com/v3/market-quote/ohlc?interval=I1&instrument_key=" + query, token);
         var after = clock.GetUtcNow();
-        if (after >= end.AddSeconds(1)) return [];
+        if (after < end || after >= end.AddSeconds(1) || token.IsCancellationRequested) return [];
+        var finals = ParseOptionCloses(bars.RootElement, keys, end);
+        foreach (var b in contracts)
+            if (!Verified(b)) finals.Remove(b.Key);
+        if (finals.Count != 0) onFinals(finals);
+        keys.RemoveWhere(k => finals.ContainsKey(k) || !first.ContainsKey(k));
+        if (keys.Count == 0) return [];
+        query = Uri.EscapeDataString(string.Join(',', keys));
         using var quotes = await GetAsync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=" + query, token);
         var second = ParseStamps(quotes.RootElement, keys, end, clock.GetUtcNow(), after);
         var verified = ParseUnrolled(bars.RootElement, first, second, end);

@@ -58,7 +58,7 @@ internal sealed partial class GrowwNiftyLiveMarketDataService(
                 else if (!IsMarketWindow(timeProvider.GetUtcNow()))
                 {
                     feedState.RecordStatus("MarketClosed", "Waiting for the NSE cash-market session.");
-                    delay = TimeSpan.FromSeconds(30);
+                    delay = ClosedPollDelay(timeProvider.GetUtcNow());
                 }
                 else
                 {
@@ -177,6 +177,17 @@ internal sealed partial class GrowwNiftyLiveMarketDataService(
             feedState.RecordSuccess(observation.SourceTimestampUtc, observation.ReceivedAtUtc);
         }
         else feedState.RecordStage($"Latest quote rejected: {result.Validation.Reason}; awaiting a valid observation.");
+    }
+
+    // An idle poll just before the open must not sleep through the first quote.
+    internal static TimeSpan ClosedPollDelay(DateTimeOffset utcNow)
+    {
+        if (IsMarketWindow(utcNow)) return TimeSpan.Zero;
+        var local = TimeZoneInfo.ConvertTime(utcNow, IndiaTimeZone);
+        var untilOpen = new TimeSpan(9, 15, 0) - local.TimeOfDay;
+        var idle = TimeSpan.FromSeconds(30);
+        return local.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
+            untilOpen > TimeSpan.Zero && untilOpen < idle ? untilOpen : idle;
     }
 
     private static bool IsMarketWindow(DateTimeOffset utcNow)

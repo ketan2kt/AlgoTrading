@@ -8,6 +8,73 @@ public sealed partial class UpstoxIndexStreamingTests
 {
     private const string FutureKey = "NSE_FO|8321";
 
+    [Fact]
+    public async Task NiftySpotGapDoesNotBorrowOldPricesOrMissTheNextWake()
+    {
+        var clock = new FastClock { Now = At.AddMilliseconds(1075) };
+        var feed = new NiftyDecisionFeed(clock);
+        Assert.Null(await feed.RecoverSpotAsync(At, default));
+        Assert.Equal(TimeSpan.FromMilliseconds(220), Assert.Single(clock.Delays));
+        var wake = feed.WaitAsync(default).AsTask();
+        feed.ObserveSpot(At, clock.Now, 103);
+        Assert.False(wake.IsCompleted);
+        feed.ObserveSpot(clock.Now, clock.Now, 104);
+        Assert.True(await wake.WaitAsync(TimeSpan.FromSeconds(2)));
+        clock.Now = At.AddMilliseconds(59990);
+        Assert.Null(await feed.RecoverSpotAsync(At, default));
+        Assert.Single(clock.Delays);
+    }
+
+    [Fact]
+    public async Task SpotWaitCannotBridgeADisconnectOrHoldTheLaneOnCancellation()
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(70) };
+        var feed = new NiftyDecisionFeed(clock);
+        var wait = feed.RecoverSpotAsync(At, default).AsTask();
+        feed.ResetCash();
+        Assert.Null(await wait);
+        using var stop = new CancellationTokenSource();
+        var second = feed.RecoverSpotAsync(At, stop.Token).AsTask();
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+        feed.ObserveSpot(clock.Now, clock.Now, 117);
+        Assert.Equal(117, (await feed.RecoverSpotAsync(At, default))!.Price);
+    }
+
+    [Theory]
+    [InlineData("Groww", 2654)]
+    [InlineData("Upstox", 9060)]
+    [InlineData("Upstox", 1058)]
+    [InlineData("Upstox", 50048)]
+    [InlineData("Upstox", 1075)]
+    public async Task NiftyStalePollRecoversOnlyOnANewSameProviderTick(string source, int offset)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(offset) };
+        var root = new NiftyDecisionFeed(clock);
+        var feed = root.For(source);
+        var prior = clock.Now.AddMilliseconds(-offset % 1000 - 1000);
+        feed.ObserveSpot(prior, clock.Now, 101);
+        var read = feed.RecoverSpotAsync(At, default).AsTask();
+        root.For(source == "Groww" ? "Upstox" : "Groww").ObserveSpot(clock.Now, clock.Now, 103);
+        feed.ObserveSpot(clock.Now.AddSeconds(-1), clock.Now, 102);
+        Assert.False(read.IsCompleted);
+        clock.Now = clock.Now.AddMilliseconds(55);
+        feed.ObserveSpot(clock.Now.AddMilliseconds(-12), clock.Now, 104);
+        var tick = await read;
+        Assert.Equal(104, tick!.Price);
+        Assert.Equal(clock.Now.AddMilliseconds(-12), tick.SourceTimestampUtc);
+        Assert.True(feed.Current(tick.Version!.Value));
+    }
+
+    [Fact]
+    public void NiftyIdlePollCannotSleepPastTheOpen()
+    {
+        var open = new DateTimeOffset(2026, 12, 29, 3, 45, 0, TimeSpan.Zero);
+        Assert.Equal(TimeSpan.FromSeconds(2), GrowwNiftyLiveMarketDataService.ClosedPollDelay(open.AddSeconds(-2)));
+        Assert.Equal(TimeSpan.Zero, GrowwNiftyLiveMarketDataService.ClosedPollDelay(open));
+        Assert.Equal(TimeSpan.FromSeconds(30), GrowwNiftyLiveMarketDataService.ClosedPollDelay(open.AddSeconds(-45)));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

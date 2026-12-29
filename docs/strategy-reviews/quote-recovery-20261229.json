@@ -1,0 +1,15 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "baseline": "2f18c6ad81db5de6f21978e8328158bf996dc4da",
+  "affected": ["nifty", "sensex"],
+  "reason": "Align Nifty's opening poll with the session boundary. Only when flat, allow a bounded wait for a genuine fresh index tick on the selected feed. For Sensex, surface verified exact closed bars as soon as received and prioritise disputed comparison strikes during stalled requests. Preserve source, subscription, freshness and clock checks and existing comparison and proof limits. Identical complete inputs retain existing entry criteria, size, protection, stop, exit, risk and order policies.",
+  "limitations": "Restored inputs can change which evaluations complete. Mocked delayed observations do not prove production latency; a missing exchange candle cannot be inferred. No historical strategy path removed.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.NiftyDecisionFeed.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.SensexSnapshots.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StrikeRetries.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Volume.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.cs"
+  ]
+}

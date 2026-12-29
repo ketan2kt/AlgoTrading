@@ -9,6 +9,40 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     [Theory]
+    [InlineData(82800,82400)]
+    [InlineData(-82200,-82400)]
+    [InlineData(82200,82000)]
+    public async Task MultipleConflictsReserveTheFinalForTheActualComparison(int needed, int other)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(50) };
+        var source = new RetryStrip
+        {
+            CanStamp = (_,_) => true,
+            Read = (_,_) => new Premium(662,664,652,655.85m,920,0),
+            Final = new("2026-12-07T11:29:00",661,664,652,657,930,null)
+        };
+        var feed = new SensexContinuationFeed(clock,source);
+        var keys = new[] { Strike(other), Strike(needed) };
+        feed.Track(keys);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var trade = At.AddMilliseconds(-200);
+        foreach (var b in keys) feed.Print(b.Key,trade,clock.Now,Book(trade,657));
+        feed.CheckQuietStrikes(At,stop.Token);
+        Assert.Empty(source.Finals);
+        var open = At.AddMinutes(-16);
+        var panel = feed.Snapshot(open,16)!;
+        clock.Now = At.AddMilliseconds(220);
+        var missing = new HashSet<int> { needed };
+        Assert.True(feed.RequestComparisons(At,panel,missing,stop.Token));
+        var result = await feed.NextClosedPanelAsync(panel,open,16,missing,stop.Token,comparisonOnly:true);
+        Assert.NotNull(result);
+        Assert.Equal(657,result.Prices[needed][^1].Close);
+        Assert.False(result.Prices[other][^1].Valid);
+        Assert.Equal(needed,Assert.Single(source.Finals));
+        Assert.Empty(feed.BatchReport(At)!.Pending);
+    }
+
+    [Theory]
     [InlineData(-82200)]
     [InlineData(82400)]
     public async Task PrimedStripCatchesUpBeforeDelayedScorerAndReservesFinalRetry(int strike)
@@ -143,6 +177,7 @@ public sealed partial class UpstoxIndexStreamingTests
 
     private sealed class RetryStrip : ISensexOptionSnapshots, ISensexVolumeCheck, ISensexUnrolledCheck, ISensexConflictClose
     {
+        internal TaskCompletionSource<Dictionary<string, TradeStamp>>? DelayedFirst;
         internal GrowwHistoricalCandle? Final;
         internal int? FinalReadsAtFirstUnrolled;
         internal List<int> Finals { get; } = [];
@@ -159,12 +194,14 @@ public sealed partial class UpstoxIndexStreamingTests
             CancellationToken token)
         {
             Requests.Add(keys.Select(b => b.SignedStrike).ToArray());
+            if (Requests.Count == 1 && DelayedFirst != null) return DelayedFirst.Task;
             return Task.FromResult(keys.Where(b => CanStamp(b,Requests.Count)).ToDictionary(b => b.Key,
                 _ => new TradeStamp(StampEpoch ?? end.AddMilliseconds(-500 + Requests.Count).ToUnixTimeMilliseconds(),655.85m,9400)));
         }
 
         public Task<Dictionary<string, Premium>> ReadUnrolledAsync(Binding[] keys, DateTimeOffset end,
-            IReadOnlyDictionary<string, TradeStamp> first, CancellationToken token)
+            IReadOnlyDictionary<string, TradeStamp> first, Action<IReadOnlyDictionary<string, Premium>> onFinals,
+            CancellationToken token)
         {
             FinalReadsAtFirstUnrolled ??= Finals.Count;
             var rows = new Dictionary<string,Premium>();
@@ -180,6 +217,45 @@ public sealed partial class UpstoxIndexStreamingTests
             return [];
         }
         public Task<GrowwQuote?> TradeAsync(Binding binding, CancellationToken token) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(82300,false)]
+    [InlineData(-82500,false)]
+    [InlineData(82800,true)]
+    [InlineData(-82200,true)]
+    public async Task SlowStripDoesNotBlockIndependentStrikeProof(int strike, bool comparison)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(52) };
+        var source = new RetryStrip
+        {
+            DelayedFirst = new(),
+            CanStamp = (_,_) => true,
+            Read = (_,_) => new Premium(662,664,652,655.85m,920,0)
+        };
+        var feed = new SensexContinuationFeed(clock,source);
+        var keys = new[] { Strike(strike), Strike(-strike) };
+        feed.Track(keys);
+        var open = At.AddMinutes(-16);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        feed.Prime(At,stop.Token);
+        feed.CheckQuietStrikes(At,stop.Token);
+        clock.Now = At.AddMilliseconds(300);
+        feed.CheckQuietStrikes(At,stop.Token,retry:true);
+        Assert.Single(source.Requests);
+        var panel = feed.Snapshot(open,16)!;
+        var wanted = new HashSet<int> { strike };
+        if (comparison) Assert.True(feed.RequestComparisons(At,panel,wanted,stop.Token));
+        else feed.RequestBatch(At,panel,wanted,stop.Token);
+        feed.CheckQuietStrikes(At,stop.Token,retry:true);
+        var result = await feed.NextClosedPanelAsync(panel,open,16,wanted,stop.Token,comparison);
+        Assert.Equal(655.85m,result!.Prices[strike][^1].Close);
+        Assert.False(result.Prices[-strike][^1].Valid);
+        Assert.Equal([strike],source.Requests[1]);
+        Assert.False(source.DelayedFirst.Task.IsCompleted);
+        source.DelayedFirst.SetResult([]);
+        Assert.Equal(2,feed.BatchReport(At)!.VerifiedReads);
+        await stop.CancelAsync();
     }
 
     // Reproduce the observed timing and strike. The intermediate responses

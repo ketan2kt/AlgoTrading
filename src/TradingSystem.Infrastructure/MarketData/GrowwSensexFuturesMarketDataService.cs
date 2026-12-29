@@ -187,11 +187,14 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             nifty.For("Groww").Pulse();
             optionFeed?.Prime(close, token);
             optionFeed?.CheckQuietStrikes(close, token);
-            foreach (var ms in new[] { 210, 300, 450, 650, 825 })
+            // A proof started at 650 ms leaves only 70 ms of the comparison
+            // window for three reads. Try as soon as the 210 ms spacing
+            // allows, without waking the routing lane more often.
+            foreach (var ms in new[] { 210, 300, 450, 530, 605, 650, 825 })
             {
                 var wait = close.AddMilliseconds(ms) - timeProvider.GetUtcNow();
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
-                nifty.WakeStandby(close);
+                if (ms is not (530 or 605)) nifty.WakeStandby(close);
                 optionFeed?.CheckQuietStrikes(close, token, retry: true);
             }
             var until = close.AddSeconds(1) - timeProvider.GetUtcNow();

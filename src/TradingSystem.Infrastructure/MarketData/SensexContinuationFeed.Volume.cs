@@ -11,7 +11,8 @@ internal interface ISensexVolumeCheck
 internal interface ISensexUnrolledCheck
 {
     Task<Dictionary<string, Premium>> ReadUnrolledAsync(SensexContinuationFeed.Binding[] contracts,
-        DateTimeOffset end, IReadOnlyDictionary<string, SensexContinuationFeed.TradeStamp> first, CancellationToken token);
+        DateTimeOffset end, IReadOnlyDictionary<string, SensexContinuationFeed.TradeStamp> first,
+        Action<IReadOnlyDictionary<string, Premium>> onFinals, CancellationToken token);
 }
 
 internal sealed partial class SensexContinuationFeed
@@ -29,9 +30,10 @@ internal sealed partial class SensexContinuationFeed
     private DateTimeOffset verifiedEnd;
     private int verified, verifiedReads;
     private string? proofStatus;
-    private bool proofBusy;
+    private int proofsInFlight;
     private DateTimeOffset nextProof;
     private readonly Dictionary<int, string> strikeProof = [];
+    private readonly Dictionary<int, (Binding Contract, long Version)> disputed = [];
 
     // Retain the broker I1, never reconstruct OHLC from sampled LTPs. A timer
     // or a book refresh alone cannot make a forming row eligible for scoring.
@@ -71,9 +73,10 @@ internal sealed partial class SensexContinuationFeed
         verifiedEnd = end;
         verified = verifiedReads = 0;
         proofStatus = null;
-        proofBusy = false;
+        proofsInFlight = 0;
         nextProof = default;
         strikeProof.Clear();
+        disputed.Clear();
     }
 
     // The first full quote can precede
@@ -84,13 +87,19 @@ internal sealed partial class SensexContinuationFeed
         if (snapshots is not ISensexVolumeCheck reader || token.IsCancellationRequested) return;
         Binding[] keys;
         long version;
+        int attempt;
         lock (sync)
         {
             var now = clock.GetUtcNow();
             if (end < verifiedEnd || now < end || now >= end.AddSeconds(1)) return;
             BeginProof(end);
-            if (proofBusy || verifiedReads >= 3 || now < nextProof ||
+            if (proofsInFlight >= 2 || verifiedReads >= 3 || now < nextProof ||
                 (!retry && verifiedReads != 0) || (retry && (batchEnd != end || now >= end.AddMilliseconds(900)))) return;
+            // A stalled initial strip read must not consume the entire proof
+            // window. Hedge only named strikes using an existing retry slot.
+            // Parallel attempts never share their before/after observations.
+            var targeted = proofsInFlight != 0;
+            if (targeted && lateNeeded.Count == 0 && comparisons.Count == 0) return;
             var start = end.AddMinutes(-1);
             var needAny = retry && needsLiquid && !Ready(start, null);
             // If cash/peer inputs stall, the scorer may not yet have named
@@ -100,18 +109,18 @@ internal sealed partial class SensexContinuationFeed
             var warmMissing = retry && primed == end && verifiedReads == 1 &&
                 lateNeeded.Count == 0 && comparisons.Count == 0 && now < end.AddMilliseconds(500);
             keys = contracts.Values.Where(s => (reader is ISensexUnrolledCheck || s.Tail?.Start == start) &&
-                    (!retry || needAny || warmMissing || lateNeeded.Contains(s.Contract.SignedStrike) ||
+                    (!retry || !targeted && (needAny || warmMissing) || lateNeeded.Contains(s.Contract.SignedStrike) ||
                         now < end.AddMilliseconds(720) && comparisons.Contains(s.Contract.SignedStrike)) &&
                     !s.Bars.ContainsKey(start))
                 .Select(s => s.Contract).ToArray();
             if (keys.Length == 0) return;
             version = generation;
-            proofBusy = true;
-            verifiedReads++;
+            proofsInFlight++;
+            attempt = ++verifiedReads;
             nextProof = now.AddMilliseconds(210);
             foreach (var b in keys) TraceProof(b, "Reading");
         }
-        _ = ConfirmQuietAsync(reader, keys, version, end, token);
+        _ = ConfirmQuietAsync(reader, keys, version, end, attempt, token);
     }
 
     private void TraceProof(Binding b, string outcome)
@@ -131,7 +140,7 @@ internal sealed partial class SensexContinuationFeed
     }
 
     private async Task ConfirmQuietAsync(ISensexVolumeCheck reader, Binding[] keys, long version,
-        DateTimeOffset end, CancellationToken token)
+        DateTimeOffset end, int attempt, CancellationToken token)
     {
         try
         {
@@ -143,16 +152,20 @@ internal sealed partial class SensexContinuationFeed
             Binding? conflict = null;
             void Prefer(Binding b)
             {
-                if (conflict == null || lateNeeded.Contains(b.SignedStrike) ||
-                    comparisons.Contains(b.SignedStrike) && !lateNeeded.Contains(conflict.SignedStrike))
-                    conflict = b;
+                disputed[b.SignedStrike] = (b, version);
+                // Required strikes already have two reserved history reads.
+                // Do not spend the separate conflict slot on an arbitrary
+                // far strike when several rows disagree before scoring.
+                if (comparisons.Contains(b.SignedStrike)) conflict = b;
+                else if (conflict == null || !comparisons.Contains(conflict.SignedStrike))
+                    conflict = disputed.Count == 1 ? b : null;
             }
             lock (sync)
             {
                 var now = clock.GetUtcNow();
                 if (timeout.IsCancellationRequested || now < end || now >= end.AddSeconds(1) ||
                     end != verifiedEnd || generation != version) return;
-                proofStatus = rows.Count == 0 ? "NoFreshStamp" : "Checked";
+                if (attempt == verifiedReads) proofStatus = rows.Count == 0 ? "NoFreshStamp" : "Checked";
                 foreach (var b in keys)
                 {
                     if (!contracts.TryGetValue(b.Key, out var series) || !ReferenceEquals(b, series.Contract))
@@ -165,7 +178,7 @@ internal sealed partial class SensexContinuationFeed
                     ConfirmTail(series, tail, end);
                     TraceProof(b,"Tail");
                 }
-                keys = keys.Where(b => rows.ContainsKey(b.Key) && contracts.TryGetValue(b.Key, out var s) &&
+                keys = keys.Where(b => contracts.TryGetValue(b.Key, out var s) &&
                     ReferenceEquals(b, s.Contract) && !s.Bars.ContainsKey(end.AddMinutes(-1))).ToArray();
             }
             if (keys.Length == 0 || reader is not ISensexUnrolledCheck verifier) return;
@@ -177,13 +190,33 @@ internal sealed partial class SensexContinuationFeed
                     token, conflict, version);
                 conflict = null;
             }
-            var candles = await verifier.ReadUnrolledAsync(keys, end, rows, timeout.Token).WaitAsync(timeout.Token);
+            // The market can roll while the HTTP proof is in flight. A verified
+            // prev_ohlc is final in its own right, even if the first stamp was
+            // older than a stream print or the second quote has not arrived.
+            void OnFinals(IReadOnlyDictionary<string, Premium> finals)
+            {
+                lock (sync)
+                {
+                    var at = clock.GetUtcNow();
+                    if (timeout.IsCancellationRequested || at < end || at >= end.AddSeconds(1) ||
+                        end != verifiedEnd || generation != version) return;
+                    foreach (var b in keys)
+                    {
+                        if (!finals.TryGetValue(b.Key, out var final) || !final.Valid || final.Volume <= 0 ||
+                            !decimal.IsInteger(final.Volume) || !contracts.TryGetValue(b.Key, out var series) ||
+                            !ReferenceEquals(b, series.Contract) || series.Bars.ContainsKey(end.AddMinutes(-1))) continue;
+                        Bar(b.Key, end.AddMinutes(-1), end, final);
+                        TraceProof(b, "RolledFinal");
+                    }
+                }
+            }
+            var candles = await verifier.ReadUnrolledAsync(keys, end, rows, OnFinals, timeout.Token).WaitAsync(timeout.Token);
             lock (sync)
             {
                 var now = clock.GetUtcNow();
                 if (timeout.IsCancellationRequested || now < end || now >= end.AddSeconds(1) ||
                     end != verifiedEnd || generation != version) return;
-                proofStatus = $"Unrolled:{candles.Count}/{keys.Length}";
+                if (attempt == verifiedReads) proofStatus = $"Unrolled:{candles.Count}/{keys.Length}";
                 foreach (var b in keys)
                 {
                     if (!contracts.TryGetValue(b.Key, out var s) || !ReferenceEquals(b, s.Contract))
@@ -191,13 +224,14 @@ internal sealed partial class SensexContinuationFeed
                     if (s.Bars.ContainsKey(end.AddMinutes(-1))) { TraceProof(b,"AlreadyClosed"); continue; }
                     if (!candles.TryGetValue(b.Key, out var bar) || !bar.Valid || bar.Volume <= 0)
                     { TraceProof(b,"NoMatch"); continue; }
-                    var stamp = rows[b.Key];
+                    if (!rows.TryGetValue(b.Key, out var stamp)) { TraceProof(b, "NoPriorStamp"); continue; }
                     var last = s.LatestTrade.ToUnixTimeMilliseconds();
                     if (last > stamp.Epoch)
                     {
                         if (Conflicts(s, stamp, end))
                         {
                             TraceProof(b, s.LatestTrade >= end ? "NextPrint" : "NewerPrint");
+                            TraceProof(b, $"StampLag={last - stamp.Epoch}ms,PriceMatch={s.CurrentBook?.LastPrice == stamp.Price},VolumeMatch={s.CurrentBook?.Volume == stamp.Total}");
                             if (s.LatestTrade < end) Prefer(b);
                             continue;
                         }
@@ -215,8 +249,8 @@ internal sealed partial class SensexContinuationFeed
         }
         catch (Exception error)
         {
-            lock (sync) if (end == verifiedEnd) proofStatus = error.GetType().Name;
+            lock (sync) if (end == verifiedEnd && attempt == verifiedReads) proofStatus = error.GetType().Name;
         }
-        finally { lock (sync) if (end == verifiedEnd) proofBusy = false; }
+        finally { lock (sync) if (end == verifiedEnd) proofsInFlight--; }
     }
 }

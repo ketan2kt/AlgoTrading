@@ -367,8 +367,24 @@ internal sealed partial class AutomatedPaperTradingService(
             cycleInputs["stalePrimaryFailover"] = true;
         }
         var entryFeed = decisionFeed?.For(selectedSource);
-        var streamedSpot = tradeState.OpenPositions.Count == 0 ? entryFeed?.ReadSpot(now,
-            latest == null || now - latest.ReceivedAtUtc > maxAge) : null;
+        var staleObservation = latest == null || now - latest.ReceivedAtUtc > maxAge;
+        var streamedSpot = tradeState.OpenPositions.Count == 0 ? entryFeed?.ReadSpot(now) : null;
+        if (entryFeed != null && streamedSpot == null && staleObservation && !killSwitchActive &&
+            tradeState.OpenPositions.Count == 0 && now >= sessionStart && now < sessionEnd)
+        {
+            var began = now;
+            streamedSpot = await entryFeed.RecoverSpotAsync(end, cancellationToken);
+            now = timeProvider.GetUtcNow();
+            indiaNow = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
+            cycleInputs["spotWaitMs"] = (long)(now - began).TotalMilliseconds;
+            if (selectedSource != DataSource || end != NiftyClosedMinuteRefresh.CloseAt(now))
+            {
+                cycleInputs["spotWaitChanged"] = true;
+                state.Record("Scanning", true, "Nifty source or minute changed; rechecking current inputs.",
+                    tradeState.TradesToday, tradeState.RealisedPnl);
+                return;
+            }
+        }
         if (streamedSpot != null && (latest == null || streamedSpot.SourceTimestampUtc > latest.SourceTimestampUtc))
         {
             latest = streamedSpot;

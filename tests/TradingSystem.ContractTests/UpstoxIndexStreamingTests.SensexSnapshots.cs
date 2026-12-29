@@ -40,6 +40,7 @@ public sealed partial class UpstoxIndexStreamingTests
     {
         public int Quotes, Bars;
         public bool Unrolled;
+        public bool BeforeRoll;
         public HttpClient CreateClient(string name) => new(this, false);
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -52,7 +53,7 @@ public sealed partial class UpstoxIndexStreamingTests
                 using (var zip = new GZipStream(buffer, CompressionLevel.Fastest, true))
                     JsonSerializer.Serialize(zip, new[] { new {
                         instrument_key = b.Key, underlying_symbol = "SENSEX", segment = "BSE_FO",
-                        expiry = At.AddDays(3).ToUnixTimeMilliseconds(), strike_price = 82600, lot_size = 20,
+                        expiry = At.AddDays(3).ToUnixTimeMilliseconds(), strike_price = Math.Abs(b.SignedStrike), lot_size = 20,
                         tick_size = 5, instrument_type = b.SignedStrike > 0 ? "CE" : "PE" } });
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                     { Content = new ByteArrayContent(buffer.ToArray()) });
@@ -79,8 +80,9 @@ public sealed partial class UpstoxIndexStreamingTests
             {
                 Assert.Equal("/v3/market-quote/quotes", uri.AbsolutePath);
                 Quotes++;
-                item = new { instrument_token = b.Key, timestamp = clock.Now, last_price = 102,
-                    last_trade_time = clock.Now.AddMilliseconds(-15).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                item = new { instrument_token = b.Key, timestamp = clock.Now, last_price = 102, volume = 3000,
+                    last_trade_time = (BeforeRoll ? At.AddMilliseconds(-500) : clock.Now.AddMilliseconds(-15))
+                        .ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
                     depth = new { buy = new[] { new { price = 101, quantity = 150 } },
                         sell = new[] { new { price = 103, quantity = 120 } } } };
                 if (Unrolled)
@@ -93,6 +95,52 @@ public sealed partial class UpstoxIndexStreamingTests
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content =
                 new StringContent(JsonSerializer.Serialize(new { status = "success", data = new { item } })) });
         }
+    }
+
+    // Dec 29: actual missing strikes and observed timings, modelled HTTP
+    // replies. The broker can roll between the first stamp and the I1 read.
+    [Theory]
+    [InlineData(82600,1154,false)]
+    [InlineData(-82500,1050,false)]
+    [InlineData(82400,1157,false)]
+    [InlineData(-82400,1148,false)]
+    [InlineData(82400,1334,false)]
+    [InlineData(82300,1331,false)]
+    [InlineData(-82400,1055,false)]
+    [InlineData(-82400,1161,false)]
+    [InlineData(82800,724,true)]
+    [InlineData(82700,725,true)]
+    [InlineData(82800,719,true)]
+    [InlineData(82500,720,true)]
+    [InlineData(82300,723,true)]
+    [InlineData(82500,720,true,false)]
+    [InlineData(-82200,721,true)]
+    public async Task RolledCloseDuringProofWakesTheExactWaitingStrike(int strike, int observedMs,
+        bool comparison, bool beforeRoll = true)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(530) };
+        var contract = Strike(strike);
+        using var factory = new OptionApi(clock, contract) { BeforeRoll = beforeRoll };
+        using var services = new ServiceCollection().BuildServiceProvider();
+        using var client = new UpstoxPaperDataClient(factory, Config(), services.GetRequiredService<IServiceScopeFactory>(),
+            new UpstoxPaperQuoteCache(), clock);
+        await client.PrepareAsync(default);
+        var feed = new SensexContinuationFeed(clock, client);
+        feed.Track([contract]);
+        var open = At.AddMinutes(-16);
+        var panel = feed.Snapshot(open,16)!;
+        var newer = At.AddMilliseconds(-180);
+        feed.Print(contract.Key, newer, clock.Now, Book(newer,109));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var wait = feed.NextClosedPanelAsync(panel, open, 16, new HashSet<int> { strike }, stop.Token, comparison);
+        feed.CheckQuietStrikes(At,stop.Token);
+        var result = await wait.WaitAsync(stop.Token);
+        Assert.NotNull(result);
+        Assert.Equal(109,result.Prices[strike][^1].Close);
+        Assert.Equal(1,factory.Bars);
+        Assert.Equal(1,factory.Quotes);
+        Assert.True(clock.Now < At.AddMilliseconds(Math.Min(observedMs, comparison ? 720 : 1000)));
+        Assert.DoesNotContain(result.Prices[strike].SkipLast(1), p => p.Valid);
     }
 
     [Theory]

@@ -1,12 +1,20 @@
-# Current handover — 28 December 2026
+# Current handover — 29 December 2026
 
-## Entry input continuity and chart direction (D20) — authorised after CI
+## D21 release — stale Nifty ticks and Sensex closed-strike verification
 
-Checks: 1,353 unit and 209 web tests passed. Release web build passed with bundle-size warnings. Final backend contract suite 959/959. Local PostgreSQL FastPositionProtection: first run 24/28 (unpooled connection timeouts and obsolete one-read expectation), then 6/6 focused pooled rerun covering all four failures, momentum, and the new cold-strip test. The Nifty fixture verified three specific late reads only; simulated CE/PE recovery checked at 5 and 10 lots. No real orders, deployment or in-session latency verification.
+Based on 2f18c6a, authorised for deployment after CI. Nifty schedules the first quote poll at the open and only while flat waits up to 220 ms for an actual new tick on a stale read; keep one-second stream age, source/version, cancellation, next-minute and late-wake checks. Sensex reuses a catalog-verified exact prev_ohlc during bracket verification, prioritises the requested comparison when several disagree and allows a targeted proof during a stalled broad request. Earlier retries, same three proof attempts and 720 ms comparison window. No strategy, stop, exit, risk, lot or order changes.
 
-In D:/AlgoTrading/.worktree-clock30 on 1b284e1. Deploy the exact checked main package after CI. Nifty: a missing reference is not a terminal no-signal; recover only within the original minute. Retry usable but incomplete OI once during the late idle preload, never while submitting. Sensex: backfill older option candles from the verified intraday contract only, retain exact recovered constituent closes for price comparisons, and repair missing leaders independently of the option strip. Preserve the original four-second grace rule while yielding the serial lane. Both: move only observation-only directional thesis writes to a bounded worker, not orders, risk or decision records. Chart: market phase distinguishes short-term moves from aligned trends; label the selected interval, direction and change in strength for live and closed readings. No sizing, stop, exit or trading policy changes.
+21–24 December diagnostics: no removed paths (Nifty 6/6 regular entries, Sensex 2/2). This checks path retention, not future fills. Deploy only the exact successful main package via [Azure deployment](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml).
 
-D19 [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52315565199) completed successfully at 20:03 IST and production version 1b284e1 was verified. D20 has no production or live-session timing evidence. Verify recovered input counts, late subscriptions and signal timing during an authorised market-hours check. Requests cannot restore genuinely missing prices, prior observed ticks or past orders.
+Local checks: 989/989 contracts passed. 29/29 entry and protection integration tests passed against loopback PostgreSQL with mock providers. Tests use simulated replies at observed times and strikes, not recorded ticks. No guarantee that an absent final can be recovered. Verify spotWaitMs, strike proof, unavailable comparisons and first decision times after an authorised rollout.
+
+## D20 — production verified, 29 December IST
+
+[CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52330189140) and [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52331688970) passed. Production status returned 2f18c6a; shared chart module contained the updated indicator. 09:31–11:58 IST, all 148 minutes evaluated on both: Nifty 148 under 1 s, Sensex 138. Six Nifty stale observations including startup, then after decisions. Eight incomplete Sensex comparisons; delayed strikes included newer stream prints than snapshot evidence. No missed execution established. Read-only device watch for today's session only.
+
+Nifty: a missing reference is not a terminal no-signal; recover only within the original minute. Retry usable but incomplete OI once during the late idle preload, never while submitting. Sensex: backfill older option candles from the verified intraday contract only, retain exact recovered constituent closes for price comparisons, and repair missing leaders independently of the option strip. Preserve the original four-second grace rule while yielding the serial lane. Both: move only observation-only directional thesis writes to a bounded worker, not orders, risk or decision records. Chart: market phase distinguishes short-term moves from aligned trends; label the selected interval, direction and change in strength for live and closed readings. No sizing, stop, exit or trading policy changes.
+
+D19 [deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52315565199) completed successfully at 20:03 IST and production version 1b284e1 was verified.
 
 ## Entry data recovery — deployed, 28 December IST
 

@@ -142,7 +142,7 @@ public sealed partial class UpstoxIndexStreamingTests
         feed.Prime(At,stop.Token);
         feed.Prime(At,stop.Token);
         await ready!.WaitAsync(stop.Token);
-        Assert.Equal([50,325,700],reads);
+        Assert.Equal([50,325,570],reads);
         Assert.Equal(2,feed.BatchReport(At)!.Recovered);
         Assert.All(feed.Snapshot(At.AddMinutes(-16),16)!.Prices.Values,v => Assert.Equal(105,v[^1].Close));
     }

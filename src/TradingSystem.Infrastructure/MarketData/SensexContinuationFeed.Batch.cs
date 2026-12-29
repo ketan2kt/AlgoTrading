@@ -4,7 +4,9 @@ internal sealed partial class SensexContinuationFeed
 {
     // One series of non-blocking reads per minute across all scorer passes and
     // route changes. One response can cover both sides and the comparison strip.
-    private static readonly int[] CloseSlotsMs = [0, 325, 700, 865, 1300, 2700, 5200, 9500, 17000, 30500, 46000];
+    // Leave room for transport and publication before 720 ms (comparisons)
+    // and one second (selected strikes). No additional requests.
+    private static readonly int[] CloseSlotsMs = [0, 325, 570, 810, 1300, 2700, 5200, 9500, 17000, 30500, 46000];
     private DateTimeOffset batchEnd;
     private bool batchRunning, needsLiquid;
     private int batchSlot, batchReads, batchRecovered;
@@ -26,11 +28,28 @@ internal sealed partial class SensexContinuationFeed
                     ReferenceEquals(contracts.GetValueOrDefault(b.Key)?.Contract, b))) return false;
         }
         Prime(end, token);
+        Binding? disputedComparison = null;
         lock (sync)
         {
             if (batchEnd != end || generation != panel.Generation) return false;
             comparisons.UnionWith(missing);
+            if (verifiedEnd == end && snapshots is ISensexConflictClose)
+            {
+                foreach (var strike in missing)
+                    if (disputed.TryGetValue(strike, out var candidate) && candidate.Version == generation &&
+                        ReferenceEquals(candidate.Contract, panel.Contracts.GetValueOrDefault(strike)) &&
+                        contracts.TryGetValue(candidate.Contract.Key, out var series) &&
+                        ReferenceEquals(candidate.Contract, series.Contract) &&
+                        !series.Bars.ContainsKey(end.AddMinutes(-1)))
+                    {
+                        disputedComparison = candidate.Contract;
+                        break;
+                    }
+            }
         }
+        if (disputedComparison != null && snapshots is ISensexConflictClose final)
+            _ = RepairAsync(end, disputedComparison.SignedStrike, panel, final.ReadOptionCloseAsync,
+                token, disputedComparison, panel.Generation);
         CheckQuietStrikes(end, token, retry: true);
         return true;
     }
@@ -109,7 +128,7 @@ internal sealed partial class SensexContinuationFeed
                     var now = clock.GetUtcNow();
                     if (batchSlot >= CloseSlotsMs.Length ||
                         (!needsLiquid && lateNeeded.Count == 0 && (primed != end ||
-                            CloseSlotsMs[batchSlot] > 700 || now >= end.AddSeconds(1))) ||
+                            batchSlot >= 3 || now >= end.AddSeconds(1))) ||
                         now < end || now >= end.AddMinutes(1))
                     {
                         batchRunning = false;

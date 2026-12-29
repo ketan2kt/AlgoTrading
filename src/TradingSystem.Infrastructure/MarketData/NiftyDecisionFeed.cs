@@ -34,6 +34,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
     private string? futureKey;
     private Guid futureId;
     private Spot? spot;
+    private TaskCompletionSource? nextSpot;
     private Bar? cashBar, futureBar;
     private DateTimeOffset notified, storedClose, waitingForSpot, waitingForPair;
     private string? storedProvider;
@@ -110,6 +111,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
             notified = default;
             waitingForPair = default;
             spot = null;
+            nextSpot?.TrySetResult();
             cashBar = null;
         }
     }
@@ -143,6 +145,7 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
             var next = new Spot(stamp, received, price) { Version = generation };
             if (price <= 0 || !Usable(next, clock.GetUtcNow()) || spot?.SourceTimestampUtc >= stamp) return;
             spot = next;
+            nextSpot?.TrySetResult();
             CheckReady();
         }
     }
@@ -218,6 +221,47 @@ internal sealed partial class NiftyDecisionFeed(TimeProvider clock, PaperDataSou
             if (awaitRecovery) waitingForSpot = NiftyClosedMinuteRefresh.CloseAt(now);
             return null;
         }
+    }
+
+    // A one-second index stamp often expires just before the next packet arrives.
+    // Only the flat entry lane may wait. Never let an idle poll hold the next
+    // minute, substitute a different feed, or refresh a timestamp locally.
+    internal async ValueTask<Spot?> RecoverSpotAsync(DateTimeOffset end, CancellationToken token)
+    {
+        TaskCompletionSource signal;
+        TimeSpan budget;
+        long version;
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            if (NiftyClosedMinuteRefresh.CloseAt(now) != end) return null;
+            if (Usable(spot, now)) return spot;
+            var left = end.AddMinutes(1).AddMilliseconds(-50) - now;
+            if (left <= TimeSpan.Zero || nextSpot != null)
+            {
+                waitingForSpot = end;
+                return null;
+            }
+            budget = left < TimeSpan.FromMilliseconds(220) ? left : TimeSpan.FromMilliseconds(220);
+            version = generation;
+            signal = nextSpot = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        try
+        {
+            try { await signal.Task.WaitAsync(budget, clock, token); }
+            catch (TimeoutException) { /* Recheck under the lock before arming the next wake. */ }
+            token.ThrowIfCancellationRequested();
+            lock (sync)
+            {
+                var now = clock.GetUtcNow();
+                if (NiftyClosedMinuteRefresh.CloseAt(now) != end) return null;
+                if (version == generation && Usable(spot, now)) return spot;
+                waitingForSpot = end;
+                CheckReady();
+                return null;
+            }
+        }
+        finally { lock (sync) nextSpot = null; }
     }
 
     internal bool PairDelivered(DateTimeOffset end, DateTimeOffset now)
