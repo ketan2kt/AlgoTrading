@@ -1212,6 +1212,8 @@ internal sealed partial class MultiMarketPaperTradingService(
         if (market == TradingMarketCatalog.Sensex)
         {
             liveWakeSignal.Notify();
+            liveWakeSignal.Observe(new(position.Id, "SENSEX", "Intraday", execution.TradingSymbol,
+                quantity, entry, signalAt, filledAt));
         }
     }
 

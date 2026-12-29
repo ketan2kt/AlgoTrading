@@ -1,5 +1,11 @@
 # Current handover — 29 December 2026
 
+## Shadow execution — Nifty and Sensex
+
+On committed paper entries, a bounded background reader measures Groww and Upstox independently. Daily Analysis → Shadow execution shows the decision clock, intraday paper latency, read-only positions response and time to a successful read plus fresh offer for the full size. Slippage = (offer − paper price) × units before fees. No orders, token renewal, arming, schema or trading-rule changes. Paired entries are measured per leg. No inferred or backfilled fills.
+
+Best-effort samples can be lost on shutdown, overflow or persistence failure. No result on unavailable credentials, stale depth, insufficient size or above-limit offer; a fast check is not proof of an exchange fill. Backend and dashboard builds, contract and rendering tests and technical entry reviews passed locally. PostgreSQL integration and full CI are release gates. Check the first new entries in Daily Analysis for actual coverage; no scheduled job.
+
 ## D24 — execution under contention
 
 Only entry persistence and routing overhead changed. Keep the original durable sequence, all paper, quote, broker, risk and position checks, and separate authorization on every revalidation. First use no longer compiles the paper journal and evidence JSON formats dynamically; narrow PostgreSQL reads, atomic signal creation and append-only writes avoid first-use query compilation. The execution path omits dashboard history. No new schema, strategy, order, live toggle or job.

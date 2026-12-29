@@ -81,9 +81,20 @@ public sealed class GrowwReadOnlyGateway(
     }
 
 
+    // Spare capacity only. Use an existing token: diagnostics cannot initiate renewal
+    // or write their response into the trading, display or protection caches.
+    internal Task<GrowwQuote?> ReadShadowAsync(GrowwQuoteRequest request, string access, CancellationToken token)
+    {
+        return pendingReads.CurrentCount < 3 || apiRequestGate.CurrentCount == 0 ||
+            clock.GetUtcNow() < nextApiRequestAtUtc || string.IsNullOrWhiteSpace(access)
+            ? Task.FromResult<GrowwQuote?>(null) : ReadAsync();
+
+        async Task<GrowwQuote?> ReadAsync() => await GetQuoteCoreAsync(request, token, access);
+    }
+
     private async Task<GrowwQuote> GetQuoteCoreAsync(
         GrowwQuoteRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? existingToken = null)
     {
         // Groww's full quote endpoint does not consistently accept MCX commodity
         // trading symbols. The documented multi-LTP endpoint does, so commodity
@@ -95,7 +106,7 @@ public sealed class GrowwReadOnlyGateway(
             ("exchange", request.Exchange),
             ("segment", request.Segment),
             ("trading_symbol", request.TradingSymbol));
-        var payload = await GetPayloadAsync<QuotePayload>(path, cancellationToken);
+        var payload = await GetPayloadAsync<QuotePayload>(path, cancellationToken, existingToken);
         if (payload.LastPrice <= 0 || payload.LastTradeTime is <= 0)
         {
             throw Malformed("Groww quote omitted a valid last price or supplied an invalid trade timestamp.");
@@ -312,10 +323,10 @@ public sealed class GrowwReadOnlyGateway(
 
     private async Task<TPayload> GetPayloadAsync<TPayload>(
         string path,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? existingToken = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
-        var token = await accessTokenProvider.GetAccessTokenAsync(cancellationToken);
+        var token = existingToken ?? await accessTokenProvider.GetAccessTokenAsync(cancellationToken);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.Add("X-API-VERSION", "1.0");

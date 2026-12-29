@@ -28,6 +28,7 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
     private Dictionary<string, JsonElement> catalog = new(StringComparer.Ordinal);
     private DateOnly catalogDate;
     private DateTimeOffset nextQuoteAt;
+    private DateTimeOffset nextShadowAt;
     private long retryNotBeforeTicks;
     private readonly ConcurrentDictionary<string, (DateTimeOffset At, DateTimeOffset Requested, GrowwHistoricalCandles Data)> histories = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> historyReaders = new();
@@ -70,6 +71,31 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
             Uri.EscapeDataString(binding.Key) + "/minutes/1", token);
         var history = UpstoxHistoricalCandleBackup.Parse(response.RootElement, day);
         return day == Today && Verified(binding) ? history.Candles : [];
+    }
+
+    // No catalog download, queueing behind foreground requests or restamping a cache hit.
+    internal async Task<HistoricalQuoteObservation?> ReadShadowAsync(GrowwQuoteRequest request, CancellationToken token)
+    {
+        if (!Enabled || clock.GetUtcNow().UtcTicks < Interlocked.Read(ref retryNotBeforeTicks)) return null;
+        var instrument = await FindAsync(request.Exchange, request.TradingSymbol, false, token);
+        if (CachedOptionKey(instrument) is not { } key || !await quoteGate.WaitAsync(0, token)) return null;
+        try
+        {
+            var now = clock.GetUtcNow();
+            // Never move the foreground batch clock. At most one additional
+            // single-instrument read per ten seconds and only in an idle gap.
+            if (now < nextQuoteAt || now < nextShadowAt) return null;
+            nextShadowAt = now.AddSeconds(10);
+        }
+        finally { quoteGate.Release(); }
+        using var doc = await GetAsync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=" +
+            Uri.EscapeDataString(key), token);
+        var received = clock.GetUtcNow();
+        foreach (var row in Data(doc.RootElement).EnumerateObject())
+            if (UpstoxReplayBackupCapture.TryRead(row.Value, received, out var id, out var quote, out var at) && id == key)
+                return new(Guid.Empty, received, request, quote with { Source = "Upstox", ObservedAtUtc = at })
+                    { Source = HistoricalQuoteObservation.UpstoxSnapshot, BrokerObservedAtUtc = at };
+        return null;
     }
 
     public async Task<GrowwQuote> GetQuoteAsync(GrowwQuoteRequest request, CancellationToken token)

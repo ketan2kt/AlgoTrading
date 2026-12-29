@@ -27,6 +27,7 @@ import { DailyDiagnostics, PaperPnlSummary, PaperReportService, PaperTradingRepo
 import { HeroZeroMonitor, HeroZeroService } from './hero-zero.service';
 import { SwingScannerComponent } from './swing-scanner.component';
 import { SessionTimelineComponent } from './session-timeline.component';
+import { ShadowExecutionComponent } from './shadow-execution.component';
 import { DailyProfitReviewComponent } from './daily-profit-review.component';
 import { DailyCapitalSummaryComponent } from './daily-capital-summary.component';
 import { DailyStrategyReviewComponent } from './daily-strategy-review.component';
@@ -43,7 +44,7 @@ import {
 
 @Component({
   selector: 'app-root',
-  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, EntryConfidenceComponent, DailyConfidenceComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, SwingScannerComponent, SessionTimelineComponent, DailyProfitReviewComponent, DailyCapitalSummaryComponent, DailyStrategyReviewComponent, LiveProtectionMonitorComponent],
+  imports: [AsyncPipe, DatePipe, DecimalPipe, NgTemplateOutlet, PercentPipe, FormsModule, NiftyChartComponent, TradeExitPriceComponent, CompactTradeLedgerComponent, EntryConfidenceComponent, DailyConfidenceComponent, PublicHomeComponent, AdminPanelComponent, RouterOutlet, MarketControlsComponent, SwingScannerComponent, SessionTimelineComponent, ShadowExecutionComponent, DailyProfitReviewComponent, DailyCapitalSummaryComponent, DailyStrategyReviewComponent, LiveProtectionMonitorComponent],
   templateUrl: './app.html',
   styleUrls: ['./app.scss', './trading-desk.scss', './chart-terminal.scss'],
 })

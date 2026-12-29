@@ -274,6 +274,9 @@ internal sealed partial class HeroZeroPaperTradingService(
                 options.Value.MaximumPremiumImbalancePercent,
                 cancellationToken);
             liveWake.Notify();
+            foreach (var leg in opened)
+                liveWake.Observe(new(leg.PositionId, market.Code.ToUpperInvariant(), "Hero Zero", leg.Symbol,
+                    leg.Quantity, leg.EntryPremium, now, now));
             status = "Pair opened";
             explanation = "Liquidity-qualified CE and PE opened after confirmed expiry expansion.";
         }

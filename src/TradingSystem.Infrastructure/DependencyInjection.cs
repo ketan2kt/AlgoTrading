@@ -181,6 +181,9 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.AddScoped<ILiveTradingArmService, EfLiveTradingArmService>();
         services.AddSingleton<LiveExecutionWakeSignal>();
+        services.AddSingleton<ShadowEntryQueue>();
+        services.AddSingleton<IShadowRouteProbe, ShadowRouteProbe>();
+        services.AddHostedService<ShadowExecutionMonitor>();
         services.AddSingleton<LiveEntryReadiness>();
         services.AddHostedService<AutomaticLiveExecutionService>();
         services.AddHostedService<UpstoxAutomaticLiveExecutionService>();

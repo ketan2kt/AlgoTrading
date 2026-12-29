@@ -301,6 +301,8 @@ internal sealed class SwingAutomationService(IServiceScopeFactory scopes, SwingS
                 : "Full configured swing size admitted. ";
             await SaveState("Holding", sizingDetail + "Executable ask plus modeled friction; existing risk checks and live routing remain in force.");
             liveWake.Notify();
+            liveWake.Observe(new(position.Id, market, "Swing", instrumentEntry.TradingSymbol, quantity,
+                entry, admittedAt, admittedAt));
 
             Task SaveState(string status, string detail) => SaveJsonAsync(db, StateKey(market), state with { Status = status, Detail = detail, CheckedAt = clock.GetUtcNow() }, token);
         }

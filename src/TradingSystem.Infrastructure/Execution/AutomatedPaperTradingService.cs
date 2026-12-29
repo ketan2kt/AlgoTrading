@@ -1547,9 +1547,13 @@ internal sealed partial class AutomatedPaperTradingService(
         }
 
         cycleTiming.Enter("PaperFill");
+        var entryWake = scope.ServiceProvider.GetRequiredService<LiveExecutionWakeSignal>();
         var entry = await CommitApprovedEntryAsync(broker, paperControl,
-            scope.ServiceProvider.GetRequiredService<LiveExecutionWakeSignal>(), signal.SignalId,
+            entryWake, signal.SignalId,
             selectedOption.InstrumentId, decision.ApprovedQuantity, pricing.EntryPrice, cancellationToken);
+        if (entry.FilledQuantity > 0 && entry.AverageFillPrice is decimal paid)
+            entryWake.Observe(new(signal.SignalId, "NIFTY", "Intraday", selectedOption.TradingSymbol,
+                entry.FilledQuantity, paid, signalAt, entry.UpdatedAtUtc));
         cycleInputs["entryClock"] = new { signalAt, quoteStartedAt, journaledAt, quotedAt,
             receipt.ReceivedAtUtc, receipt.CacheHit, approvedAt, submitAt, paperAt = entry.UpdatedAtUtc,
             candleClose = candleDecisionTime, committedAt = timeProvider.GetUtcNow() };

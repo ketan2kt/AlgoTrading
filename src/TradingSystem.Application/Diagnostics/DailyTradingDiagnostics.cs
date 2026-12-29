@@ -38,6 +38,7 @@ public sealed record DailyTradingDiagnosticsReport(
     public IReadOnlyList<EngineEvidenceCoverage> EngineEvidenceCoverage { get; init; } = [];
     public IReadOnlyList<DailyEngineHealth> EngineHealth { get; init; } = [];
     public IReadOnlyList<DailyExecutionReview> ExecutionReview { get; init; } = [];
+    public IReadOnlyList<DailyShadowExecution> ShadowExecution { get; init; } = [];
     public DailyLivePnlSummary? LivePnl { get; init; }
     public PaperSessionTimeline? Timeline { get; init; }
     public DailyProfitReview? ProfitReview { get; init; }
@@ -45,6 +46,13 @@ public sealed record DailyTradingDiagnosticsReport(
     public DailyCapitalSummary? CapitalSummary { get; init; }
     public DailyStrategyReview? StrategyReview { get; init; }
 }
+
+// A read on the execution route and a broker-specific offer, never a fill.
+public sealed record DailyShadowExecution(
+    Guid SourceId, string Market, string Strategy, string Symbol, int Quantity, decimal PaperPrice,
+    DateTimeOffset DecisionAtUtc, string Broker, long? PaperMs, long? RouteMs, long? ReadyMs,
+    decimal? Ask, long? Available, decimal? EstimatedSlippage, string RouteStatus, string BookStatus,
+    DateTimeOffset? ReceivedAtUtc, DateTimeOffset? SourceAtUtc);
 
 public sealed record PaperSessionTimeline(IReadOnlyList<PaperTimelineTrade> Trades, string? UnavailableReason = null, string? CoverageNote = null);
 public sealed record PaperTimelineTrade(Guid Id, DateTimeOffset From, DateTimeOffset To, decimal FinalGross,

@@ -4,8 +4,10 @@ namespace TradingSystem.Infrastructure.Execution;
 /// Coalesces paper-entry notifications so the live mirror checks committed paper
 /// sources promptly. The database remains authoritative; this is only a wake-up.
 /// </summary>
-internal sealed class LiveExecutionWakeSignal : IDisposable
+internal sealed class LiveExecutionWakeSignal(ShadowEntryQueue? shadow = null) : IDisposable
 {
+    internal void Observe(ShadowEntry entry) => shadow?.Enqueue(entry);
+
     private readonly SemaphoreSlim groww = new(0, 1);
     private readonly SemaphoreSlim upstox = new(0, 1);
 

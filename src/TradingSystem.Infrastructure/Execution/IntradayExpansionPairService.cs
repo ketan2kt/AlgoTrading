@@ -23,7 +23,7 @@ internal sealed partial class IntradayExpansionPairService(
     IOptions<MarketDataOptions> marketData,
     TimeProvider timeProvider,
     TradingEngineEvidenceRecorder evidenceRecorder,
-    ILogger<IntradayExpansionPairService> logger) : BackgroundService
+    ILogger<IntradayExpansionPairService> logger, ShadowEntryQueue? shadow = null) : BackgroundService
 {
     internal const string StrategyPrefix = "Expansion Pair|";
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
@@ -262,17 +262,21 @@ internal sealed partial class IntradayExpansionPairService(
         return result;
     }
 
-    private static async Task OpenPairAsync(TradingDbContext db, TradingMarketDefinition market,
+    private async Task OpenPairAsync(TradingDbContext db, TradingMarketDefinition market,
         Guid underlyingId, HeroZeroCandidate call, HeroZeroCandidate put, int lots,
         DateTimeOffset now, DateTimeOffset decisionTime, ExpansionPairEntryDecision entryDecision,
         ExpansionPairCandidateDecision candidateDecision,
         OptionOpenInterestEntryDecision optionInterest, CancellationToken cancellationToken)
     {
         var pairId = Guid.NewGuid().ToString("N");
+        var entries = new List<ShadowEntry>(2);
         foreach (var candidate in new[] { call, put })
         {
             var quantity = checked(candidate.LotSize * lots);
-            db.MarketPaperPositions.Add(new(Guid.NewGuid(), market.Code, underlyingId,
+            var id = Guid.NewGuid();
+            entries.Add(new(id, market.Code.ToUpperInvariant(), "Expansion pair", candidate.Symbol, quantity,
+                candidate.Premium, now, now));
+            db.MarketPaperPositions.Add(new(id, market.Code, underlyingId,
                 candidate.InstrumentId, $"{StrategyPrefix}{pairId}|{candidate.OptionType}", Direction.Buy,
                 quantity, candidate.Premium, ExpansionPairExitPolicy.LegFloorStop,
                 candidate.Premium * 10m, now)
@@ -294,6 +298,7 @@ internal sealed partial class IntradayExpansionPairService(
                 put = new { put.Symbol, put.Strike, put.Premium, put.Score, put.OpenInterest, put.OpenInterestChange }
             })));
         await db.SaveChangesAsync(cancellationToken);
+        foreach (var entry in entries) shadow?.Enqueue(entry);
     }
 
     private async Task ManagePairAsync(TradingDbContext db, TradingMarketDefinition market,

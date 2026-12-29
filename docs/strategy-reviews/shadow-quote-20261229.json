@@ -1,0 +1,17 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "baseline": "14dfdd8a81d125d66221d062e48e5acf2e62532b",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Measure committed paper entries using isolated, bounded diagnostics. Fixed GET-only account route probes, independent source and depth checks, and estimated ask-versus-paper cost never authorize or create orders. No signal, sizing, stop, exit, position, protection or risk rule changes.",
+  "limitations": "Observed route read plus a fresh offer is not an exchange fill. No estimate on unavailable depth or failed reads. Background samples are best effort, not replayed on restart.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/ShadowExecutionTests.cs",
+    "tests/TradingSystem.IntegrationTests/ShadowReportTests.cs",
+    "tests/TradingSystem.ContractTests/EntryQuoteAcquisitionTests.cs",
+    "tests/TradingSystem.ContractTests/DailyExecutionEvidenceTests.cs"
+  ]
+}

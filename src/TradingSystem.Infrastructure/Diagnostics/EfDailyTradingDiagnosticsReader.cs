@@ -14,6 +14,23 @@ internal sealed class EfDailyTradingDiagnosticsReader(
     private const int MaximumDecisions = 500;
     private const int MaximumEvents = 100;
 
+    internal static DailyShadowExecution[] ReadShadow(IEnumerable<string> payloads, IReadOnlyCollection<string> markets)
+    {
+        var result = new List<DailyShadowExecution>();
+        foreach (var json in payloads)
+        {
+            try
+            {
+                var rows = System.Text.Json.JsonSerializer.Deserialize<DailyShadowExecution[]>(json);
+                if (rows is not null)
+                    result.AddRange(rows.Where(r => r is not null && markets.Contains(r.Market) &&
+                        r.SourceId != Guid.Empty && r.Broker is "Groww" or "Upstox"));
+            }
+            catch (System.Text.Json.JsonException) { /* Never break the ledger on unreadable diagnostics. */ }
+        }
+        return result.OrderBy(x => x.DecisionAtUtc).ThenBy(x => x.Symbol).ThenBy(x => x.Broker).ToArray();
+    }
+
     // Resolve the position link from the full day's audits, not just the latest 500
     // decisions returned to the UI. Never substitute a position ID for a signal ID.
     internal static HashSet<Guid> SensexResearchLinks(IEnumerable<MarketStrategyAudit> audits) =>
@@ -640,6 +657,10 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             where swingMarkets.Contains(p.Market) && p.ClosedAtUtc >= startUtc && p.ClosedAtUtc < endUtc
             select new { p.Market, p.Id, i.TradingSymbol, p.ClosedAtUtc, p.RealisedPnl, p.EntryConfidenceJson })
             .ToListAsync(cancellationToken);
+        var shadow = await db.AuditLogs.AsNoTracking()
+            .Where(x => x.EntityType == "PaperEntry" && x.Action == Execution.ShadowExecutionMonitor.ActionName &&
+                x.OccurredAtUtc >= startUtc && x.OccurredAtUtc < endUtc)
+            .Select(x => x.AfterJson).ToArrayAsync(cancellationToken);
         return new DailyTradingDiagnosticsReport(
             tradingDate,
             normalizedMarket,
@@ -655,6 +676,7 @@ internal sealed class EfDailyTradingDiagnosticsReader(
             EngineHealth = engineHealth,
             Timeline = timeline,
             ExecutionReview = reviews,
+            ShadowExecution = ReadShadow(shadow, selectedMarkets),
             ProfitReview = profitReview,
             SwingConfidence = swingRows.Select(p => new DailySwingConfidence(p.Market[6..].ToUpperInvariant(),
                 p.Id, p.TradingSymbol, p.ClosedAtUtc!.Value, p.RealisedPnl, EntryConfidence.Read(p.EntryConfidenceJson))).ToArray(),
