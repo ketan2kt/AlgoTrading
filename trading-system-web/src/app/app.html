@@ -108,6 +108,7 @@
               @else if (portfolio.stale) { <small class="terminal-total-age">Last saved</small> }
             </div>
           }
+          <button class="terminal-tools-toggle terminal-strategy-toggle" type="button" [attr.aria-expanded]="chartPanelOpen" (click)="chartPanelOpen=!chartPanelOpen" aria-label="Strategies and levels" title="Show or hide the strategy and levels panel"><span>Strategies</span> {{chartPanelOpen?'›':'‹'}}</button>
           <button class="terminal-tools-toggle" type="button" [attr.aria-expanded]="chartToolsOpen" (click)="chartToolsOpen=!chartToolsOpen" aria-label="Chart indicators and decision details" title="Indicators and decision details">Indicators</button>
           <button class="terminal-history-toggle" type="button" (click)="tradeHistoryOpen=!tradeHistoryOpen" [attr.aria-expanded]="tradeHistoryOpen">Trades</button>
           @if (killSwitchActive || status.status === 'Unavailable') { <button type="button" class="bad" (click)="openControls()">{{killSwitchActive ? 'Paper stopped' : 'System unavailable'}}</button> }
@@ -363,6 +364,7 @@
           @if (chartHistoryMessage) { <small class="desk-history-message" role="status">{{ chartHistoryMessage }}</small> }
           @defer (on immediate) {
             <app-nifty-chart [snapshot]="view" [displayNow]="marketClockNow" [timeframeMinutes]="chartTimeframeMinutes" [terminal]="selectedMarket !== 'natural-gas'" [controlsOpen]="chartToolsOpen"
+              [desk]="strategyDesk" [panelOpen]="chartPanelOpen" (collapse)="chartPanelOpen=false"
               [marketRead]="marketReads.get(selectedMarket)" (indicatorChange)="chartOptions=$event">
               @if (selectedMarket !== 'natural-gas') { <ng-container [ngTemplateOutlet]="quoteHeader" /> }
             </app-nifty-chart>

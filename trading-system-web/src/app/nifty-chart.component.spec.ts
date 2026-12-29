@@ -6,6 +6,9 @@ import {terminalIndicatorKey} from './chart-indicator-preferences';
 import {chartPalette} from './chart-palette';
 import {ChartTradeMarkers} from './chart-trade-markers';
 import {marketOptions} from './market-read.component';
+import {strategyOptions} from './strategy-panel';
+import {provideHttpClient} from '@angular/common/http';
+import {HttpTestingController,provideHttpClientTesting} from '@angular/common/http/testing';
 
 const mocks=vi.hoisted(()=>({series:[] as any[],chartOptions:vi.fn(),markers:vi.fn(),removed:vi.fn(),destroy:vi.fn(),paneHeight:vi.fn()}));
 // Keep the factory synchronous: Angular's split test bundles can hoist an
@@ -31,7 +34,7 @@ describe('shared index chart indicators',()=>{
   beforeEach(()=>{
     mocks.series.length=0;vi.clearAllMocks();localStorage.clear();
     vi.spyOn(ChartTradeMarkers.prototype,'setData');
-    TestBed.configureTestingModule({imports:[NiftyChartComponent]});
+    TestBed.configureTestingModule({imports:[NiftyChartComponent],providers:[provideHttpClient(),provideHttpClientTesting()]});
   });
   afterEach(()=>{TestBed.resetTestingModule();localStorage.clear();vi.restoreAllMocks();vi.unstubAllGlobals();});
   const snapshot=(market:string,offset=0)=>({
@@ -41,6 +44,70 @@ describe('shared index chart indicators',()=>{
     candles:Array.from({length:60},(_,i)=>({openTimeUtc:new Date(Date.parse('2026-11-19T03:45:00Z')+i*60000).toISOString(),
       intervalSeconds:60,open:100+offset+i,close:100+offset+i,high:101+offset+i,low:99+offset+i,volume:0,isClosed:true}))
   } as unknown as TradingWorkspaceSnapshot);
+  it.each(['nifty','sensex'])('shows a single collapsible %s rail and saves all five options independently',market=>{
+    const f=TestBed.createComponent(NiftyChartComponent);
+    f.componentRef.setInput('terminal',true);
+    f.componentRef.setInput('snapshot',snapshot(market));
+    f.componentRef.setInput('desk',{views:new Map(),pulses:new Map()});
+    f.detectChanges();
+    const el:HTMLElement=f.nativeElement;
+    const click=(label:string)=>{
+      Array.from(el.querySelectorAll('button')).find(b=>b.textContent.trim()===label)!.click();
+      f.detectChanges();
+    };
+    const sections=()=>el.querySelectorAll('app-strategy-panel section').length;
+    expect(sections()).toBe(5);
+    const http=TestBed.inject(HttpTestingController);
+    const req=http.expectOne('/api/trading-workspace/'+market+'/strategy-board');
+    click('Levels');
+    expect(req.cancelled).toBe(true);
+    expect(el.querySelector('app-market-read')).not.toBeNull();
+    click('Strategies');
+    const desk=http.expectOne('/api/trading-workspace/'+market+'/strategy-board');
+    f.componentRef.setInput('snapshot',snapshot(market==='nifty'?'sensex':'nifty'));
+    f.detectChanges();
+    expect(desk.cancelled).toBe(true);
+    http.expectOne('/api/trading-workspace/'+(market==='nifty'?'sensex':'nifty')+'/strategy-board')
+      .flush({sessions:30,asOfUtc:new Date().toISOString(),rows:[{id:'new',trades:3,wins:2,net:14001,drawdown:1000}]});
+    f.detectChanges();
+    expect(el.textContent).toContain('14,001');
+    for(const [i,o] of strategyOptions.entries()){
+      click(o.label);
+      expect(sections()).toBe(4-i);
+      expect(JSON.parse(localStorage.getItem(terminalIndicatorKey)!)[o.key]).toBe(false);
+    }
+    f.componentRef.setInput('panelOpen',false);
+    f.detectChanges();
+    expect(el.querySelector('.indicator-legend')).toBeNull();
+    expect(el.querySelector('.plot-area')).not.toBeNull();
+    http.verify();
+  });
+  it.each(['nifty','sensex'])('shows %s paper delay separately from available broker estimates',market=>{
+    const f=TestBed.createComponent(NiftyChartComponent);
+    const view=snapshot(market);
+    const date='2026-12-29T04:00:00Z';
+    view.overlays=[{entryTimeUtc:date,signalId:'filled',executionInstrument:'25000PE',
+      strategy:'test',fillPrice:100} as TradingWorkspaceSnapshot['overlays'][number]];
+    f.componentRef.setInput('terminal',true);
+    f.componentRef.setInput('snapshot',view);
+    f.componentRef.setInput('desk',{views:new Map(),pulses:new Map()});
+    f.detectChanges();
+    const http=TestBed.inject(HttpTestingController);
+    const row={sourceId:'filled',decisionAtUtc:date,paperMs:2001,paperPrice:100,quantity:50};
+    http.expectOne('/api/trading-workspace/'+market+'/strategy-board').flush({sessions:1,asOfUtc:date,rows:[]});
+    http.expectOne('/api/trading-workspace/'+market+'/entry-quality').flush([
+      {...row,broker:'Groww',ask:101,estimatedSlippage:50,available:50},
+      {...row,broker:'Upstox',bookStatus:'No fresh book',estimatedSlippage:null}]);
+    f.detectChanges();
+    const el:HTMLElement=f.nativeElement.querySelector('app-strategy-panel');
+    Array.from(el.querySelectorAll('button')).find(b=>b.textContent.includes('Entry quality'))!.click();
+    f.detectChanges();
+    expect(el.textContent).toContain('Late · 2.001 s');
+    expect(el.textContent).toContain('+₹50');
+    expect(el.textContent).toContain('Estimate unavailable · No fresh book');
+    expect(el.querySelectorAll('section')).toHaveLength(1);
+    http.verify();
+  });
   it.each(['nifty','sensex'])('persists the seven independent %s panel settings and resets cleanly',market=>{
     const fixture=TestBed.createComponent(NiftyChartComponent);
     fixture.componentRef.setInput('terminal',true);

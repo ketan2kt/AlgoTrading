@@ -1,0 +1,19 @@
+{
+  "kind": "strategy",
+  "tradeDecisionsUnchanged": false,
+  "baseline": "99a976340ff17ee73d47f51239d245cded83c7c8",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Evaluate the regular one-minute chart portfolio independently in both directions, including five additional price patterns. Retain the index-specific routes, remove first-winner and market-wide exclusivity for eligible contracts, use configured lots subject to admission and risk checks, serialize entries and prevent duplicate open contracts. Carry setup-specific cooldown and recovery identity. Also expose the display-only strategy rail on both desks.",
+  "tests": [
+    "tests/TradingSystem.UnitTests/IndependentEntryTests.cs",
+    "tests/TradingSystem.UnitTests/NiftyRangeEntryTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/StrategyPanelTests.cs"
+  ],
+  "financialStatus": "UNVERIFIED",
+  "limitations": "The previously measured regular ledger paths have not been retired. Their presence is not a same-trade comparison. Concurrent eligible contracts can increase aggregate exposure. No certified after-cost performance, live fill or production concurrency result. No change to broker arming or risk configuration."
+}

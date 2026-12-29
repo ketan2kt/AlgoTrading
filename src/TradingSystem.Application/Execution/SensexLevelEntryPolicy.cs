@@ -37,7 +37,7 @@ public static class SensexLevelEntryPolicy
         }, 0m, 0m);
     }
 
-    private sealed record Setup(Direction Side, string Name, decimal Level, decimal Boundary,
+    internal sealed record Setup(Direction Side, string Name, decimal Level, decimal Boundary,
         decimal Limit, DateTimeOffset Origin, string Reason);
 
     public static SensexEntrySelection Select(IReadOnlyList<StrategyPriceBar> completed,
@@ -57,12 +57,7 @@ public static class SensexLevelEntryPolicy
         var atr = EntryOpportunityPolicy.Atr(bars[..^1]);
         if (atr <= 0m) return Wait("No usable price range before the trigger.");
 
-        var setups = new List<Setup>(4);
-        foreach (var side in new[] { Direction.Buy, Direction.Sell })
-        {
-            if (FailedBreak(bars, side, atr) is { } reversal) setups.Add(reversal);
-            if (HeldPullback(bars, side, atr) is { } pullback) setups.Add(pullback);
-        }
+        var setups = Patterns(bars, atr).ToList();
         if (setups.Count == 0)
             return Wait("No failed break with a rejected retest or first held trend-zone pullback.");
         if (setups.Any(s => s.Side != setups[0].Side))
@@ -92,6 +87,15 @@ public static class SensexLevelEntryPolicy
             ? selected with { Opportunity = choice.Opportunity, Candidate = selected.Candidate with
                 { Reasons = [.. selected.Candidate.Reasons, .. choice.Reasons] } }
             : new(new(null, 0m, Scan, choice.Reasons), false, false, null, null);
+    }
+
+    internal static IEnumerable<Setup> Patterns(StrategyPriceBar[] bars, decimal atr)
+    {
+        foreach (var side in new[] { Direction.Buy, Direction.Sell })
+        {
+            if (FailedBreak(bars, side, atr) is { } reversal) yield return reversal;
+            if (HeldPullback(bars, side, atr) is { } pullback) yield return pullback;
+        }
     }
 
     private static SensexEntrySelection Wait(string reason) =>

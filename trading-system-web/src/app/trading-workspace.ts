@@ -16,6 +16,7 @@ export interface WorkspaceVolumeBar {
 }
 
 export interface WorkspaceTradeOverlay {
+  setupId?:string|null;
   quoteMark?: import('./workspace-valuation').WorkspaceQuoteMark | null;
   positionAtUtc?:string|null;
   signalId: string;
@@ -76,6 +77,7 @@ export interface WorkspaceChartEntry {
 }
 
 export interface TradingWorkspaceSnapshot {
+  strategyRadar?:import('./strategy-panel').RadarFrame|null;
   indexQuote?: import('./workspace-valuation').WorkspaceIndexQuote|null;
   completedTradePnl?: {tradingDate:string; netPnl:number; tradeCount:number} | null;
   paperMarketDataSource?: string;

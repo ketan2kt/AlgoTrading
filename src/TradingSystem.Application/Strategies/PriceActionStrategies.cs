@@ -342,6 +342,17 @@ public sealed class CompositeTradingStrategy(IReadOnlyList<ITradingStrategy> str
 {
     public string StrategyId => "price-action-portfolio";
     public string Version => retestFallback is null ? "1.0.0" : "1.1.0";
+    public IReadOnlyList<StrategyScan> Scan(StrategyEvaluationContext context)
+    {
+        StrategyScan Read(ITradingStrategy s) => new(s.StrategyId, s.EvaluateDetailed(context with
+        {
+            LastSignalAtUtc = context.LastEntryFor(s.StrategyId)
+        }));
+        var scans = strategies.Select(Read).ToList();
+        if (retestFallback is not null && context.RelaxedNiftyEntries)
+            scans.Add(Read(retestFallback));
+        return scans;
+    }
     public string ConfigurationManifest =>
         System.Text.Json.JsonSerializer.Serialize((retestFallback is null ? strategies : strategies.Append(retestFallback)).Select(value =>
             new { value.StrategyId, value.Version,

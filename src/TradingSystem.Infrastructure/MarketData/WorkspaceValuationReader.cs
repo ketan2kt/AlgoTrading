@@ -77,7 +77,8 @@ internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQu
             var mark = ReadQuote(instrument, position.OpenedAtUtc, now);
             var pnl = mark.Price.HasValue ? WorkspaceOpenPnl.FromPosition(position, instrument.Exchange, mark.Price) : null;
             rows.Add(new(position.Id, position.UpdatedAtUtc, position.ClosedAtUtc,
-                position.Status == "Active" ? mark.Price : null, pnl, mark.Quote, position.Quantity, position.EntryPrice));
+                position.Status == "Active" ? mark.Price : null, pnl, mark.Quote, position.Quantity, position.EntryPrice)
+            { RemainingUnits = position.Quantity - position.PartialExitQuantity, PremiumStop = position.StopLoss });
         }
         foreach (var id in signals)
         {
@@ -96,7 +97,8 @@ internal sealed class WorkspaceValuationReader(TradingDbContext db, ProtectionQu
             var pnl = closed is null && exit is null && mark.Price.HasValue ? WorkspaceOpenPnl.FromJournal(id, entry.Direction, mark.Price, filledPayloads) : null;
             var positionAt = legs.Where(x => x.Key.StartsWith(id.ToString("N"), StringComparison.Ordinal))
                 .Max(x => x.Value.UpdatedAtUtc);
-            rows.Add(new(id, positionAt, closed, closed is null ? mark.Price : null, pnl, mark.Quote, units, averageEntry));
+            rows.Add(new(id, positionAt, closed, closed is null ? mark.Price : null, pnl, mark.Quote, units, averageEntry)
+            { RemainingUnits = remaining - (exit?.FilledQuantity ?? 0) });
         }
         var pair = premiums?.ForDisplay(market, now);
         if (pair != null && !pair.Include(active)) pair = null;

@@ -16,7 +16,7 @@ public static class NiftyForecastPolicy
     public const string Interest = "nifty-oi-cutoff";
     public const string Forecast = "nifty-payoff-forecast";
     public const string Version = "2026q4-v1";
-    public static bool Owns(string strategyId) => strategyId is Forecast or Interest;
+    public static bool Owns(string strategyId) => StrategyEvaluationContext.SetupId(strategyId) is Forecast or Interest;
 
     public static PaperExitReason Exit(decimal bid, decimal stop, decimal planTarget, TimeOnly localTime,
         TimeOnly forcedExit, bool fresh, bool manual, bool kill) =>

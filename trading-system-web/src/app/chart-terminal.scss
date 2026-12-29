@@ -107,6 +107,8 @@ main.terminal-main { width:100%; max-width:none; margin:0; padding:0; background
     .terminal-total { order:2; margin-left:3px; flex-direction:row; gap:5px; }.terminal-total small { max-width:none; }
     .terminal-health { order:3; }.terminal-tools-toggle { order:4; }.terminal-history-toggle { order:5; }
     .terminal-tools-toggle,.terminal-history-toggle { height:25px; min-height:25px; }.terminal-health { margin-left:auto; }
+    .terminal-strategy-toggle {min-width:26px;font-size:15px}
+    .terminal-strategy-toggle span {display:none}
     .workspace-nav-actions.terminal-menu-open { top:76px; max-height:calc(100dvh - 85px); }
     .terminal-positions { display:flex; overflow-x:auto; min-height:100px; max-height:132px; scroll-snap-type:x proximity; }
     .terminal-position-market { flex:0 0 88%; scroll-snap-align:start; padding:5px 8px; }

@@ -9,6 +9,26 @@ namespace TradingSystem.Api.Controllers;
 [Route("api/trading-workspace")]
 public sealed class TradingWorkspaceController(ITradingWorkspaceReader reader) : ControllerBase
 {
+    [HttpGet("{market}/strategy-board")]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("diagnostics")]
+    public async Task<ActionResult> StrategyBoard(string market,
+        [FromServices] IStrategyPanelReader panel, CancellationToken token)
+    {
+        if (market is not ("nifty" or "sensex")) return NotFound();
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await panel.BoardAsync(market, token));
+    }
+
+    [HttpGet("{market}/entry-quality")]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("diagnostics")]
+    public async Task<ActionResult> EntryQuality(string market,
+        [FromServices] IStrategyPanelReader panel, CancellationToken token)
+    {
+        if (market is not ("nifty" or "sensex")) return NotFound();
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await panel.EntriesAsync(market, token));
+    }
+
     [HttpGet("{market}/valuation")]
     public async Task<ActionResult<WorkspaceValuationSnapshot>> GetValuation(string market,
         [FromServices] IWorkspaceValuationSnapshots valuations,

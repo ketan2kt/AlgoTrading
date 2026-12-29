@@ -69,14 +69,18 @@ public sealed record WorkspaceTradeOverlay(
     WorkspacePnlEstimate? OpenPnlEstimate = null,
     WorkspaceQuoteMark? QuoteMark = null,
     DateTimeOffset? PositionAtUtc = null, string? ExitDisplayLabel = null,
-    EntryConfidence? EntryConfidence = null);
+    EntryConfidence? EntryConfidence = null, string? SetupId = null);
 
 // Presentation clocks: never substituted for policy/execution clocks.
 public sealed record WorkspaceQuoteMark(string Status, string? Provider,
     DateTimeOffset? SourceAtUtc, DateTimeOffset? ReceivedAtUtc, DateTimeOffset EvaluatedAtUtc);
 public sealed record WorkspacePositionValuation(Guid TradeId, DateTimeOffset PositionAtUtc,
     DateTimeOffset? ClosedAtUtc, decimal? Price, WorkspacePnlEstimate? Pnl, WorkspaceQuoteMark Quote,
-    int Quantity, decimal EntryPrice);
+    int Quantity, decimal EntryPrice)
+{
+    public int? RemainingUnits { get; init; }
+    public decimal? PremiumStop { get; init; }
+}
 public sealed record WorkspaceValuationSnapshot(string Market, DateTimeOffset ReadAtUtc,
     DateTimeOffset ObservedAtUtc, IReadOnlyList<WorkspacePositionValuation> Positions)
 {
@@ -164,7 +168,10 @@ public sealed record TradingWorkspaceSnapshot(
     IReadOnlyList<WorkspaceChartEntry>? HistoricalChartEntries = null,
     WorkspaceChartDisplay? ChartDisplay = null,
     string PaperMarketDataSource = "Groww",
-    WorkspaceCompletedPnl? CompletedTradePnl = null);
+    WorkspaceCompletedPnl? CompletedTradePnl = null, WorkspaceRadar? StrategyRadar = null);
+
+public sealed record WorkspaceRadar(DateTimeOffset CloseUtc, string[] Scanned, WorkspaceRadarMatch[] Matches);
+public sealed record WorkspaceRadarMatch(string Id, string Side, DateTimeOffset? ReadyUntilUtc);
 
 public sealed record WorkspaceCompletedPnl(DateOnly TradingDate, decimal NetPnl, int TradeCount);
 

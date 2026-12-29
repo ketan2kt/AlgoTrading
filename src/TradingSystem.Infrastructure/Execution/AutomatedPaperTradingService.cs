@@ -176,8 +176,15 @@ internal sealed partial class AutomatedPaperTradingService(
             changed && timingPermitted && opportunityHeld && !receiptExpired;
 
         internal static bool AlreadyDecided(IReadOnlyList<Signal> saved, DateTimeOffset close,
-            NiftyRecheck? interrupted) => saved.Any(value => value.MarketDataTimestampUtc == close &&
+            NiftyRecheck? interrupted)
+        {
+            // A sealed quote retry is restricted to its own original signal and
+            // contract. Other strategies may already have finished on this bar.
+            if (interrupted is { QuoteClaimed: true, Signal: { } original, Contract: not null })
+                return !saved.Any(value => value.Id == original.SignalId && value.MarketDataTimestampUtc == close);
+            return saved.Any(value => value.MarketDataTimestampUtc == close &&
                 value.Id != interrupted?.Signal?.SignalId);
+        }
 
         internal bool Matches(StrategySignal next, Guid contract, DateTimeOffset at) =>
             Signal == null || Contract == contract && Signal.InstrumentId == next.InstrumentId &&
@@ -486,10 +493,6 @@ internal sealed partial class AutomatedPaperTradingService(
         UpdateReadiness(instrument.Id, sessionStart, sessionEnd, now, indiaNow, killSwitchActive, fresh);
         RecordPortfolioRisk(state, tradeState, options.Value.MaximumDailyLoss, true);
         cycleTiming.Enter("EntryPrerequisites");
-        if (tradeState.OpenPositions.Any(p => NiftyMomentumPolicy.Owns(p.Signal.StrategyId) ||
-                NiftyForecastPolicy.Owns(p.Signal.StrategyId)))
-            return; // No overlapping entries (including hedges) while managing these trades.
-
         if (killSwitchActive)
         {
             state.Record("KillSwitch", false, "Emergency kill switch is active; new entries are blocked.",
@@ -522,7 +525,7 @@ internal sealed partial class AutomatedPaperTradingService(
         // Skip only redundant history loads, never reconciliation, price
         // monitoring, entry controls, or a first read of a newly closed minute.
         var pendingEnd = lastEvaluatedCandleUtc?.AddMinutes(1);
-        if (pendingEnd is { } due && tradeState.OpenPositions.Count == 0 && handoff.Retry == null &&
+        if (pendingEnd is { } due && handoff.Retry == null &&
             pendingInputs.Ready(due, timeProvider.GetUtcNow(),
                 peerRanges?.Open == sessionStart && peerRanges.Nifty == instrument.Id, momentumHistory != null))
         {
@@ -532,7 +535,7 @@ internal sealed partial class AutomatedPaperTradingService(
         if (MarketEvaluationCadence.AwaitNextClose(lastEvaluatedCandleUtc,
             marketOptions.Value.CandleIntervalSeconds, timeProvider.GetUtcNow()))
         {
-            if (tradeState.OpenPositions.Count == 0 && nextForecast is { } seed &&
+            if (nextForecast is { } seed &&
                 seed.End == lastEvaluatedCandleUtc?.AddMinutes(1) &&
                 peerRanges != null && peerRanges.Nifty == instrument.Id && peerRanges.Open == sessionStart &&
                 momentumHistory != null)
@@ -642,12 +645,12 @@ internal sealed partial class AutomatedPaperTradingService(
             cycleInputs["nativeMinuteHistory"] = history;
         var sessionBars = candles.Select(c => new StrategyPriceBar(c.OpenTimeUtc, c.Open, c.High, c.Low, c.Close)).ToArray();
         var nextFill = candleDecisionTime.AddMinutes(1);
-        nextForecast = tradeState.OpenPositions.Count == 0 && latestCandle.IntervalSeconds == 60 &&
+        nextForecast = latestCandle.IntervalSeconds == 60 &&
             sessionBars.Length is >= 15 and <= 343 &&
             IndexEntryWindowPolicy.AllowsEntry(TimeOnly.FromTimeSpan(nextFill.ToOffset(TimeSpan.FromMinutes(330)).TimeOfDay),
                 entryWindowStart, entryCutoff) &&
             NiftyForecastPolicy.CanEnter(tradeState.TradesToday, tradeState.Additions, tradeState.Forecasts,
-                false, tradeState.LatestExit, nextFill)
+                false, tradeState.LastAdditionalExit, nextFill)
             ? new(source, candleDecisionTime, sessionBars, confirmationCandles.Where(c => c.OpenTimeUtc <= latestCandle.OpenTimeUtc).ToArray(),
                 tradeState.Forecasts) : null;
         // A restart can recover only a provably unfinished quote read. Never
@@ -655,11 +658,14 @@ internal sealed partial class AutomatedPaperTradingService(
         if (NiftyRecheck.AlreadyDecided(recoverySignals, candleDecisionTime, handoff.Retry))
         {
             var saved = recoverySignals.Where(s => s.MarketDataTimestampUtc == candleDecisionTime).ToArray();
-            if (handoff.Retry == null && saved.Length == 1 &&
-                await broker.GetOrderAsync($"{saved[0].Id:N}-ENTRY", cancellationToken) == null &&
-                await NiftyQuoteRecovery.TakeAsync(db, saved[0], timeProvider.GetUtcNow(), cancellationToken)
-                    is { } interrupted && handoff.Request(candleDecisionTime, interrupted))
-                return;
+            if (handoff.Retry == null)
+            {
+                foreach (var row in saved)
+                    if (await broker.GetOrderAsync($"{row.Id:N}-ENTRY", cancellationToken) == null &&
+                        await NiftyQuoteRecovery.TakeAsync(db, row, timeProvider.GetUtcNow(), cancellationToken)
+                            is { } interrupted && handoff.Request(candleDecisionTime, interrupted))
+                        return;
+            }
             lastEvaluatedCandleUtc = latestCandle.OpenTimeUtc;
             state.Record("Scanning", true,
                 "This completed candle already has a durable signal decision; duplicate evaluation was suppressed.",
@@ -676,7 +682,7 @@ internal sealed partial class AutomatedPaperTradingService(
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
-        var momentumCheckpoint = tradeState.OpenPositions.Count == 0 && tradeState.TradesToday < 4 &&
+        var momentumCheckpoint = tradeState.TradesToday < 4 &&
             (tradeState.LatestExit is null || tradeState.LatestExit < candleDecisionTime) &&
             latestCandle.IntervalSeconds == 60 &&
             NiftyMomentumPolicy.Checkpoint(sessionStart, candleDecisionTime, sessionBars.Length);
@@ -770,13 +776,14 @@ internal sealed partial class AutomatedPaperTradingService(
             vwap, fast, slow, atr, relativeVolume, 1m, true), cancellationToken);
         var strategy = scope.ServiceProvider.GetRequiredService<ITradingStrategy>();
         // Rejected/unfilled signals must not consume the strategy's entry cooldown.
-        var lastCompletedSignalTime = await (from result in db.PaperTradeResults.AsNoTracking()
+        var completedSignals = await (from result in db.PaperTradeResults.AsNoTracking()
             join priorSignal in db.Signals.AsNoTracking() on result.SignalId equals priorSignal.Id
             where priorSignal.InstrumentId == instrument.Id &&
                   priorSignal.MarketDataTimestampUtc >= sessionStart &&
                   priorSignal.MarketDataTimestampUtc < sessionEnd
             orderby priorSignal.MarketDataTimestampUtc descending
-            select (DateTimeOffset?)priorSignal.MarketDataTimestampUtc).FirstOrDefaultAsync(cancellationToken);
+            select new { priorSignal.Fingerprint, priorSignal.MarketDataTimestampUtc }).ToArrayAsync(cancellationToken);
+        var lastCompletedSignalTime = completedSignals.FirstOrDefault()?.MarketDataTimestampUtc;
         var strategyContext = new StrategyEvaluationContext(instrument.Id,
             candleDecisionTime, latestCandle.Close,
             openingRangeHigh, openingRangeLow, relativeVolume,
@@ -785,6 +792,9 @@ internal sealed partial class AutomatedPaperTradingService(
             tradeState.TradesToday)
         {
             RelaxedNiftyEntries = true,
+            LastEntryByStrategy = completedSignals
+                .GroupBy(x => StrategyEvaluationContext.SetupId(x.Fingerprint.Split(':')[0]))
+                .ToDictionary(g => g.Key, g => g.Max(x => x.MarketDataTimestampUtc)),
             CandleIntervalSeconds = marketOptions.Value.CandleIntervalSeconds,
             Vwap = vwap,
             FastEma = fast,
@@ -799,12 +809,39 @@ internal sealed partial class AutomatedPaperTradingService(
             MarketStructure = MarketStructureAnalyzer.Analyze(strategyContext.RecentCandles)
         };
         var shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext);
-        var discovered=strategy.EvaluateDetailed(strategyContext);
         var previousBars=previousSessionCandles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
-        var alternatives=discovered.Signal is {} selected?strategy.ConfirmedAlternatives(strategyContext,selected):[];
-        var strategyEvaluation = NiftyEntryOpportunityPolicy.Evaluate(strategyContext,discovered,
-            sessionBars,previousBars,now,alternatives);
-        Guid? momentumContract = null;
+        var priceOptions = scope.ServiceProvider.GetRequiredService<IOptions<PriceActionStrategyOptions>>().Value;
+        var charts = IndexChartStrategies.Discover(strategy, strategyContext, sessionBars, priceOptions,
+            out var discovered, out var scannedCharts);
+        var strategyEvaluation = discovered;
+        var choices = new List<(StrategySignal Signal, Guid? Contract)>();
+        void AddSignal(StrategySignal? value, Guid? contract = null)
+        {
+            if (value == null || choices.Any(x => StrategyEvaluationContext.SetupId(x.Signal.StrategyId) ==
+                StrategyEvaluationContext.SetupId(value.StrategyId) &&
+                x.Signal.Direction == value.Direction && x.Contract == contract)) return;
+            choices.Add((value, contract));
+        }
+        if (latestCandle.IntervalSeconds == 60)
+        {
+            foreach (var candidate in charts)
+                AddSignal(NiftyEntryOpportunityPolicy.QualifyIndependent(strategyContext, candidate,
+                    sessionBars, previousBars, timeProvider.GetUtcNow()));
+            // Preserve the spent-opening evidence for the OI barrier when no chart qualified.
+            discovered = discovered with { Signal = choices.FirstOrDefault().Signal };
+            var early = EarlyContinuationEntryPolicy.EvaluateNifty(strategyContext.RecentCandles, strategyContext.Vwap);
+            if (early.Direction != null && EarlyContinuationEntryPolicy.ToSignal(strategyContext, early) is { } continuation)
+                AddSignal(NiftyEntryOpportunityPolicy.QualifyIndependent(strategyContext, continuation, sessionBars,
+                    previousBars, timeProvider.GetUtcNow()));
+        }
+        else
+        {
+            discovered = strategy.EvaluateDetailed(strategyContext);
+            var alternatives = discovered.Signal is { } selected ? strategy.ConfirmedAlternatives(strategyContext, selected) : [];
+            strategyEvaluation = NiftyEntryOpportunityPolicy.Evaluate(strategyContext, discovered,
+                sessionBars, previousBars, now, alternatives);
+            AddSignal(strategyEvaluation.Signal);
+        }
         using var entryPremium = new NiftyEntryPremium(source, candleDecisionTime, timeProvider, cancellationToken);
         var peerSource = paperDataSource?.GetSource("SENSEX");
         var momentumWait = timeProvider.GetTimestamp();
@@ -825,15 +862,13 @@ internal sealed partial class AutomatedPaperTradingService(
                     sessionBars, previousBars, timeProvider.GetUtcNow());
                 if (offer.Signal is not null)
                 {
-                    strategyEvaluation = offer;
-                    momentumContract = candidate.Contract;
+                    AddSignal(offer.Signal, candidate.Contract);
                 }
                 else cycleInputs["momentumRejected"] = offer.FailedConditions;
             }
         }
         var historyRemaining = TimeSpan.FromMilliseconds(700) - timeProvider.GetElapsedTime(momentumWait);
-        // Closed bars only. Existing accepted entries retain priority and do not wait on peer history.
-        if(strategyEvaluation.Signal is null && tradeState.OpenPositions.Count==0 && tradeState.TradesToday<3 &&
+        if(tradeState.TradesToday<3 &&
             strategyContext.CandleIntervalSeconds==60 && strategyContext.RegimeTradingPermitted && candleDecisionTime<=now)
         {
             if(peerRanges is null)
@@ -845,26 +880,21 @@ internal sealed partial class AutomatedPaperTradingService(
                 NiftyPeerTurnEntryPolicy.Latest(sessionBars,sessionStart,candleDecisionTime,peerRanges.NiftyRange) is {} turn)
             {
                 var peer=await ReadPeerTurnAsync(db,strategyContext,turn,peerRanges,cancellationToken);
-                if(peer is not null)
-                    strategyEvaluation=NiftyEntryOpportunityPolicy.Evaluate(strategyContext,discovered,
-                        sessionBars,previousBars,now,[..alternatives,peer]);
+                if (peer is not null && NiftyEntryOpportunityPolicy.QualifyIndependent(strategyContext,peer,sessionBars,
+                    previousBars,timeProvider.GetUtcNow()) is { } peerEntry)
+                {
+                    var activity = peerVolumes?.Read("nifty", peerEntry.StrategyId, sessionBars, peerEntry.Direction);
+                    cycleInputs["peerTurnAbsorption"] = activity?.Reason ?? "Incomplete leader volumes";
+                    if (activity is not { Rejected:true }) AddSignal(peerEntry);
+                }
             }
         }
-        if (strategyEvaluation.Signal is null && discovered.Signal is null && tradeState.OpenPositions.Count == 0)
-            strategyEvaluation = NiftyEntryOpportunityPolicy.OfferFailedRebound(strategyEvaluation,
-                strategyContext, sessionBars, previousBars, timeProvider.GetUtcNow());
-        // Evaluate stock-volume absorption only on the selected peer turn.
-        if (strategyEvaluation.Signal is { StrategyId: NiftyPeerTurnEntryPolicy.Id } peerEntry)
-        {
-            var activity = peerVolumes?.Read("nifty", peerEntry.StrategyId, sessionBars, peerEntry.Direction);
-            cycleInputs["peerTurnAbsorption"] = activity?.Reason ?? "Incomplete leader volumes";
-            if (activity is { Rejected: true } rejected)
-                strategyEvaluation = new(null, [rejected.Reason]);
-        }
-        var forecastEligible = strategyEvaluation.Signal is null && tradeState.OpenPositions.Count == 0 &&
+        AddSignal(NiftyEntryOpportunityPolicy.OfferFailedRebound(new(null,[]),
+            strategyContext, sessionBars, previousBars, timeProvider.GetUtcNow()).Signal);
+        var forecastEligible =
             strategyContext is { CandleIntervalSeconds: 60, DataTradingPermitted: true, RegimeTradingPermitted: true } &&
             NiftyForecastPolicy.CanEnter(tradeState.TradesToday, tradeState.Additions, tradeState.Forecasts,
-                false, tradeState.LatestExit, candleDecisionTime);
+                false, tradeState.LastAdditionalExit, candleDecisionTime);
         if (forecastEligible && peerRanges is null) pending |= NiftyPendingInputs.Missing.Peer;
         if (forecastEligible && momentumHistory is null) pending |= NiftyPendingInputs.Missing.History;
         if (forecastEligible &&
@@ -874,12 +904,16 @@ internal sealed partial class AutomatedPaperTradingService(
                 strategyContext, sessionBars, alignedConfirmation, peerRanges, momentumHistory.PriorDays,
                 source, tradeState.Forecasts, timeProvider.GetUtcNow() + historyRemaining, cancellationToken) is { } extra)
         {
-            strategyEvaluation = new(extra.Signal, []);
-            momentumContract = extra.Contract;
+            AddSignal(extra.Signal, extra.Contract);
         }
-        if (tradeState.Additions > 0 && (tradeState.TradesToday >= 9 ||
-            NiftyForecastPolicy.CoolingDown(tradeState.LastAdditionalExit, candleDecisionTime)))
-            strategyEvaluation = new(null, ["Nifty forecast spacing or total session limit."]);
+        var portfolio = choices.Where(item => handoff.Retry?.Signal is not { } retry ||
+                StrategyEvaluationContext.SetupId(retry.StrategyId) == StrategyEvaluationContext.SetupId(item.Signal.StrategyId)
+                && retry.Direction == item.Signal.Direction)
+            .OrderByDescending(x => x.Signal.Confidence).ThenBy(x => x.Signal.StrategyId,StringComparer.Ordinal).ToArray();
+        cycleInputs["portfolio"] = portfolio.Select(x => new { x.Signal.StrategyId, x.Signal.Direction }).ToArray();
+        if (portfolio.Length != 0)
+            strategyEvaluation = new(portfolio[0].Signal, []);
+        var momentumContract = portfolio.FirstOrDefault().Contract;
         var signal = strategyEvaluation.Signal;
         bool RouteChanged() => DataSource != source ||
             (momentumContract.HasValue || signal?.StrategyId == NiftyPeerTurnEntryPolicy.Id ||
@@ -891,7 +925,11 @@ internal sealed partial class AutomatedPaperTradingService(
                 tradeState.TradesToday, tradeState.RealisedPnl);
             return;
         }
-        if (signal is null && handoff.Retry == null && tradeState.OpenPositions.Count == 0 &&
+        if (latestCandle.IntervalSeconds == 60 && handoff.Retry?.Signal == null)
+            scope.ServiceProvider.GetService<StrategyRadar>()?.Record("nifty", candleDecisionTime,
+                scannedCharts, charts, portfolio.Select(x =>
+                    (x.Signal.StrategyId, x.Signal.Direction, x.Signal.ExpiresAtUtc)));
+        if (signal is null && handoff.Retry == null &&
             latestCandle.IntervalSeconds == 60)
         {
             if (cycleInputs.GetValueOrDefault("niftyMomentum") is "Incomplete synchronized peer candles" ||
@@ -953,675 +991,703 @@ internal sealed partial class AutomatedPaperTradingService(
             return;
         }
 
-        var firstEntryTiming = FirstEntryTimingPolicy.Evaluate(strategyContext.RecentCandles,
-            signal.Direction);
-        var retestPricePermitted = NiftyBreakoutRetestStrategy.AllowsCurrentPrice(signal, currentPrice);
-        if (!firstEntryTiming.Permitted || !retestPricePermitted)
+        // All candidates were discovered on this close. Serialize admissions so
+        // subsequent candidates see each fill and its capital consumption.
+        var commonInputs = cycleInputs;
+        foreach (var item in portfolio)
         {
-            var timingReasons = !firstEntryTiming.Permitted ? firstEntryTiming.Reasons :
-                ["Current Nifty price no longer holds the retest pivot or is beyond its chase boundary."];
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "EntryTimingRejected", timingReasons,
-                signal, null, null, cancellationToken, shadowStructure);
-            state.Record("EntryTimingRejected", true, string.Join(" ", timingReasons),
-                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString());
-            return;
+            cancellationToken.ThrowIfCancellationRequested();
+            signal = item.Signal;
+            momentumContract = item.Contract;
+            cycleInputs = new(commonInputs);
+            if (RouteChanged() || handoff.Pending || timeProvider.GetUtcNow() >= candleDecisionTime.AddSeconds(latestCandle.IntervalSeconds))
+                break;
+            if (tradeState.Additions > 0 && tradeState.TradesToday >= 9) break;
+            if (timeProvider.GetUtcNow() >= signal.ExpiresAtUtc) continue;
+            multiTimeframeV2 = MultiTimeframeDecisionPolicy.Analyze(sessionBars, signal.Direction,
+                openingRangeHigh, openingRangeLow);
+            await ProcessEntryAsync(signal);
         }
 
-        // Preserve the Nifty strategy itself, but prevent the same completed move from
-        // immediately reopening after an exit. A clock-only cooldown cannot prove that
-        // a new setup exists, so require a completed pullback/rejection reset instead.
-        var priorSameDirectionExit = await (from result in db.PaperTradeResults.AsNoTracking()
-            join priorSignal in db.Signals.AsNoTracking() on result.SignalId equals priorSignal.Id
-            where priorSignal.InstrumentId == instrument.Id &&
-                  priorSignal.Direction == signal.Direction &&
-                  result.ClosedAtUtc >= sessionStart && result.ClosedAtUtc < sessionEnd
-            orderby result.ClosedAtUtc descending
-            select (DateTimeOffset?)result.ClosedAtUtc).FirstOrDefaultAsync(cancellationToken);
-        var persistentDirectionalContext = ProfessionalTradeFramework.Map(marketStateV2) ==
-                                           ProfessionalTradeRegime.Directional;
-        var reentryDecision = NiftyFailedReboundPolicy.CheckReentry(signal, strategyContext.RecentCandles
-                .Where(bar => bar.OpenTimeUtc.AddSeconds(marketOptions.Value.CandleIntervalSeconds) <= now).ToArray(),
-            priorSameDirectionExit, persistentDirectionalContext);
-        // A persistent thesis is not fresh post-exit evidence. Continuation bases remain eligible.
-        if (!reentryDecision.Permitted)
+        async Task ProcessEntryAsync(StrategySignal signal)
         {
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "StructuralReentryRejected", reentryDecision.Reasons,
-                signal, null, null, cancellationToken, shadowStructure);
-            state.Record("StructuralReentryRejected", true,
-                string.Join(" ", reentryDecision.Reasons), tradeState.TradesToday,
-                tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString());
-            return;
-        }
-
-        shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext, signal);
-
-        var fullSessionBars = candles
-            .Where(value => value.OpenTimeUtc.AddSeconds(value.IntervalSeconds) <= now)
-            .Select(value => new StrategyPriceBar(value.OpenTimeUtc,
-                value.Open, value.High, value.Low, value.Close)).ToArray();
-        var preQuoteGate = NiftyPreQuoteEntryGatePolicy.Evaluate(
-            TimeOnly.FromDateTime(indiaNow.DateTime), fullSessionBars,
-            previousSessionCandles.Select(value => new StrategyPriceBar(value.OpenTimeUtc,
-                value.Open, value.High, value.Low, value.Close)).ToArray(),
-            signal.Direction, shadowStructure, multiTimeframeV2,
-            marketOptions.Value.CandleIntervalSeconds,
-            strategyContext.CurrentPrice * strategyContext.AtrPercent / 100m,
-            strategyContext.OpeningRangeHigh, strategyContext.OpeningRangeLow, relaxedNiftyEntries: true,
-            applyNiftyMorningQuality: true, strategy: signal.StrategyId,completedRetest:signal.Opportunity?.RetestPattern);
-        if (!preQuoteGate.Permitted)
-        {
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, preQuoteGate.RejectionOutcome,
-                preQuoteGate.Reasons,
-                signal, null, null, cancellationToken, shadowStructure);
-            state.Record(preQuoteGate.RejectionOutcome, true,
-                preQuoteGate.RejectionOutcome == "MarketLocationRejected"
-                    ? $"{preQuoteGate.LocationContext}. {string.Join(" ", preQuoteGate.Reasons)}"
-                    : string.Join(" ", preQuoteGate.Reasons),
-                tradeState.TradesToday, tradeState.RealisedPnl,
-                signalId: signal.SignalId, direction: signal.Direction.ToString());
-            return;
-        }
-
-        if (signal.Opportunity is { } originalIntent && timeProvider.GetUtcNow() > originalIntent.ExpiresAtUtc)
-        {
-            const string reason = "Signal deadline passed before option-interest and quote acquisition.";
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "EntryDeadlineExpired", [reason], signal, null, null,
-                cancellationToken, shadowStructure);
-            state.Record("EntryDeadlineExpired", false, reason, tradeState.TradesToday, tradeState.RealisedPnl,
-                signalId: signal.SignalId, direction: signal.Direction.ToString());
-            return;
-        }
-        var underlyingRiskDistance = NiftyEntryOpportunityPolicy.InterestBarrierDistance(strategyContext, discovered, signal);
-        if (signal.StrategyId == NiftyForecastPolicy.Interest)
-            cycleInputs["niftyInterestBarrierDistance"] = underlyingRiskDistance;
-        // While flat the final direction and strike inputs are known now.
-        // Start the same single read before OI and admission; no entry is
-        // submitted here. Hedge and recovery paths retain their original order.
-        var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
-        Task<EntryOption?> PrepareAsync(StrategySignal candidate, bool early) =>
-            PrepareOptionAsync(db, growwGateway, entryPremium, candidate, momentumContract, currentPrice,
-                DateOnly.FromDateTime(indiaNow.Date), persistentDirectionalContext, sessionBars,
-                latestCandle.IntervalSeconds, candleDecisionTime, early, cancellationToken);
-        var preloadContract = tradeState.OpenPositions.Count == 0 && handoff.Retry == null;
-        var prepared = preloadContract ? await PrepareAsync(signal, true) : null;
-        var optionInterest = await OptionOpenInterestEntryContext.EvaluateAsync(db, instrument.Id,
-            signal.Direction, strategyContext.CurrentPrice, underlyingRiskDistance, now,
-            cancellationToken, relaxedNiftyEntries: true);
-        var optionInterestOutcome = !optionInterest.Available
-            ? "OptionOpenInterestUnavailable"
-            : optionInterest.Permitted
-                ? "OptionOpenInterestAccepted"
-                : "OptionOpenInterestBarrierRejected";
-        await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-            latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-            relativeVolume, regime, optionInterestOutcome, optionInterest.Reasons,
-            signal, null, null, cancellationToken, shadowStructure);
-        if (!optionInterest.Permitted)
-        {
-            state.Record("OptionOpenInterestBarrierRejected", true,
-                string.Join(" ", optionInterest.Reasons), tradeState.TradesToday,
-                tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString());
-            return;
-        }
-
-        var strongRegimeAligned = regime.DirectionalBias == signal.Direction &&
-            regime.Regime is MarketRegime.GapDownContinuation or MarketRegime.GapUpContinuation or
-                MarketRegime.StrongBearishTrend or MarketRegime.StrongBullishTrend;
-        var entryQuality = PaperEntryQualityPolicy.Evaluate(shadowStructure, signal.Direction,
-            signal.StrategyId, strongRegimeAligned, regime.Confidence, relativeVolume,
-            relaxedNiftyEntries: true, completedBars: fullSessionBars);
-        if (!entryQuality.Permitted)
-        {
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "EntryQualityRejected", entryQuality.Reasons,
-                signal, null, null, cancellationToken, shadowStructure);
-            state.Record("EntryQualityRejected", true, string.Join(" ", entryQuality.Reasons),
-                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString());
-            return;
-        }
-
-        var entryChain = EntryChainConsistencyPolicy.Evaluate(
-            ProfessionalTradeFramework.Map(marketStateV2), entryQuality);
-        cycleInputs["entryChain"] = entryChain;
-        if (!entryChain.Permitted)
-        {
-            state.Record("EntryQualityRejected", false, string.Join(" ", entryChain.Reasons),
-                tradeState.TradesToday, tradeState.RealisedPnl);
-            return;
-        }
-
-        var adaptiveDecision = AdaptivePaperTradePolicy.Evaluate(tradeState.TradesToday,
-            int.MaxValue, tradeState.ConsecutiveLosses,
-            int.MaxValue, tradeState.LastLossAtUtc, now,
-            0, false,
-            0);
-        if (!adaptiveDecision.Permitted)
-        {
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "AdaptiveRiskRejected", adaptiveDecision.Reasons,
-                signal, null, null, cancellationToken, shadowStructure);
-            state.Record("AdaptiveRiskRejected", true, string.Join(" ", adaptiveDecision.Reasons),
-                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString());
-            return;
-        }
-
-        var hasOpposingExposure = tradeState.OpenPositions.Any(open =>
-            open.Signal.Direction != signal.Direction);
-        if (hasOpposingExposure)
-        {
-            if (!options.Value.SelectiveHedgingEnabled)
+            var firstEntryTiming = FirstEntryTimingPolicy.Evaluate(strategyContext.RecentCandles,
+                signal.Direction);
+            var retestPricePermitted = NiftyBreakoutRetestStrategy.AllowsCurrentPrice(signal, currentPrice);
+            if (!firstEntryTiming.Permitted || !retestPricePermitted)
             {
-                state.Record("HedgeRejected", true,
-                    "An opposite setup was detected, but selective paper hedging is disabled.",
-                    tradeState.TradesToday, tradeState.RealisedPnl);
+                var timingReasons = !firstEntryTiming.Permitted ? firstEntryTiming.Reasons :
+                    ["Current Nifty price no longer holds the retest pivot or is beyond its chase boundary."];
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, "EntryTimingRejected", timingReasons,
+                    signal, null, null, cancellationToken, shadowStructure);
+                state.Record("EntryTimingRejected", true, string.Join(" ", timingReasons),
+                    tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString());
                 return;
             }
-            var hedgeDecision = SelectiveHedgePolicy.Evaluate(new SelectiveHedgeInput(
-                    true,
-                    tradeState.OpenPositions.Any(open =>
-                        open.Signal.StrategyId.StartsWith("selective-hedge-", StringComparison.Ordinal)),
-                    atr, relativeVolume, signal.Confidence, regime.Regime),
-                options.Value.HedgeMinimumAtrPercent,
-                options.Value.HedgeMinimumRelativeFuturesVolume,
-                options.Value.HedgeMinimumSignalConfidence);
-            if (!hedgeDecision.Approved)
+
+            // Preserve the Nifty strategy itself, but prevent the same completed move from
+            // immediately reopening after an exit. A clock-only cooldown cannot prove that
+            // a new setup exists, so require a completed pullback/rejection reset instead.
+            var priorSameDirectionExit = await (from result in db.PaperTradeResults.AsNoTracking()
+                join priorSignal in db.Signals.AsNoTracking() on result.SignalId equals priorSignal.Id
+                where priorSignal.InstrumentId == instrument.Id &&
+                      priorSignal.Direction == signal.Direction &&
+                      result.ClosedAtUtc >= sessionStart && result.ClosedAtUtc < sessionEnd
+                orderby result.ClosedAtUtc descending
+                select (DateTimeOffset?)result.ClosedAtUtc).FirstOrDefaultAsync(cancellationToken);
+            var persistentDirectionalContext = ProfessionalTradeFramework.Map(marketStateV2) ==
+                                               ProfessionalTradeRegime.Directional;
+            var reentryDecision = NiftyFailedReboundPolicy.CheckReentry(signal, strategyContext.RecentCandles
+                    .Where(bar => bar.OpenTimeUtc.AddSeconds(marketOptions.Value.CandleIntervalSeconds) <= now).ToArray(),
+                priorSameDirectionExit, persistentDirectionalContext);
+            // A persistent thesis is not fresh post-exit evidence. Continuation bases remain eligible.
+            if (!reentryDecision.Permitted)
             {
                 await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
                     latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                    relativeVolume, regime, "HedgeRejected", hedgeDecision.Reasons,
+                    relativeVolume, regime, "StructuralReentryRejected", reentryDecision.Reasons,
                     signal, null, null, cancellationToken, shadowStructure);
-                state.Record("HedgeRejected", true, string.Join(" ", hedgeDecision.Reasons),
+                state.Record("StructuralReentryRejected", true,
+                    string.Join(" ", reentryDecision.Reasons), tradeState.TradesToday,
+                    tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString());
+                return;
+            }
+
+            shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext, signal);
+
+            var fullSessionBars = candles
+                .Where(value => value.OpenTimeUtc.AddSeconds(value.IntervalSeconds) <= now)
+                .Select(value => new StrategyPriceBar(value.OpenTimeUtc,
+                    value.Open, value.High, value.Low, value.Close)).ToArray();
+            var preQuoteGate = NiftyPreQuoteEntryGatePolicy.Evaluate(
+                TimeOnly.FromDateTime(indiaNow.DateTime), fullSessionBars,
+                previousSessionCandles.Select(value => new StrategyPriceBar(value.OpenTimeUtc,
+                    value.Open, value.High, value.Low, value.Close)).ToArray(),
+                signal.Direction, shadowStructure, multiTimeframeV2,
+                marketOptions.Value.CandleIntervalSeconds,
+                strategyContext.CurrentPrice * strategyContext.AtrPercent / 100m,
+                strategyContext.OpeningRangeHigh, strategyContext.OpeningRangeLow, relaxedNiftyEntries: true,
+                applyNiftyMorningQuality: true, strategy: signal.StrategyId,completedRetest:signal.Opportunity?.RetestPattern);
+            if (!preQuoteGate.Permitted)
+            {
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, preQuoteGate.RejectionOutcome,
+                    preQuoteGate.Reasons,
+                    signal, null, null, cancellationToken, shadowStructure);
+                state.Record(preQuoteGate.RejectionOutcome, true,
+                    preQuoteGate.RejectionOutcome == "MarketLocationRejected"
+                        ? $"{preQuoteGate.LocationContext}. {string.Join(" ", preQuoteGate.Reasons)}"
+                        : string.Join(" ", preQuoteGate.Reasons),
+                    tradeState.TradesToday, tradeState.RealisedPnl,
+                    signalId: signal.SignalId, direction: signal.Direction.ToString());
+                return;
+            }
+
+            if (signal.Opportunity is { } originalIntent && timeProvider.GetUtcNow() > originalIntent.ExpiresAtUtc)
+            {
+                const string reason = "Signal deadline passed before option-interest and quote acquisition.";
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, "EntryDeadlineExpired", [reason], signal, null, null,
+                    cancellationToken, shadowStructure);
+                state.Record("EntryDeadlineExpired", false, reason, tradeState.TradesToday, tradeState.RealisedPnl,
+                    signalId: signal.SignalId, direction: signal.Direction.ToString());
+                return;
+            }
+            var underlyingRiskDistance = NiftyEntryOpportunityPolicy.InterestBarrierDistance(strategyContext, discovered, signal);
+            if (signal.StrategyId == NiftyForecastPolicy.Interest)
+                cycleInputs["niftyInterestBarrierDistance"] = underlyingRiskDistance;
+            // While flat the final direction and strike inputs are known now.
+            // Start the same single read before OI and admission; no entry is
+            // submitted here. Hedge and recovery paths retain their original order.
+            var growwGateway = PaperMarketDataGateway.Resolve(scope.ServiceProvider);
+            Task<EntryOption?> PrepareAsync(StrategySignal candidate, bool early) =>
+                PrepareOptionAsync(db, growwGateway, entryPremium, candidate, momentumContract, currentPrice,
+                    DateOnly.FromDateTime(indiaNow.Date), persistentDirectionalContext, sessionBars,
+                    latestCandle.IntervalSeconds, candleDecisionTime, early, cancellationToken);
+            var preloadContract = tradeState.OpenPositions.Count == 0 && handoff.Retry == null;
+            var prepared = preloadContract ? await PrepareAsync(signal, true) : null;
+            var optionInterest = await OptionOpenInterestEntryContext.EvaluateAsync(db, instrument.Id,
+                signal.Direction, strategyContext.CurrentPrice, underlyingRiskDistance, now,
+                cancellationToken, relaxedNiftyEntries: true);
+            var optionInterestOutcome = !optionInterest.Available
+                ? "OptionOpenInterestUnavailable"
+                : optionInterest.Permitted
+                    ? "OptionOpenInterestAccepted"
+                    : "OptionOpenInterestBarrierRejected";
+            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                relativeVolume, regime, optionInterestOutcome, optionInterest.Reasons,
+                signal, null, null, cancellationToken, shadowStructure);
+            if (!optionInterest.Permitted)
+            {
+                state.Record("OptionOpenInterestBarrierRejected", true,
+                    string.Join(" ", optionInterest.Reasons), tradeState.TradesToday,
+                    tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString());
+                return;
+            }
+
+            var strongRegimeAligned = regime.DirectionalBias == signal.Direction &&
+                regime.Regime is MarketRegime.GapDownContinuation or MarketRegime.GapUpContinuation or
+                    MarketRegime.StrongBearishTrend or MarketRegime.StrongBullishTrend;
+            var entryQuality = PaperEntryQualityPolicy.Evaluate(shadowStructure, signal.Direction,
+                signal.StrategyId, strongRegimeAligned, regime.Confidence, relativeVolume,
+                relaxedNiftyEntries: true, completedBars: fullSessionBars);
+            if (!entryQuality.Permitted)
+            {
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, "EntryQualityRejected", entryQuality.Reasons,
+                    signal, null, null, cancellationToken, shadowStructure);
+                state.Record("EntryQualityRejected", true, string.Join(" ", entryQuality.Reasons),
+                    tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString());
+                return;
+            }
+
+            var entryChain = EntryChainConsistencyPolicy.Evaluate(
+                ProfessionalTradeFramework.Map(marketStateV2), entryQuality);
+            cycleInputs["entryChain"] = entryChain;
+            if (!entryChain.Permitted)
+            {
+                state.Record("EntryQualityRejected", false, string.Join(" ", entryChain.Reasons),
                     tradeState.TradesToday, tradeState.RealisedPnl);
                 return;
             }
-            signal = signal with
-            {
-                StrategyId = $"selective-hedge-{signal.StrategyId}",
-                SupportingReasons = signal.SupportingReasons
-                    .Append("Opposite long-option hedge qualified by volatility policy.").ToArray()
-            };
-        }
 
-        var audit = scope.ServiceProvider.GetRequiredService<IPaperLifecycleAuditStore>();
-        if (!preloadContract) prepared = await PrepareAsync(signal, false);
-        if (prepared is null)
-        {
-            if (handoff.Retry?.QuoteClaimed == true) return;
-            handoff.Decided();
-            await audit.PersistSignalAsync(signal, cancellationToken);
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "OptionUnavailable",
-                ["No valid Nifty option contract was available."], signal, null, null,
-                cancellationToken, shadowStructure);
-            state.Record("OptionUniverseUnavailable", false,
-                "A Nifty signal qualified, but no valid Nifty option contract was available. Index execution is blocked.",
-                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString());
-            return;
-        }
-
-        var (selectedOption, afternoon, responseWindow, read) = prepared;
-        if (handoff.Retry?.Matches(signal, selectedOption.InstrumentId, timeProvider.GetUtcNow()) == false)
-        {
-            state.Record("EntryRevalidationRejected", false, "Replacement feed did not confirm the same unexpired Nifty entry.",
-                tradeState.TradesToday, tradeState.RealisedPnl);
-            return;
-        }
-        if (handoff.Retry is { QuoteClaimed: true, Signal: { } originalSignal })
-            signal = signal with { SignalId = originalSignal.SignalId };
-        var duplicateActiveContract = ActiveContractEntryPolicy.IsDuplicate(
-            tradeState.OpenPositions.Select(open => new ActiveContractExposure(
-                open.Entry.InstrumentId, open.Entry.Direction)),
-            selectedOption.InstrumentId,
-            Direction.Buy);
-        if (duplicateActiveContract)
-        {
-            handoff.Decided();
-            await audit.PersistSignalAsync(signal, cancellationToken);
-            var reason = $"{selectedOption.TradingSymbol} already has an active long paper position; " +
-                         "the existing position will continue to be managed instead of adding duplicate exposure.";
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "DuplicateActiveContract", [reason],
-                signal, selectedOption, null, cancellationToken, shadowStructure);
-            state.Record("DuplicateActiveContract", true, reason,
-                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol,
-                optionType: selectedOption.Type.ToString(), optionExpiry: selectedOption.ExpiryDate,
-                optionStrike: selectedOption.StrikePrice, optionLotSize: selectedOption.LotSize);
-            return;
-        }
-
-        var premiumTask = read.Value;
-        // Sizing is only required for a new entry. A slow configuration read must
-        // never sit in front of position recovery, management or candle evaluation.
-        cycleTiming.Enter("EntryLotConfiguration");
-        if (await ReadEntryLotsAsync(signal, cancellationToken) is not { } configuredLots)
-        {
-            state.Record("EntrySizingUnavailable", false,
-                "Could not confirm Nifty lots within the entry window; no submission.",
-                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId);
-            return;
-        }
-        cycleInputs["configuredLots"] = configuredLots;
-        cycleTiming.Enter("EntrySignalJournal");
-        var quoteAgeLimit = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
-        var contractRequest = new GrowwQuoteRequest("NSE", "FNO", selectedOption.TradingSymbol);
-        var quoteStartedAt = timeProvider.GetUtcNow();
-        using var quoteCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var pendingQuote = EntryQuoteAcquisition.ReadAsync(growwGateway.GetQuoteAsync, protectionQuotes,
-            contractRequest, timeProvider, quoteAgeLimit, signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc,
-            quoteCancellation.Token, latestCandle.Source);
-        // Only the read overlaps the durable claim; no risk, fill or live action
-        // before persistence. A journal failure is never a quote retry.
-        if (handoff.Retry?.QuoteClaimed != true)
-        {
-            try
+            var adaptiveDecision = AdaptivePaperTradePolicy.Evaluate(tradeState.TradesToday,
+                int.MaxValue, tradeState.ConsecutiveLosses,
+                int.MaxValue, tradeState.LastLossAtUtc, now,
+                0, false,
+                0);
+            if (!adaptiveDecision.Permitted)
             {
-                handoff.Decided();
-                NiftyQuoteRecovery.Stage(db, signal, selectedOption.InstrumentId);
-                await audit.PersistSignalAsync(signal, cancellationToken);
-            }
-            catch
-            {
-                await quoteCancellation.CancelAsync();
-                try { await pendingQuote; } catch (Exception) { /* preserve the persistence error */ }
-                throw;
-            }
-        }
-        var journaledAt = timeProvider.GetUtcNow();
-        cycleTiming.Enter("EntryQuote");
-        EntryQuoteAcquisition.Receipt receipt;
-        try
-        {
-            receipt = await pendingQuote;
-            cancellationToken.ThrowIfCancellationRequested();
-            if (receipt.Quote.Source == latestCandle.Source && protectionQuotes?.TryGetObservation(
-                    contractRequest, timeProvider.GetUtcNow(), out var latestBook, requiredSource: latestCandle.Source) == true &&
-                latestBook.ReceivedAtUtc > receipt.ReceivedAtUtc &&
-                latestBook.Quote.LastTradeTimeEpochMilliseconds >= receipt.Quote.LastTradeTimeEpochMilliseconds)
-                receipt = new(latestBook.Quote, latestBook.ReceivedAtUtc, true);
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
-            NiftyQuoteRecovery.Transient(ex))
-        {
-            if (handoff.Retry == null && timeProvider.GetUtcNow() < signal.ExpiresAtUtc &&
-                (signal.Opportunity == null || timeProvider.GetUtcNow() <= signal.Opportunity.ExpiresAtUtc) &&
-                await NiftyQuoteRecovery.SealAsync(db, signal, true, cancellationToken) &&
-                handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId) { QuoteClaimed = true }))
-            {
-                // The claim is the durable interruption audit. Do not consume
-                // the unique strategy-evaluation row with a provisional timeout:
-                // a recovered fill must still count against the strategy limit.
-                lastEvaluatedCandleUtc = null;
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, "AdaptiveRiskRejected", adaptiveDecision.Reasons,
+                    signal, null, null, cancellationToken, shadowStructure);
+                state.Record("AdaptiveRiskRejected", true, string.Join(" ", adaptiveDecision.Reasons),
+                    tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString());
                 return;
             }
-            const string reason = "No current option quote within the entry deadline and freshness budget.";
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr, relativeVolume,
-                regime, "EntryQuoteTimeout", [reason], signal, selectedOption, null, cancellationToken, shadowStructure);
-            state.Record("EntryQuoteTimeout", false, reason, tradeState.TradesToday, tradeState.RealisedPnl,
-                signalId: signal.SignalId, optionSymbol: selectedOption.TradingSymbol);
-            return;
-        }
-        var quotedAt = timeProvider.GetUtcNow();
-        cycleTiming.Enter("EntryAdmission");
-        if (handoff.Retry?.QuoteClaimed != true &&
-            !await NiftyQuoteRecovery.SealAsync(db, signal, false, cancellationToken)) return;
-        var quote = receipt.Quote;
-        if (RouteChanged() || quote.Source != latestCandle.Source)
-        {
-            if (RouteChanged() &&
-                handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId)))
-                lastEvaluatedCandleUtc = null;
-            state.Record("EntryRevalidationRejected", false, "Nifty quote and decision must use the same provider.",
-                tradeState.TradesToday, tradeState.RealisedPnl);
-            return;
-        }
-        var tradingDate = DateOnly.FromDateTime(indiaNow.Date);
-        var hasCorrelatedSensexExposure = await (from openPosition in db.MarketPaperPositions.AsNoTracking()
-            join openInstrument in db.Instruments.AsNoTracking()
-                on openPosition.ExecutionInstrumentId equals openInstrument.Id
-            where openPosition.Market == "sensex" && openPosition.Status == "Active" &&
-                  (signal.Direction == Direction.Buy
-                      ? openInstrument.Type == InstrumentType.CallOption
-                      : openInstrument.Type == InstrumentType.PutOption)
-            select openPosition.Id).AnyAsync(cancellationToken);
-        var riskOptions = scope.ServiceProvider.GetRequiredService<IOptions<PreliminaryRiskOptions>>().Value;
-        var existingCapitalExposure = tradeState.OpenPositions.Sum(open =>
-            open.Entry.AverageFillPrice.GetValueOrDefault() * open.RemainingQuantity);
-        var openUnrealisedPnl = state.GetCurrent().ActivePositionMarks?.Sum(mark =>
-            mark.UnrealisedPnl.GetValueOrDefault()) ?? 0m;
-        var admission = NiftyOptionAdmissionPolicy.Evaluate(new(
-            quote, options.Value.PermissivePaperExecution,
-            options.Value.MaximumOptionSpreadPercent,
-            options.Value.MaximumOptionPremium,
-            options.Value.MinimumOptionVolume,
-            options.Value.MinimumOptionOpenInterest,
-            tradingDate, selectedOption.ExpiryDate,
-            options.Value.OptionStopLossPercent,
-            options.Value.OptionRewardToRiskRatio, selectedOption.TickSize,
-            selectedOption.LotSize, configuredLots,
-            new ProfessionalTradeAssessmentInput("nifty",
-                entryChain.PlanRegime, signal.Confidence,
-                relativeVolume, shadowStructure.RoomToRiskRatio,
-                null, null, null, 0, null, null, 0m,
-                hasCorrelatedSensexExposure, tradeState.ConsecutiveLosses,
-                reentryDecision.NewStructureObserved),
-            new PaperPortfolioRiskInput(0m, 0m, selectedOption.LotSize,
-                configuredLots, riskOptions.MaximumRiskPerTrade,
-                riskOptions.MaximumCapitalExposure, existingCapitalExposure,
-                tradeState.RealisedPnl, openUnrealisedPnl,
-                options.Value.MaximumDailyLoss, tradeState.OpenPositions.Count,
-                options.Value.MaximumConcurrentPositions, killSwitchActive,
-                true, fresh, dailyLossLimitOverridden)));
-        var pricing = admission.Pricing;
-        if (!pricing.Approved)
-        {
-            var rejected = new RiskDecisionResult(false, 0, 0m, 0m,
-                pricing.RejectionReasons, 0m, 0m);
-            var rejectedProposal = new PaperOptionExecutionProposal(
+
+            var hasOpposingExposure = tradeState.OpenPositions.Any(open =>
+                open.Signal.Direction != signal.Direction);
+            if (hasOpposingExposure)
+            {
+                if (!options.Value.SelectiveHedgingEnabled)
+                {
+                    state.Record("HedgeRejected", true,
+                        "An opposite setup was detected, but selective paper hedging is disabled.",
+                        tradeState.TradesToday, tradeState.RealisedPnl);
+                    return;
+                }
+                var hedgeDecision = SelectiveHedgePolicy.Evaluate(new SelectiveHedgeInput(
+                        true,
+                        tradeState.OpenPositions.Any(open =>
+                            open.Signal.StrategyId.StartsWith("selective-hedge-", StringComparison.Ordinal)),
+                        atr, relativeVolume, signal.Confidence, regime.Regime),
+                    options.Value.HedgeMinimumAtrPercent,
+                    options.Value.HedgeMinimumRelativeFuturesVolume,
+                    options.Value.HedgeMinimumSignalConfidence);
+                if (!hedgeDecision.Approved)
+                {
+                    await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                        latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                        relativeVolume, regime, "HedgeRejected", hedgeDecision.Reasons,
+                        signal, null, null, cancellationToken, shadowStructure);
+                    state.Record("HedgeRejected", true, string.Join(" ", hedgeDecision.Reasons),
+                        tradeState.TradesToday, tradeState.RealisedPnl);
+                    return;
+                }
+                signal = signal with
+                {
+                    StrategyId = $"selective-hedge-{signal.StrategyId}",
+                    SupportingReasons = signal.SupportingReasons
+                        .Append("Opposite long-option hedge qualified by volatility policy.").ToArray()
+                };
+            }
+
+            var audit = scope.ServiceProvider.GetRequiredService<IPaperLifecycleAuditStore>();
+            if (!preloadContract) prepared = await PrepareAsync(signal, false);
+            if (prepared is null)
+            {
+                if (handoff.Retry?.QuoteClaimed == true) return;
+                handoff.Decided();
+                await audit.PersistSignalAsync(signal, cancellationToken);
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, "OptionUnavailable",
+                    ["No valid Nifty option contract was available."], signal, null, null,
+                    cancellationToken, shadowStructure);
+                state.Record("OptionUniverseUnavailable", false,
+                    "A Nifty signal qualified, but no valid Nifty option contract was available. Index execution is blocked.",
+                    tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString());
+                return;
+            }
+
+            var (selectedOption, afternoon, responseWindow, read) = prepared;
+            if (handoff.Retry?.Matches(signal, selectedOption.InstrumentId, timeProvider.GetUtcNow()) == false)
+            {
+                state.Record("EntryRevalidationRejected", false, "Replacement feed did not confirm the same unexpired Nifty entry.",
+                    tradeState.TradesToday, tradeState.RealisedPnl);
+                return;
+            }
+            if (handoff.Retry is { QuoteClaimed: true, Signal: { } originalSignal })
+                signal = signal with { SignalId = originalSignal.SignalId };
+            var duplicateActiveContract = ActiveContractEntryPolicy.IsDuplicate(
+                tradeState.OpenPositions.Select(open => new ActiveContractExposure(
+                    open.Entry.InstrumentId, open.Entry.Direction)),
+                selectedOption.InstrumentId,
+                Direction.Buy);
+            if (duplicateActiveContract)
+            {
+                handoff.Decided();
+                await audit.PersistSignalAsync(signal, cancellationToken);
+                var reason = $"{selectedOption.TradingSymbol} already has an active long paper position; " +
+                             "the existing position will continue to be managed instead of adding duplicate exposure.";
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, "DuplicateActiveContract", [reason],
+                    signal, selectedOption, null, cancellationToken, shadowStructure);
+                state.Record("DuplicateActiveContract", true, reason,
+                    tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol,
+                    optionType: selectedOption.Type.ToString(), optionExpiry: selectedOption.ExpiryDate,
+                    optionStrike: selectedOption.StrikePrice, optionLotSize: selectedOption.LotSize);
+                return;
+            }
+
+            var premiumTask = read.Value;
+            // Sizing is only required for a new entry. A slow configuration read must
+            // never sit in front of position recovery, management or candle evaluation.
+            cycleTiming.Enter("EntryLotConfiguration");
+            if (await ReadEntryLotsAsync(signal, cancellationToken) is not { } configuredLots)
+            {
+                state.Record("EntrySizingUnavailable", false,
+                    "Could not confirm Nifty lots within the entry window; no submission.",
+                    tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId);
+                return;
+            }
+            cycleInputs["configuredLots"] = configuredLots;
+            cycleTiming.Enter("EntrySignalJournal");
+            var quoteAgeLimit = TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds);
+            var contractRequest = new GrowwQuoteRequest("NSE", "FNO", selectedOption.TradingSymbol);
+            var quoteStartedAt = timeProvider.GetUtcNow();
+            using var quoteCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var pendingQuote = EntryQuoteAcquisition.ReadAsync(growwGateway.GetQuoteAsync, protectionQuotes,
+                contractRequest, timeProvider, quoteAgeLimit, signal.Opportunity?.ExpiresAtUtc ?? signal.ExpiresAtUtc,
+                quoteCancellation.Token, latestCandle.Source);
+            // Only the read overlaps the durable claim; no risk, fill or live action
+            // before persistence. A journal failure is never a quote retry.
+            if (handoff.Retry?.QuoteClaimed != true)
+            {
+                try
+                {
+                    handoff.Decided();
+                    NiftyQuoteRecovery.Stage(db, signal, selectedOption.InstrumentId);
+                    await audit.PersistSignalAsync(signal, cancellationToken);
+                }
+                catch
+                {
+                    await quoteCancellation.CancelAsync();
+                    try { await pendingQuote; } catch (Exception) { /* preserve the persistence error */ }
+                    throw;
+                }
+            }
+            var journaledAt = timeProvider.GetUtcNow();
+            cycleTiming.Enter("EntryQuote");
+            EntryQuoteAcquisition.Receipt receipt;
+            try
+            {
+                receipt = await pendingQuote;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (receipt.Quote.Source == latestCandle.Source && protectionQuotes?.TryGetObservation(
+                        contractRequest, timeProvider.GetUtcNow(), out var latestBook, requiredSource: latestCandle.Source) == true &&
+                    latestBook.ReceivedAtUtc > receipt.ReceivedAtUtc &&
+                    latestBook.Quote.LastTradeTimeEpochMilliseconds >= receipt.Quote.LastTradeTimeEpochMilliseconds)
+                    receipt = new(latestBook.Quote, latestBook.ReceivedAtUtc, true);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                NiftyQuoteRecovery.Transient(ex))
+            {
+                if (handoff.Retry == null && timeProvider.GetUtcNow() < signal.ExpiresAtUtc &&
+                    (signal.Opportunity == null || timeProvider.GetUtcNow() <= signal.Opportunity.ExpiresAtUtc) &&
+                    await NiftyQuoteRecovery.SealAsync(db, signal, true, cancellationToken) &&
+                    handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId) { QuoteClaimed = true }))
+                {
+                    // The claim is the durable interruption audit. Do not consume
+                    // the unique strategy-evaluation row with a provisional timeout:
+                    // a recovered fill must still count against the strategy limit.
+                    lastEvaluatedCandleUtc = null;
+                    return;
+                }
+                const string reason = "No current option quote within the entry deadline and freshness budget.";
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr, relativeVolume,
+                    regime, "EntryQuoteTimeout", [reason], signal, selectedOption, null, cancellationToken, shadowStructure);
+                state.Record("EntryQuoteTimeout", false, reason, tradeState.TradesToday, tradeState.RealisedPnl,
+                    signalId: signal.SignalId, optionSymbol: selectedOption.TradingSymbol);
+                return;
+            }
+            var quotedAt = timeProvider.GetUtcNow();
+            cycleTiming.Enter("EntryAdmission");
+            if (handoff.Retry?.QuoteClaimed != true &&
+                !await NiftyQuoteRecovery.SealAsync(db, signal, false, cancellationToken)) return;
+            var quote = receipt.Quote;
+            if (RouteChanged() || quote.Source != latestCandle.Source)
+            {
+                if (RouteChanged() &&
+                    handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId)))
+                    lastEvaluatedCandleUtc = null;
+                state.Record("EntryRevalidationRejected", false, "Nifty quote and decision must use the same provider.",
+                    tradeState.TradesToday, tradeState.RealisedPnl);
+                return;
+            }
+            var tradingDate = DateOnly.FromDateTime(indiaNow.Date);
+            var hasCorrelatedSensexExposure = await (from openPosition in db.MarketPaperPositions.AsNoTracking()
+                join openInstrument in db.Instruments.AsNoTracking()
+                    on openPosition.ExecutionInstrumentId equals openInstrument.Id
+                where openPosition.Market == "sensex" && openPosition.Status == "Active" &&
+                      (signal.Direction == Direction.Buy
+                          ? openInstrument.Type == InstrumentType.CallOption
+                          : openInstrument.Type == InstrumentType.PutOption)
+                select openPosition.Id).AnyAsync(cancellationToken);
+            var riskOptions = scope.ServiceProvider.GetRequiredService<IOptions<PreliminaryRiskOptions>>().Value;
+            var existingCapitalExposure = tradeState.OpenPositions.Sum(open =>
+                open.Entry.AverageFillPrice.GetValueOrDefault() * open.RemainingQuantity);
+            var openUnrealisedPnl = state.GetCurrent().ActivePositionMarks?.Sum(mark =>
+                mark.UnrealisedPnl.GetValueOrDefault()) ?? 0m;
+            var admission = NiftyOptionAdmissionPolicy.Evaluate(new(
+                quote, options.Value.PermissivePaperExecution,
+                options.Value.MaximumOptionSpreadPercent,
+                options.Value.MaximumOptionPremium,
+                options.Value.MinimumOptionVolume,
+                options.Value.MinimumOptionOpenInterest,
+                tradingDate, selectedOption.ExpiryDate,
+                options.Value.OptionStopLossPercent,
+                options.Value.OptionRewardToRiskRatio, selectedOption.TickSize,
+                selectedOption.LotSize, configuredLots,
+                new ProfessionalTradeAssessmentInput("nifty",
+                    entryChain.PlanRegime, signal.Confidence,
+                    relativeVolume, shadowStructure.RoomToRiskRatio,
+                    null, null, null, 0, null, null, 0m,
+                    hasCorrelatedSensexExposure, tradeState.ConsecutiveLosses,
+                    reentryDecision.NewStructureObserved),
+                new PaperPortfolioRiskInput(0m, 0m, selectedOption.LotSize,
+                    configuredLots, riskOptions.MaximumRiskPerTrade,
+                    riskOptions.MaximumCapitalExposure, existingCapitalExposure,
+                    tradeState.RealisedPnl, openUnrealisedPnl,
+                    options.Value.MaximumDailyLoss, tradeState.OpenPositions.Count,
+                    options.Value.MaximumConcurrentPositions, killSwitchActive,
+                    true, fresh, dailyLossLimitOverridden)));
+            var pricing = admission.Pricing;
+            if (!pricing.Approved)
+            {
+                var rejected = new RiskDecisionResult(false, 0, 0m, 0m,
+                    pricing.RejectionReasons, 0m, 0m);
+                var rejectedProposal = new PaperOptionExecutionProposal(
+                    selectedOption.InstrumentId, selectedOption.TradingSymbol,
+                    selectedOption.Type.ToString(), selectedOption.ExpiryDate,
+                    selectedOption.StrikePrice, selectedOption.LotSize,
+                    configuredLots, quote.OfferPrice ?? quote.LastPrice,
+                    0m, 0m);
+                await audit.PersistRiskDecisionAsync(signal.SignalId, rejected, cancellationToken,
+                    rejectedProposal);
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, "OptionQuoteRejected", pricing.RejectionReasons,
+                    signal, selectedOption, quote.OfferPrice ?? quote.LastPrice, cancellationToken,
+                    shadowStructure);
+                state.Record("LiquidityRejected", false,
+                    $"{selectedOption.TradingSymbol} was rejected: {string.Join(" ", pricing.RejectionReasons)}",
+                    tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol,
+                    optionType: selectedOption.Type.ToString(), optionExpiry: selectedOption.ExpiryDate,
+                    optionStrike: selectedOption.StrikePrice, optionLotSize: selectedOption.LotSize);
+                return;
+            }
+
+            var maximumLots = configuredLots;
+            var protective = (StopLoss: admission.StopLoss, Target: admission.Target);
+            var professionalPlan = admission.ProfessionalPlan!;
+            if (!professionalPlan.Permitted)
+            {
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, "ProfessionalPlanRejected", professionalPlan.Reasons,
+                    signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
+                state.Record("ProfessionalPlanRejected", true,
+                    string.Join(" ", professionalPlan.Reasons), tradeState.TradesToday,
+                    tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol);
+                return;
+            }
+            var premiumWait = timeProvider.GetTimestamp();
+            var evidence = await premiumTask;
+            if (responseWindow != null || afternoon != null)
+                cycleInputs["niftyPremiumRead"] = new
+                {
+                    source, entryPremium.Reused, entryPremium.Reads, evidence.RiseSource, evidence.Unavailable,
+                    waitedMs = timeProvider.GetElapsedTime(premiumWait).TotalMilliseconds
+                };
+            var premiumResponse = evidence.Response;
+            if (premiumResponse is not null) cycleInputs["premiumResponse"] = premiumResponse;
+            if (premiumResponse is { Reject: true })
+            {
+                var reason = premiumResponse.Reason(selectedOption.TradingSymbol);
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, OptionPremiumResponsePolicy.Rejection, [reason],
+                    signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
+                state.Record(OptionPremiumResponsePolicy.Rejection, true, reason, tradeState.TradesToday,
+                    tradeState.RealisedPnl, signalId: signal.SignalId, direction: signal.Direction.ToString(),
+                    optionSymbol: selectedOption.TradingSymbol);
+                return;
+            }
+            var executionSignal = signal with
+            {
+                InstrumentId = selectedOption.InstrumentId,
+                Direction = Direction.Buy,
+                ProposedEntry = pricing.EntryPrice,
+                ProposedStopLoss = protective.StopLoss,
+                ProposedTarget = protective.Target,
+                RewardToRiskRatio = options.Value.OptionRewardToRiskRatio
+            };
+            var optionProposal = new PaperOptionExecutionProposal(
                 selectedOption.InstrumentId, selectedOption.TradingSymbol,
                 selectedOption.Type.ToString(), selectedOption.ExpiryDate,
                 selectedOption.StrikePrice, selectedOption.LotSize,
-                configuredLots, quote.OfferPrice ?? quote.LastPrice,
-                0m, 0m);
-            await audit.PersistRiskDecisionAsync(signal.SignalId, rejected, cancellationToken,
-                rejectedProposal);
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "OptionQuoteRejected", pricing.RejectionReasons,
-                signal, selectedOption, quote.OfferPrice ?? quote.LastPrice, cancellationToken,
-                shadowStructure);
-            state.Record("LiquidityRejected", false,
-                $"{selectedOption.TradingSymbol} was rejected: {string.Join(" ", pricing.RejectionReasons)}",
-                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol,
-                optionType: selectedOption.Type.ToString(), optionExpiry: selectedOption.ExpiryDate,
-                optionStrike: selectedOption.StrikePrice, optionLotSize: selectedOption.LotSize);
-            return;
-        }
-
-        var maximumLots = configuredLots;
-        var protective = (StopLoss: admission.StopLoss, Target: admission.Target);
-        var professionalPlan = admission.ProfessionalPlan!;
-        if (!professionalPlan.Permitted)
-        {
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "ProfessionalPlanRejected", professionalPlan.Reasons,
-                signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
-            state.Record("ProfessionalPlanRejected", true,
-                string.Join(" ", professionalPlan.Reasons), tradeState.TradesToday,
-                tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol);
-            return;
-        }
-        var premiumWait = timeProvider.GetTimestamp();
-        var evidence = await premiumTask;
-        if (responseWindow != null || afternoon != null)
-            cycleInputs["niftyPremiumRead"] = new
+                maximumLots, pricing.EntryPrice,
+                protective.StopLoss, protective.Target);
+            var decision = admission.RiskDecision!;
+            if (decision.Approved && afternoon is not null)
             {
-                source, entryPremium.Reused, entryPremium.Reads, evidence.RiseSource, evidence.Unavailable,
-                waitedMs = timeProvider.GetElapsedTime(premiumWait).TotalMilliseconds
-            };
-        var premiumResponse = evidence.Response;
-        if (premiumResponse is not null) cycleInputs["premiumResponse"] = premiumResponse;
-        if (premiumResponse is { Reject: true })
-        {
-            var reason = premiumResponse.Reason(selectedOption.TradingSymbol);
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, OptionPremiumResponsePolicy.Rejection, [reason],
-                signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
-            state.Record(OptionPremiumResponsePolicy.Rejection, true, reason, tradeState.TradesToday,
-                tradeState.RealisedPnl, signalId: signal.SignalId, direction: signal.Direction.ToString(),
-                optionSymbol: selectedOption.TradingSymbol);
-            return;
-        }
-        var executionSignal = signal with
-        {
-            InstrumentId = selectedOption.InstrumentId,
-            Direction = Direction.Buy,
-            ProposedEntry = pricing.EntryPrice,
-            ProposedStopLoss = protective.StopLoss,
-            ProposedTarget = protective.Target,
-            RewardToRiskRatio = options.Value.OptionRewardToRiskRatio
-        };
-        var optionProposal = new PaperOptionExecutionProposal(
-            selectedOption.InstrumentId, selectedOption.TradingSymbol,
-            selectedOption.Type.ToString(), selectedOption.ExpiryDate,
-            selectedOption.StrikePrice, selectedOption.LotSize,
-            maximumLots, pricing.EntryPrice,
-            protective.StopLoss, protective.Target);
-        var decision = admission.RiskDecision!;
-        if (decision.Approved && afternoon is not null)
-        {
-            var skip = NiftyAfternoonEntryPolicy.Reject(evidence.PremiumRise, pricing.EntryPrice,
-                decision, selectedOption.LotSize);
-            cycleInputs["niftyAfternoonWarning"] = new
+                var skip = NiftyAfternoonEntryPolicy.Reject(evidence.PremiumRise, pricing.EntryPrice,
+                    decision, selectedOption.LotSize);
+                cycleInputs["niftyAfternoonWarning"] = new
+                {
+                    afternoon, evidence.PremiumRise, evidence.RiseSource, evidence.Unavailable, decision.RiskAmount,
+                    tenLotReferenceLoss = NiftyAfternoonEntryPolicy.ReferenceLoss(pricing.EntryPrice,
+                        decision.FinalStopLoss, selectedOption.LotSize),
+                    stopDistance = pricing.EntryPrice - decision.FinalStopLoss, skip
+                };
+                if (skip)
+                {
+                    const string reason = "Afternoon move near the prior hour's extreme: premium already rose by the stop distance and ten-lot reference risk including costs is at least ₹10,000.";
+                    await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                        latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                        relativeVolume, regime, NiftyAfternoonEntryPolicy.Rejection, [reason],
+                        signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
+                    state.Record(NiftyAfternoonEntryPolicy.Rejection, true, reason,
+                        tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                        direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol);
+                    return;
+                }
+            }
+            var approvedAt = timeProvider.GetUtcNow();
+            if (decision.Approved)
             {
-                afternoon, evidence.PremiumRise, evidence.RiseSource, evidence.Unavailable, decision.RiskAmount,
-                tenLotReferenceLoss = NiftyAfternoonEntryPolicy.ReferenceLoss(pricing.EntryPrice,
-                    decision.FinalStopLoss, selectedOption.LotSize),
-                stopDistance = pricing.EntryPrice - decision.FinalStopLoss, skip
-            };
-            if (skip)
+                // Store only on the immutable proposal, never on the decision or broker request.
+                optionProposal = optionProposal with
+                {
+                    EntryConfidence = EntryConfidenceReview.Intraday("nifty", timeProvider.GetUtcNow(),
+                        candleDecisionTime, signal.Direction, shadowStructure, marketStateV2,
+                        premiumResponse, pricing.EntryPrice, decision.FinalStopLoss, decision.FinalTarget,
+                        decision.ApprovedQuantity, quote.BidPrice, quote.OfferPrice)
+                };
+            }
+            // Shared admission returns whole lots within the cost-inclusive risk budget.
+            // Never restore the configured ceiling after it has reduced the approved size.
+            await audit.PersistRiskDecisionAsync(signal.SignalId, decision, cancellationToken,
+                optionProposal);
+            if (!decision.Approved)
             {
-                const string reason = "Afternoon move near the prior hour's extreme: premium already rose by the stop distance and ten-lot reference risk including costs is at least ₹10,000.";
                 await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
                     latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                    relativeVolume, regime, NiftyAfternoonEntryPolicy.Rejection, [reason],
+                    relativeVolume, regime, "RiskRejected", decision.RejectionReasons,
                     signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
-                state.Record(NiftyAfternoonEntryPolicy.Rejection, true, reason,
+                state.Record("RiskRejected", false, string.Join(" ", decision.RejectionReasons),
+                    tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
+                    direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol,
+                    optionType: selectedOption.Type.ToString(), optionExpiry: selectedOption.ExpiryDate,
+                    optionStrike: selectedOption.StrikePrice, optionLotSize: selectedOption.LotSize);
+                return;
+            }
+
+            // OI, option quotes and risk persistence can span another completed candle.
+            // Keep the check beside submission. Its raw clock/rows are journaled
+            // off the database so replay does not substitute an earlier snapshot.
+            cycleTiming.Enter("FinalEntryTiming");
+            var finalCheckStartedAt = timeProvider.GetUtcNow();
+            var finalBars = Array.Empty<StrategyPriceBar>();
+            if (NiftyFinalEntryTimingPolicy.RequiresRefresh(candleDecisionTime,
+                    finalCheckStartedAt, latestCandle.IntervalSeconds))
+            {
+                var completedThrough = finalCheckStartedAt.AddSeconds(-latestCandle.IntervalSeconds);
+                finalBars = (await db.Candles.AsNoTracking().Where(value =>
+                        value.InstrumentId == instrument.Id && value.Source == latestCandle.Source &&
+                        value.IntervalSeconds == latestCandle.IntervalSeconds &&
+                        value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd &&
+                        value.OpenTimeUtc <= completedThrough)
+                    .OrderByDescending(value => value.OpenTimeUtc).Take(30)
+                    .Select(value => new StrategyPriceBar(value.OpenTimeUtc,
+                        value.Open, value.High, value.Low, value.Close, value.Volume))
+                    .ToArrayAsync(cancellationToken)).OrderBy(value => value.OpenTimeUtc).ToArray();
+            }
+            if (await EfPaperKillSwitchService.ActiveAsync(db, cancellationToken))
+            {
+                state.Record("KillSwitchActive", false, "Paper kill switch activated before submission.",
+                    tradeState.TradesToday, tradeState.RealisedPnl);
+                return;
+            }
+            var finalCheckedAt = timeProvider.GetUtcNow();
+            var finalTiming = NiftyFinalEntryTimingPolicy.Evaluate(candleDecisionTime,
+                finalCheckedAt, latestCandle.IntervalSeconds, finalBars, signal.Direction);
+            bool InputsChanged() => NiftyRecheck.Changed(RouteChanged(), entryFeed, streamVersion, latest?.Version);
+            var finalSourceChanged = InputsChanged();
+            cycleInputs["finalEntryTiming"] = new
+            {
+                NiftyFinalEntryTimingPolicy.Version, decisionAtUtc = candleDecisionTime,
+                checkedAtUtc = finalCheckedAt, latestCompletedAtUtc = finalBars.LastOrDefault()?.OpenTimeUtc,
+                source = latestCandle.Source, sourceChanged = finalSourceChanged, decision = finalTiming
+            };
+            var submitAt = timeProvider.GetUtcNow();
+            cycleInputs["closeToFinalCheckMs"] = (long)(submitAt - candleDecisionTime).TotalMilliseconds;
+            if (!finalSourceChanged && InputsChanged())
+            {
+                finalSourceChanged = true;
+            }
+            var receiptExpired = receipt.ReceivedAtUtc > submitAt || submitAt - receipt.ReceivedAtUtc > quoteAgeLimit;
+            var opportunityHeld=signal.Opportunity is not {} intent || EntryOpportunityPolicy.AllowsExecution(intent,
+                submitAt,finalBars.LastOrDefault()?.Close??latestCandle.Close,finalBars);
+            if (NiftyForecastPolicy.Owns(signal.StrategyId) && submitAt >= signal.ExpiresAtUtc)
+            {
+                state.Record("EntryCutoff", false, "Nifty forecast fill window expired.", tradeState.TradesToday,
+                    tradeState.RealisedPnl);
+                return;
+            }
+            if (handoff.Retry?.Matches(signal, selectedOption.InstrumentId, submitAt) == false ||
+                handoff.Retry?.Signal?.Opportunity is { } original &&
+                !EntryOpportunityPolicy.AllowsExecution(original, submitAt, finalBars.LastOrDefault()?.Close ?? latestCandle.Close, finalBars))
+            {
+                state.Record("EntryRevalidationRejected", false, "Original Nifty entry no longer valid after the feed recheck.",
+                    tradeState.TradesToday, tradeState.RealisedPnl);
+                return;
+            }
+            if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld || receiptExpired)
+            {
+                if (NiftyRecheck.CanRetry(finalSourceChanged, finalTiming.Permitted, opportunityHeld, receiptExpired) &&
+                    handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId)))
+                    lastEvaluatedCandleUtc = null;
+                var reasons = finalSourceChanged
+                    ? new[] { "Paper provider or stream changed before submission; refresh the entry inputs." }
+                    : receiptExpired ? new[] {"The option quote expired before submission."}
+                    : !opportunityHeld ? new[] {submitAt > signal.Opportunity!.ExpiresAtUtc
+                        ? "The original entry opportunity expired before submission."
+                        : "Price left the original entry opportunity's approved area."} : finalTiming.Reasons;
+                await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                    latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                    relativeVolume, regime, "EntryRevalidationRejected", reasons,
+                    signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
+                state.Record("EntryRevalidationRejected", false, string.Join(" ", reasons),
                     tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
                     direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol);
                 return;
             }
-        }
-        var approvedAt = timeProvider.GetUtcNow();
-        if (decision.Approved)
-        {
-            // Store only on the immutable proposal, never on the decision or broker request.
-            optionProposal = optionProposal with
+
+            cycleTiming.Enter("PaperFill");
+            var entryWake = scope.ServiceProvider.GetRequiredService<LiveExecutionWakeSignal>();
+            var entry = await CommitApprovedEntryAsync(broker, paperControl,
+                entryWake, signal.SignalId,
+                selectedOption.InstrumentId, decision.ApprovedQuantity, pricing.EntryPrice, cancellationToken);
+            if (entry.FilledQuantity > 0 && entry.AverageFillPrice is decimal paid)
+                entryWake.Observe(new(signal.SignalId, "NIFTY", "Intraday", selectedOption.TradingSymbol,
+                    entry.FilledQuantity, paid, signalAt, entry.UpdatedAtUtc));
+            cycleInputs["entryClock"] = new { signalAt, quoteStartedAt, journaledAt, quotedAt,
+                receipt.ReceivedAtUtc, receipt.CacheHit, approvedAt, submitAt, paperAt = entry.UpdatedAtUtc,
+                candleClose = candleDecisionTime, committedAt = timeProvider.GetUtcNow() };
+
+            await TracePaperProtectionAsync(db, signal.SignalId, instrument.Id, decision.FinalStopLoss,
+                entry.FilledQuantity, entry.UpdatedAtUtc, cancellationToken);
+            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
+                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
+                relativeVolume, regime, "PaperPositionOpened", [], signal, selectedOption,
+                entry.AverageFillPrice, cancellationToken, shadowStructure);
+            await PersistTradePriceSampleAsync(db, signal.SignalId, selectedOption.InstrumentId,
+                entry.AverageFillPrice!.Value, cancellationToken);
+
+            // Supplement the existing signal/evaluation records, never substitute Sensex rules.
+            var reasoningCharges = PaperTradingCostModel.CalculateOptionCharges([
+                new(PaperOptionTransactionSide.Buy, entry.AverageFillPrice.Value, entry.FilledQuantity),
+                new(PaperOptionTransactionSide.Sell, decision.FinalTarget, entry.FilledQuantity)]);
+            await scope.ServiceProvider.GetRequiredService<IAuditWriter>().WriteAsync(new AuditEntry(
+                "paper-automation", "NiftyTradeReasoning", "Signal", signal.SignalId.ToString("N"),
+                "Versioned observation-only entry evidence; see linked signal/evaluation and exit records.",
+                "{}", JsonSerializer.Serialize(new
+                {
+                    version = "nifty-reasoning-v1", market = "nifty", advisoryOnly = true,
+                    entryClock = cycleInputs["entryClock"],
+                    signalId = signal.SignalId, signal.StrategyId, signal.StrategyVersion,
+                    entryReview = new { setup = signal.StrategyId, regime = regime.Regime.ToString(),
+                        configuredLots, lotSize = selectedOption.LotSize, approvedUnits = decision.ApprovedQuantity,
+                        plannedRisk = decision.RiskAmount, advisoryFraction = professionalPlan.QuantityFraction },
+                    underlyingDirection = signal.Direction.ToString(),
+                    supportingReasons = signal.SupportingReasons,
+                    invalidatingReasons = signal.InvalidatingReasons,
+                    context = new { regime, shadowStructure, vwap, fast, slow, atrPercent = atr,
+                        relativeFuturesVolume = relativeVolume, openingRangeHigh, openingRangeLow },
+                    location = preQuoteGate.Location, entryQuality, premiumResponse,
+                    timing = new { signal.MarketDataTimestampUtc, signal.ExpiresAtUtc,
+                        candleDecisionTime, recordedAtUtc = timeProvider.GetUtcNow(),
+                        completedBarsSincePriorSameDirectionExit = reentryDecision.CompletedBarsSinceExit,
+                        structuralResetObserved = reentryDecision.NewStructureObserved,
+                        reentryEvidence = reentryDecision.Reasons,
+                        limitation = "Candle-derived setup timing does not measure broker-network latency." },
+                    quoteSnapshot = quote,
+                    pricingMode = options.Value.PermissivePaperExecution ? "PermissivePaperSimulation" : "ValidatedPaperQuote",
+                    option = optionProposal,
+                    filledEntry = entry.AverageFillPrice.Value, quantity = entry.FilledQuantity,
+                    initialStop = decision.FinalStopLoss, target = decision.FinalTarget,
+                    initialPremiumRisk = (entry.AverageFillPrice.Value - decision.FinalStopLoss) * entry.FilledQuantity,
+                    plannedNetTargetReward = (decision.FinalTarget - entry.AverageFillPrice.Value) *
+                        entry.FilledQuantity - reasoningCharges.Total,
+                    estimatedTargetRoundTripCharges = reasoningCharges,
+                    exposure = new { existingCapitalExposure, openPositionsBeforeEntry = tradeState.OpenPositions.Count,
+                        openUnrealisedPnl },
+                    adaptiveDecision, professionalPlan,
+                    limitations = "Target reward is a plan, not a forecast; unknown slippage is excluded. " +
+                        "Unknown setup age is not inferred. No Sensex thresholds or verdicts are applied. " +
+                        "Entry reasons must be compared with later net outcomes."
+                }), signal.SignalId.ToString("N"), timeProvider.GetUtcNow()), cancellationToken);
+
+            state.Record("PositionOpen", false,
+                NiftyForecastPolicy.Owns(signal.StrategyId)
+                    ? $"Paper position opened in {selectedOption.TradingSymbol}; monitoring premium SL and time exit."
+                    : $"Paper position opened in {selectedOption.TradingSymbol}; monitoring option premium SL and target.",
+                tradeState.TradesToday + 1, tradeState.RealisedPnl, signalId: signal.SignalId,
+                direction: Direction.Buy.ToString(), quantity: entry.FilledQuantity,
+                entry: entry.AverageFillPrice, stop: decision.FinalStopLoss, target: decision.FinalTarget,
+                optionSymbol: selectedOption.TradingSymbol,
+                optionType: selectedOption.Type.ToString(), optionExpiry: selectedOption.ExpiryDate,
+                optionStrike: selectedOption.StrikePrice, optionLotSize: selectedOption.LotSize,
+                currentOptionPrice: entry.AverageFillPrice);
+            tradeState = tradeState with
             {
-                EntryConfidence = EntryConfidenceReview.Intraday("nifty", timeProvider.GetUtcNow(),
-                    candleDecisionTime, signal.Direction, shadowStructure, marketStateV2,
-                    premiumResponse, pricing.EntryPrice, decision.FinalStopLoss, decision.FinalTarget,
-                    decision.ApprovedQuantity, quote.BidPrice, quote.OfferPrice)
+                TradesToday = tradeState.TradesToday + 1,
+                Additions = tradeState.Additions + (NiftyForecastPolicy.Owns(signal.StrategyId) ? 1 : 0),
+                OpenPositions = [.. tradeState.OpenPositions, new OpenTrade(signal, entry,
+                    decision.FinalStopLoss, decision.FinalTarget, entry.FilledQuantity, null, null)]
             };
         }
-        // Shared admission returns whole lots within the cost-inclusive risk budget.
-        // Never restore the configured ceiling after it has reduced the approved size.
-        await audit.PersistRiskDecisionAsync(signal.SignalId, decision, cancellationToken,
-            optionProposal);
-        if (!decision.Approved)
-        {
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "RiskRejected", decision.RejectionReasons,
-                signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
-            state.Record("RiskRejected", false, string.Join(" ", decision.RejectionReasons),
-                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol,
-                optionType: selectedOption.Type.ToString(), optionExpiry: selectedOption.ExpiryDate,
-                optionStrike: selectedOption.StrikePrice, optionLotSize: selectedOption.LotSize);
-            return;
-        }
-
-        // OI, option quotes and risk persistence can span another completed candle.
-        // Keep the check beside submission. Its raw clock/rows are journaled
-        // off the database so replay does not substitute an earlier snapshot.
-        cycleTiming.Enter("FinalEntryTiming");
-        var finalCheckStartedAt = timeProvider.GetUtcNow();
-        var finalBars = Array.Empty<StrategyPriceBar>();
-        if (NiftyFinalEntryTimingPolicy.RequiresRefresh(candleDecisionTime,
-                finalCheckStartedAt, latestCandle.IntervalSeconds))
-        {
-            var completedThrough = finalCheckStartedAt.AddSeconds(-latestCandle.IntervalSeconds);
-            finalBars = (await db.Candles.AsNoTracking().Where(value =>
-                    value.InstrumentId == instrument.Id && value.Source == latestCandle.Source &&
-                    value.IntervalSeconds == latestCandle.IntervalSeconds &&
-                    value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd &&
-                    value.OpenTimeUtc <= completedThrough)
-                .OrderByDescending(value => value.OpenTimeUtc).Take(30)
-                .Select(value => new StrategyPriceBar(value.OpenTimeUtc,
-                    value.Open, value.High, value.Low, value.Close, value.Volume))
-                .ToArrayAsync(cancellationToken)).OrderBy(value => value.OpenTimeUtc).ToArray();
-        }
-        if (await EfPaperKillSwitchService.ActiveAsync(db, cancellationToken))
-        {
-            state.Record("KillSwitchActive", false, "Paper kill switch activated before submission.",
-                tradeState.TradesToday, tradeState.RealisedPnl);
-            return;
-        }
-        var finalCheckedAt = timeProvider.GetUtcNow();
-        var finalTiming = NiftyFinalEntryTimingPolicy.Evaluate(candleDecisionTime,
-            finalCheckedAt, latestCandle.IntervalSeconds, finalBars, signal.Direction);
-        bool InputsChanged() => NiftyRecheck.Changed(RouteChanged(), entryFeed, streamVersion, latest?.Version);
-        var finalSourceChanged = InputsChanged();
-        cycleInputs["finalEntryTiming"] = new
-        {
-            NiftyFinalEntryTimingPolicy.Version, decisionAtUtc = candleDecisionTime,
-            checkedAtUtc = finalCheckedAt, latestCompletedAtUtc = finalBars.LastOrDefault()?.OpenTimeUtc,
-            source = latestCandle.Source, sourceChanged = finalSourceChanged, decision = finalTiming
-        };
-        var submitAt = timeProvider.GetUtcNow();
-        cycleInputs["closeToFinalCheckMs"] = (long)(submitAt - candleDecisionTime).TotalMilliseconds;
-        if (!finalSourceChanged && InputsChanged())
-        {
-            finalSourceChanged = true;
-        }
-        var receiptExpired = receipt.ReceivedAtUtc > submitAt || submitAt - receipt.ReceivedAtUtc > quoteAgeLimit;
-        var opportunityHeld=signal.Opportunity is not {} intent || EntryOpportunityPolicy.AllowsExecution(intent,
-            submitAt,finalBars.LastOrDefault()?.Close??latestCandle.Close,finalBars);
-        if (NiftyForecastPolicy.Owns(signal.StrategyId) && submitAt >= signal.ExpiresAtUtc)
-        {
-            state.Record("EntryCutoff", false, "Nifty forecast fill window expired.", tradeState.TradesToday,
-                tradeState.RealisedPnl);
-            return;
-        }
-        if (handoff.Retry?.Matches(signal, selectedOption.InstrumentId, submitAt) == false ||
-            handoff.Retry?.Signal?.Opportunity is { } original &&
-            !EntryOpportunityPolicy.AllowsExecution(original, submitAt, finalBars.LastOrDefault()?.Close ?? latestCandle.Close, finalBars))
-        {
-            state.Record("EntryRevalidationRejected", false, "Original Nifty entry no longer valid after the feed recheck.",
-                tradeState.TradesToday, tradeState.RealisedPnl);
-            return;
-        }
-        if (finalSourceChanged || !finalTiming.Permitted || !opportunityHeld || receiptExpired)
-        {
-            if (NiftyRecheck.CanRetry(finalSourceChanged, finalTiming.Permitted, opportunityHeld, receiptExpired) &&
-                handoff.Request(candleDecisionTime, new(signal, selectedOption.InstrumentId)))
-                lastEvaluatedCandleUtc = null;
-            var reasons = finalSourceChanged
-                ? new[] { "Paper provider or stream changed before submission; refresh the entry inputs." }
-                : receiptExpired ? new[] {"The option quote expired before submission."}
-                : !opportunityHeld ? new[] {submitAt > signal.Opportunity!.ExpiresAtUtc
-                    ? "The original entry opportunity expired before submission."
-                    : "Price left the original entry opportunity's approved area."} : finalTiming.Reasons;
-            await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-                latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-                relativeVolume, regime, "EntryRevalidationRejected", reasons,
-                signal, selectedOption, pricing.EntryPrice, cancellationToken, shadowStructure);
-            state.Record("EntryRevalidationRejected", false, string.Join(" ", reasons),
-                tradeState.TradesToday, tradeState.RealisedPnl, signalId: signal.SignalId,
-                direction: signal.Direction.ToString(), optionSymbol: selectedOption.TradingSymbol);
-            return;
-        }
-
-        cycleTiming.Enter("PaperFill");
-        var entryWake = scope.ServiceProvider.GetRequiredService<LiveExecutionWakeSignal>();
-        var entry = await CommitApprovedEntryAsync(broker, paperControl,
-            entryWake, signal.SignalId,
-            selectedOption.InstrumentId, decision.ApprovedQuantity, pricing.EntryPrice, cancellationToken);
-        if (entry.FilledQuantity > 0 && entry.AverageFillPrice is decimal paid)
-            entryWake.Observe(new(signal.SignalId, "NIFTY", "Intraday", selectedOption.TradingSymbol,
-                entry.FilledQuantity, paid, signalAt, entry.UpdatedAtUtc));
-        cycleInputs["entryClock"] = new { signalAt, quoteStartedAt, journaledAt, quotedAt,
-            receipt.ReceivedAtUtc, receipt.CacheHit, approvedAt, submitAt, paperAt = entry.UpdatedAtUtc,
-            candleClose = candleDecisionTime, committedAt = timeProvider.GetUtcNow() };
-
-        await TracePaperProtectionAsync(db, signal.SignalId, instrument.Id, decision.FinalStopLoss,
-            entry.FilledQuantity, entry.UpdatedAtUtc, cancellationToken);
-        await PersistStrategyEvaluationAsync(db, strategy, instrument.Id, candleDecisionTime,
-            latestCandle.Close, openingRangeHigh, openingRangeLow, vwap, fast, slow, atr,
-            relativeVolume, regime, "PaperPositionOpened", [], signal, selectedOption,
-            entry.AverageFillPrice, cancellationToken, shadowStructure);
-        await PersistTradePriceSampleAsync(db, signal.SignalId, selectedOption.InstrumentId,
-            entry.AverageFillPrice!.Value, cancellationToken);
-
-        // Supplement the existing signal/evaluation records, never substitute Sensex rules.
-        var reasoningCharges = PaperTradingCostModel.CalculateOptionCharges([
-            new(PaperOptionTransactionSide.Buy, entry.AverageFillPrice.Value, entry.FilledQuantity),
-            new(PaperOptionTransactionSide.Sell, decision.FinalTarget, entry.FilledQuantity)]);
-        await scope.ServiceProvider.GetRequiredService<IAuditWriter>().WriteAsync(new AuditEntry(
-            "paper-automation", "NiftyTradeReasoning", "Signal", signal.SignalId.ToString("N"),
-            "Versioned observation-only entry evidence; see linked signal/evaluation and exit records.",
-            "{}", JsonSerializer.Serialize(new
-            {
-                version = "nifty-reasoning-v1", market = "nifty", advisoryOnly = true,
-                entryClock = cycleInputs["entryClock"],
-                signalId = signal.SignalId, signal.StrategyId, signal.StrategyVersion,
-                entryReview = new { setup = signal.StrategyId, regime = regime.Regime.ToString(),
-                    configuredLots, lotSize = selectedOption.LotSize, approvedUnits = decision.ApprovedQuantity,
-                    plannedRisk = decision.RiskAmount, advisoryFraction = professionalPlan.QuantityFraction },
-                underlyingDirection = signal.Direction.ToString(),
-                supportingReasons = signal.SupportingReasons,
-                invalidatingReasons = signal.InvalidatingReasons,
-                context = new { regime, shadowStructure, vwap, fast, slow, atrPercent = atr,
-                    relativeFuturesVolume = relativeVolume, openingRangeHigh, openingRangeLow },
-                location = preQuoteGate.Location, entryQuality, premiumResponse,
-                timing = new { signal.MarketDataTimestampUtc, signal.ExpiresAtUtc,
-                    candleDecisionTime, recordedAtUtc = timeProvider.GetUtcNow(),
-                    completedBarsSincePriorSameDirectionExit = reentryDecision.CompletedBarsSinceExit,
-                    structuralResetObserved = reentryDecision.NewStructureObserved,
-                    reentryEvidence = reentryDecision.Reasons,
-                    limitation = "Candle-derived setup timing does not measure broker-network latency." },
-                quoteSnapshot = quote,
-                pricingMode = options.Value.PermissivePaperExecution ? "PermissivePaperSimulation" : "ValidatedPaperQuote",
-                option = optionProposal,
-                filledEntry = entry.AverageFillPrice.Value, quantity = entry.FilledQuantity,
-                initialStop = decision.FinalStopLoss, target = decision.FinalTarget,
-                initialPremiumRisk = (entry.AverageFillPrice.Value - decision.FinalStopLoss) * entry.FilledQuantity,
-                plannedNetTargetReward = (decision.FinalTarget - entry.AverageFillPrice.Value) *
-                    entry.FilledQuantity - reasoningCharges.Total,
-                estimatedTargetRoundTripCharges = reasoningCharges,
-                exposure = new { existingCapitalExposure, openPositionsBeforeEntry = tradeState.OpenPositions.Count,
-                    openUnrealisedPnl },
-                adaptiveDecision, professionalPlan,
-                limitations = "Target reward is a plan, not a forecast; unknown slippage is excluded. " +
-                    "Unknown setup age is not inferred. No Sensex thresholds or verdicts are applied. " +
-                    "Entry reasons must be compared with later net outcomes."
-            }), signal.SignalId.ToString("N"), timeProvider.GetUtcNow()), cancellationToken);
-
-        state.Record("PositionOpen", false,
-            NiftyForecastPolicy.Owns(signal.StrategyId)
-                ? $"Paper position opened in {selectedOption.TradingSymbol}; monitoring premium SL and time exit."
-                : $"Paper position opened in {selectedOption.TradingSymbol}; monitoring option premium SL and target.",
-            tradeState.TradesToday + 1, tradeState.RealisedPnl, signalId: signal.SignalId,
-            direction: Direction.Buy.ToString(), quantity: entry.FilledQuantity,
-            entry: entry.AverageFillPrice, stop: decision.FinalStopLoss, target: decision.FinalTarget,
-            optionSymbol: selectedOption.TradingSymbol,
-            optionType: selectedOption.Type.ToString(), optionExpiry: selectedOption.ExpiryDate,
-            optionStrike: selectedOption.StrikePrice, optionLotSize: selectedOption.LotSize,
-            currentOptionPrice: entry.AverageFillPrice);
     }
 
     internal static async Task<BrokerOrderSnapshot> CommitApprovedEntryAsync(IBrokerGateway gateway,
@@ -2275,10 +2341,11 @@ internal sealed partial class AutomatedPaperTradingService(
             if (row.MarketDataTimestampUtc >= sessionStart && row.MarketDataTimestampUtc < sessionEnd)
             {
                 count++;
-                if (signal.StrategyId == NiftyMomentumPolicy.Primary) onsets++;
-                if (signal.StrategyId == NiftyMomentumPolicy.Pullback) pullbacks++;
+                var setup = StrategyEvaluationContext.SetupId(signal.StrategyId);
+                if (setup == NiftyMomentumPolicy.Primary) onsets++;
+                if (setup == NiftyMomentumPolicy.Pullback) pullbacks++;
                 if (NiftyForecastPolicy.Owns(signal.StrategyId)) additions++;
-                if (signal.StrategyId == NiftyForecastPolicy.Forecast) forecasts++;
+                if (setup == NiftyForecastPolicy.Forecast) forecasts++;
             }
             var addOn = await broker.GetOrderAsync($"{row.Id:N}-ADDON", cancellationToken);
             if (addOn?.State != OrderState.Filled) addOn = null;

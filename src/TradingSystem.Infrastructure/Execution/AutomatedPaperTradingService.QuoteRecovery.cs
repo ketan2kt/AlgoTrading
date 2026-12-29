@@ -62,10 +62,18 @@ internal sealed partial class AutomatedPaperTradingService
             var data = await db.MarketStrategyAudits.AsNoTracking().Where(a =>
                     a.Market == "nifty" && a.UnderlyingInstrumentId == row.InstrumentId &&
                     a.CandleTimeUtc == close && a.Outcome == Pending)
-                .Select(a => a.ReasonsJson).Take(2).ToListAsync(token);
-            if (data.Count != 1) return null;
-            NiftyRecheck? saved;
-            try { saved = JsonSerializer.Deserialize<NiftyRecheck>(data[0]); }
+                .Select(a => a.ReasonsJson).ToListAsync(token);
+            NiftyRecheck? saved = null;
+            try
+            {
+                foreach (var json in data)
+                {
+                    var checkpoint = JsonSerializer.Deserialize<NiftyRecheck>(json);
+                    if (checkpoint?.Signal?.SignalId != row.Id) continue;
+                    if (saved != null) return null;
+                    saved = checkpoint;
+                }
+            }
             catch (JsonException) { return null; }
             if (saved?.Signal is not { } original || saved.Contract is not { } contract ||
                 contract == Guid.Empty || original.SignalId != row.Id || original.Direction != row.Direction ||

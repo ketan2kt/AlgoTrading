@@ -143,6 +143,8 @@ public sealed partial class FastPositionProtectionTests
             var reader = new WorkspaceValuationReader(readDb,f.Quotes,f.Clock,Options.Create(new AutomatedPaperTradingOptions()));
             var value = (await reader.GetAsync(market,default)).Positions.Single(x=>x.TradeId==position.Id);
             Assert.Equal(110,value.Price);Assert.Equal(2100,value.Pnl!.Gross);Assert.Equal("Fresh",value.Quote.Status);
+            Assert.Equal(90,value.RemainingUnits);
+            Assert.Equal(90,value.PremiumStop);
             Assert.Equal(f.Clock.Now.AddMilliseconds(-500),value.Quote.SourceAtUtc);
             var unchanged=await readDb.MarketPaperPositions.AsNoTracking().SingleAsync(x=>x.Id==position.Id);
             Assert.Equal(95,unchanged.CurrentPrice);Assert.Equal(90,unchanged.StopLoss);Assert.Equal(90,unchanged.RemainingQuantity);
@@ -374,6 +376,7 @@ public sealed partial class FastPositionProtectionTests
                 .AddScoped<IMarketRegimePersistence, EfMarketRegimePersistence>()
                 .AddScoped<MarketRegimeService>()
                 .AddSingleton<ITradingStrategy>(IndexStrategyPortfolio.Create(new(), new()))
+                .AddSingleton(Options.Create(new PriceActionStrategyOptions()))
                 .AddSingleton<IGrowwReadOnlyGateway>(new NoNetwork(fetch, history))
                 .AddSingleton<ITradingLotConfigurationService>(f.Lots)
                 .AddSingleton(Options.Create(new LiveNiftyOptions()))

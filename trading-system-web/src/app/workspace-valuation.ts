@@ -4,6 +4,7 @@ export interface WorkspaceQuoteMark {
   status:string; provider:string|null; sourceAtUtc:string|null; receivedAtUtc:string|null; evaluatedAtUtc:string;
 }
 export interface WorkspacePositionValuation {
+  remainingUnits?:number|null; premiumStop?:number|null;
   tradeId:string; positionAtUtc:string; closedAtUtc:string|null; price:number|null;
   pnl:{gross:number;costs:number;net:number}|null; quote:WorkspaceQuoteMark; quantity:number; entryPrice:number;
 }

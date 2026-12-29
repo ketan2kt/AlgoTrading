@@ -7,11 +7,11 @@ public static class NiftyMomentumPolicy
 {
     public const string Primary = "nifty-momentum-onset";
     public const string Pullback = "nifty-momentum-pullback";
-    public static bool Owns(string id) => id is Primary or Pullback;
+    public static bool Owns(string id) => StrategyEvaluationContext.SetupId(id) is Primary or Pullback;
 
     public static bool TimeLimitReached(StrategySignal signal, DateTimeOffset now) =>
         Owns(signal.StrategyId) && (now >= signal.MarketDataTimestampUtc.AddMinutes(
-            signal.StrategyId == Primary ? 120 : 60) ||
+            StrategyEvaluationContext.SetupId(signal.StrategyId) == Primary ? 120 : 60) ||
             now >= IndexEntrySession.Start(DateOnly.FromDateTime(signal.MarketDataTimestampUtc.UtcDateTime)).AddMinutes(360));
 
     public sealed record Reference(decimal Range, decimal PreviousClose, decimal MedianOpenMove);

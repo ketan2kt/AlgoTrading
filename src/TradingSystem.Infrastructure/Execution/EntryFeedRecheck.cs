@@ -8,6 +8,7 @@ internal sealed class EntryFeedRecheck<T>(TimeProvider clock) where T : class
     private T? requested;
     private Action? undoClaim;
     internal T? Retry { get; private set; }
+    internal bool Pending => requested != null && Retry == null;
 
     // Only rewind an in-memory claim, never a decision, durable signal or order.
     internal void Claim(Action release) => undoClaim = release;

@@ -1,0 +1,95 @@
+@if(empty){<p>Enable strategy readings in Indicators.</p>}
+@if(scan;as s){
+  @if(options.strategyRadar && (!detail||detail==='strategyRadar')){
+    <section>
+      <button type="button" (click)="open('strategyRadar')"><strong>Strategy radar</strong><span>{{detail?'‹ Back':'All '+s.rows.length+' ›'}}</span></button>
+      @if(detail){<p>1m chart patterns · {{s.close?time(s.close).slice(0,5)+' IST':'Waiting for scan'}}</p>}
+      @for(r of s.rows.slice(0,detail?s.rows.length:3);track r.id){
+        <div class="row"><span><b class="side" [class.up]="r.side==='CE'" [class.down]="r.side==='PE'">{{r.side||'–'}}</b>{{name(r.id)}}</span>
+          <b [class.up]="r.state==='Entered'" [class.watch]="r.state==='Ready'">{{r.state}}</b></div>
+      }
+      @if(detail){<p>Watching = pattern found. Ready = qualified at scan; final checks still apply. Entered = open paper position.</p>}
+    </section>
+  }
+  @if(options.strategyAgreement&&!detail){
+    <section>
+      <div class="heading"><strong>Strategy agreement</strong><span>{{s.close?time(s.close).slice(0,5)+' IST':'1m'}}</span></div>
+      @if(s.votes.length){
+        <div class="meter" aria-hidden="true">@for(vote of s.votes;track $index){<i [class.ce]="vote==='CE'" [class.pe]="vote==='PE'"></i>}</div>
+        <div class="row" title="One vote per scanned chart pattern, before final checks. Missing inputs are excluded.">
+          <b class="up">↑ {{s.ce}} CE</b><b class="down">↓ {{s.pe}} PE</b><span>{{s.neutral}} neutral</span>
+        </div>
+      } @else {<p>Waiting for a fresh scan</p>}
+    </section>
+  }
+}
+@if(options.entryQuality && (!detail||detail==='entryQuality')){
+  <section>
+    <button type="button" (click)="open('entryQuality')"><strong>Entry quality</strong><span>{{detail?'‹ Back':'Details ›'}}</span></button>
+    @for(t of fills.slice(0,detail?fills.length:1);track t.signalId){
+      @let routes=observations(t.signalId);
+      @let row=routes.at(0);
+      @let ms=row?.paperMs;
+      <div class="row"><strong>{{contract(t)}}</strong>
+        @if(ms!=null){<b [class.up]="ms<=2000" [class.watch]="ms>2000">{{ms<=2000?'On time':'Late'}} · {{(ms/1000).toFixed(ms%10?3:2)}} s</b>}
+        @else {<span>{{entries()===null?'Read failed':'No timing yet'}}</span>}
+      </div>
+      <div class="row">
+        @if(snapshot.marketCode==='nifty' && t.setupId && t.executionProposedEntry && row){
+          <span>Plan → paper fill</span><b>{{price(t.executionProposedEntry)}} → {{price(row.paperPrice)}}</b>
+        } @else {<span>Paper fill</span><b>₹{{price(row?.paperPrice??t.fillPrice!)}}</b>}
+      </div>
+      @if(detail){
+        <div class="row"><span>Strategy</span><b>{{tradeName(t)}}</b></div>
+        @if(row && ms!=null){
+          <div class="row"><span>Decision · IST</span><b>{{time(row.decisionAtUtc)}}</b></div>
+          <div class="row"><span>Fill · IST</span><b>{{time(t.entryTimeUtc!)}}</b></div>
+          <div class="row"><span>Target ≤ 2s</span><b>{{row.quantity}} units</b></div>
+          @for(q of routes;track q.broker){
+            <div class="row"><span>{{q.broker}} offer</span><b>{{q.ask==null?'—':'₹'+price(q.ask)}}</b></div>
+            @if(q.estimatedSlippage!=null && q.ask!=null && q.available!=null && q.available>=q.quantity){
+              <div class="row"><span>Slippage / unit</span><b>₹{{price(q.ask-q.paperPrice)}}</b></div>
+              <div class="row"><span>Est. extra cost</span><b>{{money(q.estimatedSlippage)}}</b></div>
+            } @else {<p>Estimate unavailable · {{q.bookStatus==='OK'?q.routeStatus:q.bookStatus}}</p>}
+          }
+        }
+        <hr/>
+      }
+    } @empty {<p>No paper entries this session</p>}
+    @if(detail){<p>Offers sampled after the paper fill. Estimated cost versus that fill, not a live execution.</p>}
+  </section>
+}
+@if(options.strategyBoard && (!detail||detail==='strategyBoard')){
+  <section>
+    <button type="button" (click)="open('strategyBoard')"><strong>Leaderboard</strong><span>{{detail?'‹ Back':board()?(board()?.sessions+' sessions ›'):'Details ›'}}</span></button>
+    @if(board();as b){
+      @if(detail){<p>{{b.sessions}} sessions · Closed paper trades after costs · {{time(b.asOfUtc).slice(0,5)}} IST</p>}
+      <div class="results labels"><span>Strategy</span><span>Win</span><span>Net P&amp;L</span></div>
+      @for(r of b.rows.slice(0,detail?b.rows.length:3);track r.id){
+        <div class="results"><span [title]="r.id">{{name(r.id)}}</span><span>{{percent(r.wins,r.trades)}}</span><b [class]="tone(r.net)">{{money(r.net)}}</b></div>
+        @if(detail){<div class="row sub"><span>{{r.wins}} / {{r.trades}} wins</span><span>Max drawdown {{money(-r.drawdown)}}</span></div>}
+      } @empty {<p>No closed trades</p>}
+    } @else {<p>{{board()===null?'Leaderboard unavailable':'Loading results…'}}</p>}
+  </section>
+}
+@if(options.combinedExposure && (!detail||detail==='combinedExposure')){
+  <section>
+    <button type="button" (click)="open('combinedExposure')"><strong>Combined exposure</strong><span>{{detail?'‹ Back':book?book.lines.length+' open ›':'Details ›'}}</span></button>
+    @if(book;as b){
+      <div class="totals"><span>Capital used<b>{{money(b.capital,false)}}</b></span>
+        <span>P&amp;L at stops<b [class]="tone(b.atStop)">{{money(b.atStop)}}</b></span></div>
+      @if(detail){
+        @for(t of b.lines;track t.id){
+          <hr/><strong>{{t.market==='nifty'?'Nifty':'Sensex'}} · {{t.contract}}</strong>
+          <div class="row"><span>{{t.units}} × ₹{{price(t.entry)}}</span><b>{{money(t.capital,false)}}</b></div>
+          <div class="row"><span>Stop {{t.stop==null?'pending':'₹'+price(t.stop)}}</span><b [class]="tone(t.atStop)">{{money(t.atStop)}}</b></div>
+          <div class="row"><span>Open P&amp;L</span><b [class]="tone(t.open)">{{money(t.open)}}</b></div>
+        }
+        <hr/>
+        <div class="row"><span>Combined open P&amp;L</span><b [class]="tone(b.open)">{{money(b.open)}}</b></div>
+        <div class="row"><span>Now to stops</span><b [class]="tone(b.change)">{{money(b.change)}}</b></div>
+        <p>Both index desks · Remaining paper units only. Gross, assuming fills at stop prices. Missing or stale values show —.</p>
+      }
+    } @else {<p>Syncing both indexes…</p>}
+  </section>
+}

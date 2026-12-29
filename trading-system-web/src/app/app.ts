@@ -55,6 +55,7 @@ export class App implements OnInit, OnDestroy {
   private readonly indexQuotes=new Map<string,WorkspaceIndexQuote>();
   protected marketReads=new MarketReads();
   protected chartOptions=savedChartIndicators(true);
+  protected chartPanelOpen=true;
   protected readonly quoteFresh=quoteFresh;
   protected readonly quoteLabel=quoteLabel;
   protected tradeNet(t:WorkspaceTradeOverlay):number|null {
@@ -130,6 +131,7 @@ export class App implements OnInit, OnDestroy {
   protected password = '';
   protected workspace: TradingWorkspaceSnapshot | null = null;
   private readonly marketViews = new Map<TradingMarketCode, TradingWorkspaceSnapshot>();
+  protected readonly strategyDesk={views:this.marketViews,pulses:this.valuations};
   private readonly pendingViews = new Set<TradingMarketCode>();
   private primedMarkets = false;
   protected cachedPreview = false;

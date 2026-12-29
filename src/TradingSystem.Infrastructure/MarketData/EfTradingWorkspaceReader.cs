@@ -25,7 +25,7 @@ internal sealed class EfTradingWorkspaceReader(
     IOperationalAutomationReportReader operationalReportReader,
     TimeProvider timeProvider, WorkspaceChartCache? chartCache = null,
     PaperDataSource? paperDataSource = null,
-    WorkspaceHolidayCalendar? holidayCalendar = null) : ITradingWorkspaceReader
+    WorkspaceHolidayCalendar? holidayCalendar = null, StrategyRadar? radar = null) : ITradingWorkspaceReader
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
     private const int MaximumWorkspaceRequestCount = 7_000;
@@ -185,6 +185,7 @@ internal sealed class EfTradingWorkspaceReader(
                 value.ProposedStopLoss,
                 value.ProposedTarget,
                 value.ReasonsJson,
+                value.Fingerprint,
                 value.Status,
                 Strategy = strategy.Code + " " + version.Version
             })
@@ -304,6 +305,7 @@ internal sealed class EfTradingWorkspaceReader(
                 excursion.MaximumLoss,
                 ExitDisplayLabel: exitLabels.GetValueOrDefault(value.Id),
                 StrategyPremiumStop: automation.ActiveSignalId == value.Id ? automation.StopLoss : null,
+                SetupId: value.Fingerprint.Split(':')[0],
                 EntryEvidence: ReadEvidence(value.ReasonsJson, "supporting"),
                 EntryConfidence: result is not null || order?.FillPrice is not null
                     ? EntryConfidence.Read(decision?.SnapshotJson, fromProposal: true) : null,
@@ -587,7 +589,8 @@ internal sealed class EfTradingWorkspaceReader(
             research,
             operationalReports,
             definition.Code, engineRead, previousSessionClose, chartEntries,
-            PaperMarketDataSource: dataSource, CompletedTradePnl: completedTradePnl);
+            PaperMarketDataSource: dataSource, CompletedTradePnl: completedTradePnl,
+            StrategyRadar: radar?.Read(market, now));
         return chartCache?.Apply(snapshot) ?? snapshot;
 
         TradingWorkspaceSnapshot Empty(string status, string detail) => WithChart(new(

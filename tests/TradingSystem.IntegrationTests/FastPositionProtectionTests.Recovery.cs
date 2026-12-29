@@ -87,6 +87,14 @@ public sealed partial class FastPositionProtectionTests
         (1, "killDuringWatch"), (-1, "killDuringWatch") });
 
     [DockerFact]
+    public async Task SensexEntriesReserveOnlyTheirOwnContract()
+    {
+        foreach (var lots in new[] { 5, 10 })
+            await CheckRecoveryAsync([(1, "existingSame"), (-1, "existingSame"),
+                (1, "existingDifferent"), (-1, "existingDifferent")], lots);
+    }
+
+    [DockerFact]
     public Task SensexDecisionClockIncludesConfirmationAndBrokerFill() =>
         CheckRecoveryAsync([(1, "regular")], clockRoute: "Groww");
 
@@ -364,6 +372,15 @@ public sealed partial class FastPositionProtectionTests
                 foreach (var key in PeerTurnVolumeCache.Keys)
                     Assert.True(leaders.Observe(key, now, 1000, f.Clock.Now, index/3));
                 target = bindings.Single(b => b.SignedStrike == side * 80000 - 200);
+                if (scenario is "existingSame" or "existingDifferent")
+                {
+                    // Occupy the confirmed strike or the *original* one before the switch.
+                    var active = scenario == "existingSame" ? target :
+                        bindings.Single(b => b.SignedStrike == side * 80000 - 300);
+                    db.MarketPaperPositions.Add(new(Guid.NewGuid(), "sensex", cash.Id, active.Instrument.Id,
+                        "Existing strategy", Direction.Buy, 20 * lots, 1510, 1480, 1570, now.AddSeconds(-20)));
+                    await db.SaveChangesAsync();
+                }
                 // An ordinary refresh retains the series. Losing just the selected key
                 // and restoring it must not allow a stale signal to buy that contract.
                 if (replace) feed.Track(bindings.Where(b => b.Key != target.Key));
@@ -405,6 +422,19 @@ public sealed partial class FastPositionProtectionTests
                 await f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex, deadline.Token);
             var positions = await db.MarketPaperPositions.AsNoTracking().ToListAsync();
             var outcomes = await db.MarketStrategyAudits.Select(a => a.Outcome).ToListAsync();
+            if (scenario is "existingSame" or "existingDifferent")
+            {
+                Assert.Equal(scenario == "existingSame" ? 1 : 2, positions.Count);
+                Assert.Single(positions, p => p.ExecutionInstrumentId == target.Instrument.Id);
+                Assert.All(positions, p => Assert.Equal(20 * lots, p.Quantity));
+                if (scenario == "existingSame")
+                {
+                    Assert.Contains("DuplicateActiveContract", outcomes);
+                    Assert.DoesNotContain("PaperPositionOpened", outcomes);
+                    continue;
+                }
+                positions.RemoveAll(p => p.Strategy == "Existing strategy");
+            }
             if (replace || scenario is "expired" or "disconnect")
             {
                 Assert.Empty(positions);

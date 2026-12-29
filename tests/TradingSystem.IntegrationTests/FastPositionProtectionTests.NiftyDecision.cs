@@ -220,6 +220,13 @@ public sealed partial class FastPositionProtectionTests
             if (test != "legacy") AutomatedPaperTradingService.NiftyQuoteRecovery.Stage(db, signal, contract);
             await store.PersistSignalAsync(signal, default);
             var row = await db.Signals.AsNoTracking().SingleAsync(x => x.Id == signal.SignalId);
+            if (test == "restart")
+            {
+                var other = signal with { SignalId = Guid.NewGuid(), StrategyId = "second" };
+                AutomatedPaperTradingService.NiftyQuoteRecovery.Stage(db, other, Guid.NewGuid());
+                await store.PersistSignalAsync(other, default);
+                Assert.True(await AutomatedPaperTradingService.NiftyQuoteRecovery.SealAsync(db, other, false, default));
+            }
             if (test == "sealed")
                 Assert.True(await AutomatedPaperTradingService.NiftyQuoteRecovery.SealAsync(db, signal, false, default));
             if (test == "submitted")
@@ -241,6 +248,11 @@ public sealed partial class FastPositionProtectionTests
             {
                 var retry = Assert.IsType<AutomatedPaperTradingService.NiftyRecheck>(await take);
                 Assert.True(retry.QuoteClaimed);
+                var sameMinute = await db.Signals.AsNoTracking().Where(x =>
+                    x.InstrumentId == signal.InstrumentId && x.MarketDataTimestampUtc == at).ToListAsync();
+                Assert.Equal(2, sameMinute.Count);
+                Assert.False(AutomatedPaperTradingService.NiftyRecheck.AlreadyDecided(sameMinute, at, retry));
+                Assert.True(AutomatedPaperTradingService.NiftyRecheck.AlreadyDecided(sameMinute, at, null));
                 Assert.True(retry.Matches(signal, contract, now));
                 Assert.False(retry.Matches(signal, Guid.NewGuid(), now));
                 Assert.False(retry.Matches(signal, contract, signal.ExpiresAtUtc));

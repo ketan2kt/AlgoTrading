@@ -26,6 +26,14 @@ public sealed record StrategyEvaluationContext(
     DateTimeOffset? LastSignalAtUtc, int TradesToday)
 {
     public bool RelaxedNiftyEntries { get; init; }
+    public IReadOnlyDictionary<string, DateTimeOffset>? LastEntryByStrategy { get; init; }
+    public DateTimeOffset? LastEntryFor(string id) => LastEntryByStrategy == null
+        ? LastSignalAtUtc : LastEntryByStrategy.TryGetValue(id, out var at) ? at : null;
+    public static string SetupId(string id)
+    {
+        if (id.StartsWith("selective-hedge-", StringComparison.Ordinal)) id = id["selective-hedge-".Length..];
+        return id.StartsWith("exploration-", StringComparison.Ordinal) ? id["exploration-".Length..] : id;
+    }
     public int CandleIntervalSeconds { get; init; } = 60;
     public decimal Vwap { get; init; }
     public decimal FastEma { get; init; }
@@ -64,6 +72,9 @@ public sealed record StrategyEvaluationResult(
 
 public interface ITradingStrategy
 {
+    // Expose individual decisions without filtering down to a consensus first.
+    IReadOnlyList<StrategyScan> Scan(StrategyEvaluationContext context) =>
+        [new(StrategyId, EvaluateDetailed(context))];
     IReadOnlyList<StrategySignal> ConfirmedAlternatives(StrategyEvaluationContext context,StrategySignal selected)=>[];
     string StrategyId { get; }
     string Version { get; }
@@ -73,3 +84,5 @@ public interface ITradingStrategy
     StrategySignal? Evaluate(StrategyEvaluationContext context);
     StrategyEvaluationResult EvaluateDetailed(StrategyEvaluationContext context);
 }
+
+public sealed record StrategyScan(string Id, StrategyEvaluationResult Result);

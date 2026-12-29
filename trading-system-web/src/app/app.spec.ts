@@ -27,6 +27,8 @@ type DailyNavigation = {
 
 @Component({ selector: 'app-nifty-chart', standalone: true, template: '<ng-content />' })
 class MockNiftyChartComponent {
+  @Input() desk?:import('./strategy-panel').StrategyDesk;
+  @Input() panelOpen=true;
   @Input() marketRead?:import('./market-read').MarketRead;
   @Input() displayNow=0;
   @Input({ required: true }) snapshot!: TradingWorkspaceSnapshot;
@@ -437,7 +439,13 @@ describe('App', () => {
     expect(desk.querySelector('.market-tab--positions')).toBeNull();
     expect(desk.querySelector('.terminal-total')?.textContent).toContain('1,200.00');
     expect(desk.querySelectorAll('.terminal-market-pnl')[1]?.textContent).toContain('1,200');
-    (desk.querySelector('.terminal-tools-toggle') as HTMLButtonElement).click();fixture.detectChanges();
+    const panel=desk.querySelector('.terminal-strategy-toggle') as HTMLButtonElement;
+    panel.click();fixture.detectChanges();
+    expect(fixture.componentInstance['chartPanelOpen']).toBe(false);
+    expect(fixture.componentInstance['chartToolsOpen']).toBe(false);
+    panel.click();fixture.detectChanges();
+    expect(fixture.componentInstance['chartPanelOpen']).toBe(true);
+    (desk.querySelector('[aria-label="Chart indicators and decision details"]') as HTMLButtonElement).click();fixture.detectChanges();
     expect(fixture.componentInstance['chartToolsOpen']).toBe(true);
     (desk.querySelector('.terminal-menu-toggle') as HTMLButtonElement).click();fixture.detectChanges();
     expect(desk.querySelector('#workspace-menu')?.classList.contains('terminal-menu-open')).toBe(true);

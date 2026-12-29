@@ -444,17 +444,13 @@ internal sealed partial class MultiMarketPaperTradingService(
                 [.. decision.Reasons, .. multiTimeframeV2.Evidence], []);
             decisionSnapshotV2 = snapshotV2;
         }
-        var supplementalSensexEntry = false;
-        MarketStructureQualitySnapshot? entryStructure = null;
-        var persistentDirectionalEntry = false;
-        Candle[] opportunityPrevious=[];
-        EntryOpportunity? entryOpportunity=null;
-        RecoveryWatch? recovery = null;
+        Candle[] opportunityPrevious = [];
+        var initialDecision = decision;
+        var initialSnapshot = decisionSnapshotV2;
         if (market == TradingMarketCatalog.Sensex)
         {
-            var hasActivePosition = await db.MarketPaperPositions.AsNoTracking()
-                .AnyAsync(value => value.Market == market.Code &&
-                    value.Status == "Active", cancellationToken);
+            RecoveryWatch? recovery = null;
+            IReadOnlyList<SensexEntrySelection> independent = [];
             async Task<Candle[]> PreviousSessionsAsync()
             {
                 var candidates=await db.Candles.AsNoTracking().Where(c=>c.InstrumentId==underlying.Id &&
@@ -466,8 +462,18 @@ internal sealed partial class MultiMarketPaperTradingService(
             SensexEntrySelection selection;
             if (interval == 60)
             {
+                var prior = await db.MarketPaperPositions.AsNoTracking()
+                    .Where(p => p.Market == market.Code && p.OpenedAtUtc >= sessionStartUtc)
+                    .Select(p => new { p.Strategy, p.OpenedAtUtc }).ToArrayAsync(cancellationToken);
+                string[] scannedCharts = [];
+                var charts = handoff.Retry?.Watch == null
+                    ? IndexChartStrategies.ForSensex(scope.ServiceProvider.GetRequiredService<ITradingStrategy>(),
+                        underlying.Id, decisionSnapshotV2!, priceBars,
+                        scope.ServiceProvider.GetRequiredService<IOptions<PriceActionStrategyOptions>>().Value,
+                        prior.Select(p => (p.Strategy, p.OpenedAtUtc)).ToArray(), out scannedCharts)
+                    : [];
                 (selection, recovery) = await SelectRecoveryAsync(db, scope.ServiceProvider, priceBars, today,
-                    latest.Source, marketStateV2!.Confidence, hasActivePosition, cancellationToken, streamGeneration,
+                    latest.Source, marketStateV2!.Confidence, cancellationToken, streamGeneration,
                     handoff.Retry?.Watch?.BeforeSignal, handoff.Retry?.Watch == null);
                 if (inputTiming?.RouteChanged == true && handoff.Request(close, new(null, null)))
                 {
@@ -499,721 +505,769 @@ internal sealed partial class MultiMarketPaperTradingService(
                 await evidence.WriteAsync(() => evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection",
                     waitingForInputs ? "AwaitingInputs" : "SelectionCompleted",
                     selectedReason, selectedAt, selectedDetails, cancellationToken));
-                // An unavailable input is not a no-trade decision. Avoid duplicate
-                // decision snapshots if more than one serial tick needs to wait.
-                if (waitingForInputs) return;
-                // Only a selected direction needs the pre-quote gate's prior sessions.
-                if (!hasActivePosition && selection.Candidate.Direction != null)
+                if (waitingForInputs && charts.Count == 0)
+                {
+                    scope.ServiceProvider.GetService<StrategyRadar>()?.Record(market.Code, close, scannedCharts, charts, []);
+                    return;
+                }
+                if (selection.Candidate.Direction != null || charts.Count > 0)
                     opportunityPrevious = await PreviousSessionsAsync();
+                if (charts.Count > 0)
+                {
+                    var previousBars = opportunityPrevious.Select(c =>
+                        new StrategyPriceBar(c.OpenTimeUtc, c.Open, c.High, c.Low, c.Close)).ToArray();
+                    independent = IndexChartStrategies.QualifySensex(charts, priceBars, timeProvider.GetUtcNow(),
+                        s => SensexEntryOpportunityReadiness.Assess(s, priceBars, previousBars,
+                            lifecycle!, sensexReference, interval, now));
+                }
+                if (handoff.Retry?.Watch == null)
+                    scope.ServiceProvider.GetService<StrategyRadar>()?.Record(market.Code, latest.OpenTimeUtc.AddMinutes(1),
+                        scannedCharts, charts, independent.Where(x => x.Candidate.Direction.HasValue && x.Opportunity != null)
+                            .Select(x => (x.Candidate.Strategy, x.Candidate.Direction!.Value, x.Opportunity!.ExpiresAtUtc)));
+                if (waitingForInputs && independent.Count == 0) return;
             }
             else
             {
-                if (!hasActivePosition) opportunityPrevious = await PreviousSessionsAsync();
+                opportunityPrevious = await PreviousSessionsAsync();
                 var previousBars=opportunityPrevious.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
-                selection = SensexLevelEntryPolicy.Select(priceBars, interval, hasActivePosition,
+                selection = SensexLevelEntryPolicy.Select(priceBars, interval, false,
                     marketStateV2!.Confidence, s => SensexEntryOpportunityReadiness.Assess(
                         s, priceBars, previousBars, lifecycle!, sensexReference, interval, now));
             }
             handoff.Decided();
-            entryOpportunity = selection.Opportunity;
-            decision = new(selection.Candidate.Direction,
-                selection.Candidate.Confidence, selection.Candidate.Strategy,
-                selection.Candidate.Reasons);
-            supplementalSensexEntry = selection.Supplemental;
-            persistentDirectionalEntry = selection.PersistentDirectional;
-            decisionSnapshotV2 = SensexEntrySelectionPolicy.DescribeSelection(
-                decisionSnapshotV2!, selection, priceBars);
-            db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
-                latest.OpenTimeUtc, "DecisionSnapshot:v2", decision.Confidence,
-                JsonSerializer.Serialize(decisionSnapshotV2)));
-            await db.SaveChangesAsync(cancellationToken);
-        }
-        if (decision.Direction is null)
-        {
-            await AuditIfDueAsync(db, market, underlying.Id, latest.OpenTimeUtc, decision,
-                cancellationToken);
-            return;
-        }
-        if (market == TradingMarketCatalog.Sensex && !supplementalSensexEntry && lifecycle is not null &&
-            (lifecycle.Direction != decision.Direction ||
-             !SensexSetupLifecyclePolicy.AllowsChampionEntry(lifecycle)))
-        {
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                "EntryTimingRejected", decision.Confidence,
-                [$"The Sensex setup phase {lifecycle.Phase} is not a valid first-entry window.",
-                 .. lifecycle.Evidence], cancellationToken);
-            return;
-        }
-
-        SensexAdaptiveSetupAssessment? adaptiveSetup = null;
-        if (market == TradingMarketCatalog.Sensex)
-        {
-            var timingObservation = SensexTimingResearch.Observe(candles.Select(x =>
-                    new StrategyPriceBar(x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray(),
-                decision.Direction.Value, AverageTrueRange(candles.TakeLast(15).ToArray()), now, interval);
-            var adaptiveObservation = SensexAdaptiveSetupPolicy.Assess(candles.Select(x =>
-                    new StrategyPriceBar(x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray(),
-                decision.Direction.Value, AverageTrueRange(candles.TakeLast(15).ToArray()),
-                Math.Abs(candles[0].Open - candles[0].Close) >
-                AverageTrueRange(candles.TakeLast(15).ToArray()));
-            adaptiveSetup = adaptiveObservation;
-            db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
-                latest.OpenTimeUtc, "SensexTimingCandidate", decision.Confidence,
-                JsonSerializer.Serialize(new { timingObservation, adaptiveObservation })));
-            await db.SaveChangesAsync(cancellationToken);
-            if (!supplementalSensexEntry &&
-                !SensexAdaptiveSetupPolicy.AllowsMomentumEntry(adaptiveObservation))
+            // Never let a minute-long confirmation watch consume the window
+            // for a separate, already qualified entry. No parallel EF writes.
+            foreach (var item in independent.OrderByDescending(x => x.Candidate.Confidence))
             {
-                if (SensexAdaptiveSetupPolicy.AllowsPaperResearchEntry(adaptiveObservation))
+                cancellationToken.ThrowIfCancellationRequested();
+                if (handoff.Pending || PaperDataSource.Of(gateway, market.Code) != latest.Source) return;
+                if (item.Opportunity is { } intent && timeProvider.GetUtcNow() < intent.ExpiresAtUtc)
+                    await ProcessEntryAsync(item, null);
+            }
+            if (selection.Candidate.Direction != null || independent.Count == 0)
+                await ProcessEntryAsync(selection, recovery);
+        }
+        else await ProcessEntryAsync(null, null);
+
+        async Task ProcessEntryAsync(SensexEntrySelection? selection, RecoveryWatch? recovery)
+        {
+            var decision = initialDecision;
+            var decisionSnapshotV2 = initialSnapshot;
+            var supplementalSensexEntry = false;
+            MarketStructureQualitySnapshot? entryStructure = null;
+            var persistentDirectionalEntry = false;
+            EntryOpportunity? entryOpportunity = null;
+            if (selection != null)
+            {
+                entryOpportunity = selection.Opportunity;
+                decision = new(selection.Candidate.Direction,
+                    selection.Candidate.Confidence, selection.Candidate.Strategy,
+                    selection.Candidate.Reasons);
+                supplementalSensexEntry = selection.Supplemental;
+                persistentDirectionalEntry = selection.PersistentDirectional;
+                decisionSnapshotV2 = SensexEntrySelectionPolicy.DescribeSelection(
+                    decisionSnapshotV2!, selection, priceBars);
+                db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
+                    latest.OpenTimeUtc, "DecisionSnapshot:v2", decision.Confidence,
+                    JsonSerializer.Serialize(decisionSnapshotV2)));
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            if (decision.Direction is null)
+            {
+                await AuditIfDueAsync(db, market, underlying.Id, latest.OpenTimeUtc, decision,
+                    cancellationToken);
+                return;
+            }
+            if (market == TradingMarketCatalog.Sensex && !supplementalSensexEntry && lifecycle is not null &&
+                (lifecycle.Direction != decision.Direction ||
+                 !SensexSetupLifecyclePolicy.AllowsChampionEntry(lifecycle)))
+            {
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                    "EntryTimingRejected", decision.Confidence,
+                    [$"The Sensex setup phase {lifecycle.Phase} is not a valid first-entry window.",
+                     .. lifecycle.Evidence], cancellationToken);
+                return;
+            }
+
+            SensexAdaptiveSetupAssessment? adaptiveSetup = null;
+            if (market == TradingMarketCatalog.Sensex)
+            {
+                var timingObservation = SensexTimingResearch.Observe(candles.Select(x =>
+                        new StrategyPriceBar(x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray(),
+                    decision.Direction.Value, AverageTrueRange(candles.TakeLast(15).ToArray()), now, interval);
+                var adaptiveObservation = SensexAdaptiveSetupPolicy.Assess(candles.Select(x =>
+                        new StrategyPriceBar(x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray(),
+                    decision.Direction.Value, AverageTrueRange(candles.TakeLast(15).ToArray()),
+                    Math.Abs(candles[0].Open - candles[0].Close) >
+                    AverageTrueRange(candles.TakeLast(15).ToArray()));
+                adaptiveSetup = adaptiveObservation;
+                db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
+                    latest.OpenTimeUtc, "SensexTimingCandidate", decision.Confidence,
+                    JsonSerializer.Serialize(new { timingObservation, adaptiveObservation })));
+                await db.SaveChangesAsync(cancellationToken);
+                if (!supplementalSensexEntry &&
+                    !SensexAdaptiveSetupPolicy.AllowsMomentumEntry(adaptiveObservation))
+                {
+                    if (SensexAdaptiveSetupPolicy.AllowsPaperResearchEntry(adaptiveObservation))
+                    {
+                        await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                            "PaperResearchCandidate", decision.Confidence,
+                            ["Candidate retained for research only; no position or P&L was created.",
+                             .. adaptiveObservation.Concerns], cancellationToken);
+                        return;
+                    }
+                    else
+                    {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        "AdaptiveSetupRejected", decision.Confidence,
+                        [$"{adaptiveObservation.State} / {adaptiveObservation.Verdict}: " +
+                         "momentum entry requires a preferred directional-trend setup.",
+                         .. adaptiveObservation.Concerns,
+                         .. adaptiveObservation.Limitations], cancellationToken);
+                    return;
+                    }
+                }
+                var previousSession = opportunityPrevious;
+                var completedSessionBars = candles
+                    .Where(value => value.OpenTimeUtc.AddSeconds(value.IntervalSeconds) <= now)
+                    .Select(value => new StrategyPriceBar(value.OpenTimeUtc,
+                        value.Open, value.High, value.Low, value.Close)).ToArray();
+                var openingBars = candles.Take(Math.Min(3, candles.Count)).ToArray();
+                var structureAtr = AverageTrueRange(candles.TakeLast(15).ToArray());
+                var structure = MarketStructureQualityAnalyzer.Analyze(completedSessionBars,
+                    decision.Direction.Value, latest.Close, sensexReference,
+                    latest.Close <= 0m ? 0m : structureAtr / latest.Close * 100m,
+                    openingBars.Max(value => value.High), openingBars.Min(value => value.Low));
+                entryStructure = structure;
+                var preQuote = NiftyPreQuoteEntryGatePolicy.Evaluate(localTime,
+                    completedSessionBars, previousSession.Select(value => new StrategyPriceBar(
+                        value.OpenTimeUtc, value.Open, value.High, value.Low, value.Close)).ToArray(),
+                    decision.Direction.Value, structure, MultiTimeframeDecisionPolicy.Analyze(
+                        completedSessionBars, decision.Direction, openingBars.Max(value => value.High),
+                        openingBars.Min(value => value.Low)), interval, structureAtr,
+                    openingBars.Max(value => value.High), openingBars.Min(value => value.Low),
+                    strategy: decision.Strategy);
+                if (!preQuote.Permitted)
                 {
                     await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                        "PaperResearchCandidate", decision.Confidence,
-                        ["Candidate retained for research only; no position or P&L was created.",
-                         .. adaptiveObservation.Concerns], cancellationToken);
+                        preQuote.RejectionOutcome, decision.Confidence,
+                        preQuote.RejectionOutcome == "MarketLocationRejected"
+                            ? [$"{preQuote.LocationContext}.", .. preQuote.Reasons] : preQuote.Reasons,
+                        cancellationToken);
                     return;
                 }
-                else
+
+                var optionInterest = await OptionOpenInterestEntryContext.EvaluateAsync(db,
+                    underlying.Id, decision.Direction.Value, latest.Close,
+                    AverageTrueRange(candles.TakeLast(15).ToArray()), now, cancellationToken);
+                var optionInterestOutcome = !optionInterest.Available
+                    ? "OptionOpenInterestUnavailable"
+                    : optionInterest.Permitted
+                        ? "OptionOpenInterestAccepted"
+                        : "OptionOpenInterestBarrierRejected";
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                    optionInterestOutcome, decision.Confidence, optionInterest.Reasons,
+                    cancellationToken);
+                if (!optionInterest.Permitted) return;
+
+                var sameDirectionExits = from priorPosition in db.MarketPaperPositions.AsNoTracking()
+                    join executionInstrument in db.Instruments.AsNoTracking()
+                        on priorPosition.ExecutionInstrumentId equals executionInstrument.Id
+                    where priorPosition.Market == market.Code && priorPosition.Status != "Active" &&
+                          priorPosition.ClosedAtUtc != null && priorPosition.ClosedAtUtc >= sessionStartUtc &&
+                          priorPosition.ClosedAtUtc <= now &&
+                          (decision.Direction == Direction.Buy
+                              ? executionInstrument.Type == InstrumentType.CallOption
+                              : executionInstrument.Type == InstrumentType.PutOption)
+                    orderby priorPosition.ClosedAtUtc descending
+                    select new { priorPosition.OpenedAtUtc, priorPosition.ClosedAtUtc, priorPosition.Status, priorPosition.Strategy,
+                        priorPosition.RealisedPnl, priorPosition.EntryPrice, priorPosition.Quantity };
+                var priorSameDirectionPosition = await sameDirectionExits.FirstOrDefaultAsync(cancellationToken);
+                var priorSameDirectionExit = priorSameDirectionPosition?.ClosedAtUtc;
+                if (recovery != null)
                 {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    "AdaptiveSetupRejected", decision.Confidence,
-                    [$"{adaptiveObservation.State} / {adaptiveObservation.Verdict}: " +
-                     "momentum entry requires a preferred directional-trend setup.",
-                     .. adaptiveObservation.Concerns,
-                     .. adaptiveObservation.Limitations], cancellationToken);
-                return;
+                    var sessionOpen = IndexEntrySession.Start(today);
+                    var entries = await db.MarketPaperPositions.AsNoTracking().CountAsync(p =>
+                        p.Market == market.Code && p.OpenedAtUtc >= sessionOpen &&
+                        p.Strategy == decision.Strategy, cancellationToken);
+                    if (entries >= 8 || priorSameDirectionExit is { } closed &&
+                        recovery.Plan.Start.UtcTicks / TimeSpan.TicksPerMinute - closed.UtcTicks / TimeSpan.TicksPerMinute < 5)
+                    {
+                        await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryEntryLimit",
+                            decision.Confidence, [entries >= 8 ? "Eight recovery trades already entered." :
+                                "Wait five minute bars after the same-side exit."], cancellationToken);
+                        return;
+                    }
                 }
-            }
-            var previousSession = opportunityPrevious;
-            var completedSessionBars = candles
-                .Where(value => value.OpenTimeUtc.AddSeconds(value.IntervalSeconds) <= now)
-                .Select(value => new StrategyPriceBar(value.OpenTimeUtc,
-                    value.Open, value.High, value.Low, value.Close)).ToArray();
-            var openingBars = candles.Take(Math.Min(3, candles.Count)).ToArray();
-            var structureAtr = AverageTrueRange(candles.TakeLast(15).ToArray());
-            var structure = MarketStructureQualityAnalyzer.Analyze(completedSessionBars,
-                decision.Direction.Value, latest.Close, sensexReference,
-                latest.Close <= 0m ? 0m : structureAtr / latest.Close * 100m,
-                openingBars.Max(value => value.High), openingBars.Min(value => value.Low));
-            entryStructure = structure;
-            var preQuote = NiftyPreQuoteEntryGatePolicy.Evaluate(localTime,
-                completedSessionBars, previousSession.Select(value => new StrategyPriceBar(
-                    value.OpenTimeUtc, value.Open, value.High, value.Low, value.Close)).ToArray(),
-                decision.Direction.Value, structure, MultiTimeframeDecisionPolicy.Analyze(
-                    completedSessionBars, decision.Direction, openingBars.Max(value => value.High),
-                    openingBars.Min(value => value.Low)), interval, structureAtr,
-                openingBars.Max(value => value.High), openingBars.Min(value => value.Low),
-                strategy: decision.Strategy);
-            if (!preQuote.Permitted)
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    preQuote.RejectionOutcome, decision.Confidence,
-                    preQuote.RejectionOutcome == "MarketLocationRejected"
-                        ? [$"{preQuote.LocationContext}.", .. preQuote.Reasons] : preQuote.Reasons,
-                    cancellationToken);
-                return;
-            }
-
-            var optionInterest = await OptionOpenInterestEntryContext.EvaluateAsync(db,
-                underlying.Id, decision.Direction.Value, latest.Close,
-                AverageTrueRange(candles.TakeLast(15).ToArray()), now, cancellationToken);
-            var optionInterestOutcome = !optionInterest.Available
-                ? "OptionOpenInterestUnavailable"
-                : optionInterest.Permitted
-                    ? "OptionOpenInterestAccepted"
-                    : "OptionOpenInterestBarrierRejected";
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                optionInterestOutcome, decision.Confidence, optionInterest.Reasons,
-                cancellationToken);
-            if (!optionInterest.Permitted) return;
-
-            var sameDirectionExits = from priorPosition in db.MarketPaperPositions.AsNoTracking()
-                join executionInstrument in db.Instruments.AsNoTracking()
-                    on priorPosition.ExecutionInstrumentId equals executionInstrument.Id
-                where priorPosition.Market == market.Code && priorPosition.Status != "Active" &&
-                      priorPosition.ClosedAtUtc != null && priorPosition.ClosedAtUtc >= sessionStartUtc &&
-                      priorPosition.ClosedAtUtc <= now &&
-                      (decision.Direction == Direction.Buy
-                          ? executionInstrument.Type == InstrumentType.CallOption
-                          : executionInstrument.Type == InstrumentType.PutOption)
-                orderby priorPosition.ClosedAtUtc descending
-                select new { priorPosition.OpenedAtUtc, priorPosition.ClosedAtUtc, priorPosition.Status, priorPosition.Strategy,
-                    priorPosition.RealisedPnl, priorPosition.EntryPrice, priorPosition.Quantity };
-            var priorSameDirectionPosition = await sameDirectionExits.FirstOrDefaultAsync(cancellationToken);
-            var priorSameDirectionExit = priorSameDirectionPosition?.ClosedAtUtc;
-            if (recovery != null)
-            {
-                var sessionOpen = IndexEntrySession.Start(today);
-                var entries = await db.MarketPaperPositions.AsNoTracking().CountAsync(p =>
-                    p.Market == market.Code && p.OpenedAtUtc >= sessionOpen &&
-                    p.Strategy == decision.Strategy, cancellationToken);
-                if (entries >= 8 || priorSameDirectionExit is { } closed &&
-                    recovery.Plan.Start.UtcTicks / TimeSpan.TicksPerMinute - closed.UtcTicks / TimeSpan.TicksPerMinute < 5)
-                {
-                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryEntryLimit",
-                        decision.Confidence, [entries >= 8 ? "Eight recovery trades already entered." :
-                            "Wait five minute bars after the same-side exit."], cancellationToken);
-                    return;
-                }
-            }
-            var priorIsSpecialty = priorSameDirectionPosition is { } priorSide &&
-                (priorSide.Strategy.StartsWith("Hero Zero|", StringComparison.Ordinal) ||
-                 priorSide.Strategy.StartsWith("Expansion Pair|", StringComparison.Ordinal) ||
-                 priorSide.Strategy.StartsWith("PaperOnly|Pyramid|", StringComparison.Ordinal));
-            if (priorSameDirectionPosition is { } prior && !priorIsSpecialty &&
-                !SensexFullStopReentryPolicy.AllowsEntry(now, prior.ClosedAtUtc, prior.Status,
-                    prior.RealisedPnl, prior.EntryPrice, prior.Quantity, options.Value.OptionStopLossPercent))
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    "SensexFullStopReentryDeferred", decision.Confidence,
-                    ["A full-sized same-direction stop occurred less than ten minutes ago; await a fresh setup."],
-                    cancellationToken);
-                return;
-            }
-            if (persistentDirectionalEntry && !SensexMorningThesisReentryPolicy.AllowsEntry(
-                    localTime, true, priorSameDirectionExit))
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    "MorningPersistentThesisReentryDeferred", decision.Confidence,
-                    ["A same-direction position already exited this morning; thesis re-entry waits until 10:45 IST."],
-                    cancellationToken);
-                return;
-            }
-            var persistentDirectionalContext = persistentDirectionalEntry || (marketStateV2 is not null &&
-                ProfessionalTradeFramework.Map(marketStateV2) == ProfessionalTradeRegime.Directional);
-            var reentry = StructuralReentryPolicy.EvaluateSensex(priceBars
-                    .Where(bar => bar.OpenTimeUtc.AddSeconds(interval) <= now).ToArray(),
-                decision.Direction.Value, priorSameDirectionExit, persistentDirectionalContext,
-                persistentDirectionalEntry && !priorIsSpecialty && priorSameDirectionPosition?.RealisedPnl > 0m
-                    ? priorSameDirectionPosition.OpenedAtUtc : null, interval);
-            // A persistent thesis is not fresh post-exit evidence. Continuation bases remain eligible.
-            if (!reentry.Permitted)
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    "StructuralReentryRejected", decision.Confidence, reentry.Reasons, cancellationToken);
-                return;
-            }
-
-            // A specialty close cannot hide the last regular same-side trade,
-            // including for the post-cooldown level retest.
-            var recentRegular = priorIsSpecialty
-                ? await sameDirectionExits.Where(value =>
-                    !value.Strategy.StartsWith("Hero Zero|") && !value.Strategy.StartsWith("Expansion Pair|") &&
-                    !value.Strategy.StartsWith("PaperOnly|Pyramid|")).FirstOrDefaultAsync(cancellationToken)
-                : priorSameDirectionPosition;
-            if (SensexFailedSetupReentryPolicy.Blocks(now, recentRegular?.ClosedAtUtc,
-                    recentRegular?.Status, recentRegular?.RealisedPnl, marketStateV2, decision.Direction.Value))
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    SensexFailedSetupReentryPolicy.Rejection, decision.Confidence,
-                    [$"The last regular {(decision.Direction == Direction.Buy ? "CE" : "PE")} entry failed at a loss. " +
-                     "Same-side re-entry across strikes waits for stronger directional follow-through or the 15-minute reset; " +
-                     $"current regime {marketStateV2?.State}, efficiency {marketStateV2?.DirectionalEfficiency:P0}."],
-                    cancellationToken);
-                return;
-            }
-
-            var cashOpen = new DateTimeOffset(today.ToDateTime(market.SessionStart), india.Offset);
-            var retry = SensexWeakRetryEntryPolicy.Evaluate(priceBars, decision.Direction.Value,
-                cashOpen, now, interval, recentRegular?.ClosedAtUtc, recentRegular?.Status,
-                recentRegular?.RealisedPnl, marketStateV2);
-            if (!retry.Permitted)
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    retry.Rejection!, decision.Confidence, retry.Reasons, cancellationToken);
-                return;
-            }
-            var stalled = SensexStalledTrendEntryPolicy.Evaluate(persistentDirectionalEntry,
-                priceBars, decision.Direction.Value, cashOpen, now, interval);
-            if (!stalled.Permitted)
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    stalled.Rejection!, decision.Confidence, stalled.Reasons, cancellationToken);
-                return;
-            }
-
-            if (interval == 60 && decision.Strategy == DirectionalParticipationPolicy.SensexStrategy)
-            {
-                // The original decision, not a specific strike or process-local
-                // timer, owns the retry boundary across restarts and feed switches.
-                var saved = await db.MarketStrategyAudits.AsNoTracking()
-                    .Where(a => a.Market == market.Code && a.UnderlyingInstrumentId == underlying.Id &&
-                        a.CandleTimeUtc >= sessionStartUtc && a.CandleTimeUtc <= latest.OpenTimeUtc &&
-                        a.Outcome == SensexContinuationEntryPolicy.Deferred)
-                    .OrderByDescending(a => a.CandleTimeUtc).Select(a => a.ReasonsJson)
-                    .FirstOrDefaultAsync(cancellationToken);
-                if (saved is not null && SensexContinuationEntryPolicy.BlocksRetry(
-                    JsonSerializer.Deserialize<SensexContinuationHold>(saved), decision.Strategy,
-                    decision.Direction.Value, priceBars))
+                var priorIsSpecialty = priorSameDirectionPosition is { } priorSide &&
+                    (priorSide.Strategy.StartsWith("Hero Zero|", StringComparison.Ordinal) ||
+                     priorSide.Strategy.StartsWith("Expansion Pair|", StringComparison.Ordinal) ||
+                     priorSide.Strategy.StartsWith("PaperOnly|Pyramid|", StringComparison.Ordinal));
+                if (priorSameDirectionPosition is { } prior && !priorIsSpecialty &&
+                    !SensexFullStopReentryPolicy.AllowsEntry(now, prior.ClosedAtUtc, prior.Status,
+                        prior.RealisedPnl, prior.EntryPrice, prior.Quantity, options.Value.OptionStopLossPercent))
                 {
                     await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                        SensexContinuationEntryPolicy.Waiting, decision.Confidence,
-                        ["Same-side Sensex continuation is waiting for a reclaim or a reset of the prior move."],
+                        "SensexFullStopReentryDeferred", decision.Confidence,
+                        ["A full-sized same-direction stop occurred less than ten minutes ago; await a fresh setup."],
+                        cancellationToken);
+                    return;
+                }
+                if (persistentDirectionalEntry && !SensexMorningThesisReentryPolicy.AllowsEntry(
+                        localTime, true, priorSameDirectionExit))
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        "MorningPersistentThesisReentryDeferred", decision.Confidence,
+                        ["A same-direction position already exited this morning; thesis re-entry waits until 10:45 IST."],
+                        cancellationToken);
+                    return;
+                }
+                var persistentDirectionalContext = persistentDirectionalEntry || (marketStateV2 is not null &&
+                    ProfessionalTradeFramework.Map(marketStateV2) == ProfessionalTradeRegime.Directional);
+                var reentry = StructuralReentryPolicy.EvaluateSensex(priceBars
+                        .Where(bar => bar.OpenTimeUtc.AddSeconds(interval) <= now).ToArray(),
+                    decision.Direction.Value, priorSameDirectionExit, persistentDirectionalContext,
+                    persistentDirectionalEntry && !priorIsSpecialty && priorSameDirectionPosition?.RealisedPnl > 0m
+                        ? priorSameDirectionPosition.OpenedAtUtc : null, interval);
+                // A persistent thesis is not fresh post-exit evidence. Continuation bases remain eligible.
+                if (!reentry.Permitted)
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        "StructuralReentryRejected", decision.Confidence, reentry.Reasons, cancellationToken);
+                    return;
+                }
+
+                // A specialty close cannot hide the last regular same-side trade,
+                // including for the post-cooldown level retest.
+                var recentRegular = priorIsSpecialty
+                    ? await sameDirectionExits.Where(value =>
+                        !value.Strategy.StartsWith("Hero Zero|") && !value.Strategy.StartsWith("Expansion Pair|") &&
+                        !value.Strategy.StartsWith("PaperOnly|Pyramid|")).FirstOrDefaultAsync(cancellationToken)
+                    : priorSameDirectionPosition;
+                if (SensexFailedSetupReentryPolicy.Blocks(now, recentRegular?.ClosedAtUtc,
+                        recentRegular?.Status, recentRegular?.RealisedPnl, marketStateV2, decision.Direction.Value))
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        SensexFailedSetupReentryPolicy.Rejection, decision.Confidence,
+                        [$"The last regular {(decision.Direction == Direction.Buy ? "CE" : "PE")} entry failed at a loss. " +
+                         "Same-side re-entry across strikes waits for stronger directional follow-through or the 15-minute reset; " +
+                         $"current regime {marketStateV2?.State}, efficiency {marketStateV2?.DirectionalEfficiency:P0}."],
+                        cancellationToken);
+                    return;
+                }
+
+                var cashOpen = new DateTimeOffset(today.ToDateTime(market.SessionStart), india.Offset);
+                var retry = SensexWeakRetryEntryPolicy.Evaluate(priceBars, decision.Direction.Value,
+                    cashOpen, now, interval, recentRegular?.ClosedAtUtc, recentRegular?.Status,
+                    recentRegular?.RealisedPnl, marketStateV2);
+                if (!retry.Permitted)
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        retry.Rejection!, decision.Confidence, retry.Reasons, cancellationToken);
+                    return;
+                }
+                var stalled = SensexStalledTrendEntryPolicy.Evaluate(persistentDirectionalEntry,
+                    priceBars, decision.Direction.Value, cashOpen, now, interval);
+                if (!stalled.Permitted)
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        stalled.Rejection!, decision.Confidence, stalled.Reasons, cancellationToken);
+                    return;
+                }
+
+                if (interval == 60 && decision.Strategy == DirectionalParticipationPolicy.SensexStrategy)
+                {
+                    // The original decision, not a specific strike or process-local
+                    // timer, owns the retry boundary across restarts and feed switches.
+                    var saved = await db.MarketStrategyAudits.AsNoTracking()
+                        .Where(a => a.Market == market.Code && a.UnderlyingInstrumentId == underlying.Id &&
+                            a.CandleTimeUtc >= sessionStartUtc && a.CandleTimeUtc <= latest.OpenTimeUtc &&
+                            a.Outcome == SensexContinuationEntryPolicy.Deferred)
+                        .OrderByDescending(a => a.CandleTimeUtc).Select(a => a.ReasonsJson)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    if (saved is not null && SensexContinuationEntryPolicy.BlocksRetry(
+                        JsonSerializer.Deserialize<SensexContinuationHold>(saved), decision.Strategy,
+                        decision.Direction.Value, priceBars))
+                    {
+                        await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                            SensexContinuationEntryPolicy.Waiting, decision.Confidence,
+                            ["Same-side Sensex continuation is waiting for a reclaim or a reset of the prior move."],
+                            cancellationToken);
+                        return;
+                    }
+                }
+
+                var lastOppositeExit = await (from priorPosition in db.MarketPaperPositions.AsNoTracking()
+                    join executionInstrument in db.Instruments.AsNoTracking()
+                        on priorPosition.ExecutionInstrumentId equals executionInstrument.Id
+                    where priorPosition.Market == market.Code && priorPosition.Status != "Active" &&
+                          priorPosition.ClosedAtUtc != null && priorPosition.ClosedAtUtc >= sessionStartUtc &&
+                          (decision.Direction == Direction.Buy
+                              ? executionInstrument.Type == InstrumentType.PutOption
+                              : executionInstrument.Type == InstrumentType.CallOption)
+                    orderby priorPosition.ClosedAtUtc descending
+                    select priorPosition.ClosedAtUtc).FirstOrDefaultAsync(cancellationToken);
+                var flipDecision = DirectionFlipCooldownPolicy.Evaluate(lastOppositeExit, now);
+                if (!flipDecision.Permitted)
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        "DirectionFlipCooldown", decision.Confidence, flipDecision.Reasons,
                         cancellationToken);
                     return;
                 }
             }
-
-            var lastOppositeExit = await (from priorPosition in db.MarketPaperPositions.AsNoTracking()
-                join executionInstrument in db.Instruments.AsNoTracking()
-                    on priorPosition.ExecutionInstrumentId equals executionInstrument.Id
-                where priorPosition.Market == market.Code && priorPosition.Status != "Active" &&
-                      priorPosition.ClosedAtUtc != null && priorPosition.ClosedAtUtc >= sessionStartUtc &&
-                      (decision.Direction == Direction.Buy
-                          ? executionInstrument.Type == InstrumentType.PutOption
-                          : executionInstrument.Type == InstrumentType.CallOption)
-                orderby priorPosition.ClosedAtUtc descending
-                select priorPosition.ClosedAtUtc).FirstOrDefaultAsync(cancellationToken);
-            var flipDecision = DirectionFlipCooldownPolicy.Evaluate(lastOppositeExit, now);
-            if (!flipDecision.Permitted)
+            else if (market == TradingMarketCatalog.NaturalGas)
             {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    "DirectionFlipCooldown", decision.Confidence, flipDecision.Reasons,
+                var entriesToday = await db.MarketPaperPositions.AsNoTracking().CountAsync(value =>
+                    value.Market == market.Code && value.OpenedAtUtc >= sessionStartUtc,
                     cancellationToken);
-                return;
-            }
-        }
-        else if (market == TradingMarketCatalog.NaturalGas)
-        {
-            var entriesToday = await db.MarketPaperPositions.AsNoTracking().CountAsync(value =>
-                value.Market == market.Code && value.OpenedAtUtc >= sessionStartUtc,
-                cancellationToken);
-            if (entriesToday >= NaturalGasMiniPositionPolicy.MaximumEntriesPerSession)
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "SessionEntryLimit",
-                    decision.Confidence, ["Natural Gas Mini session entry limit is reached."], cancellationToken);
-                return;
-            }
-            var reentryCutoff = now.AddMinutes(-NaturalGasMiniPositionPolicy.ReentryCooldownMinutes);
-            if (await db.MarketPaperPositions.AsNoTracking().AnyAsync(value =>
-                    value.Market == market.Code && value.OpenedAtUtc >= reentryCutoff,
-                    cancellationToken))
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "ReentryCooldown",
-                    decision.Confidence, ["Natural Gas Mini 90-minute re-entry cooldown is active."], cancellationToken);
-                return;
-            }
-        }
-
-        var preferredInTheMoneySteps = market == TradingMarketCatalog.Sensex && marketStateV2 is not null &&
-                                      ProfessionalTradeFramework.Map(marketStateV2) ==
-                                      ProfessionalTradeRegime.Directional ? 1 : 0;
-        var sensexExpiryRolled = market == TradingMarketCatalog.Sensex &&
-            await db.Instruments.AsNoTracking().AnyAsync(value => value.IsActive &&
-                value.Exchange == market.Exchange && value.TradingSymbol.StartsWith(market.ExecutionUnderlying) &&
-                value.ExpiryDate == today && (decision.Direction == Direction.Buy
-                    ? value.Type == InstrumentType.CallOption : value.Type == InstrumentType.PutOption), cancellationToken);
-        var execution = recovery?.Early?.Contract ?? recovery?.Contract ?? await SelectExecutionInstrumentAsync(db, market, decision.Direction.Value,
-            latest.Close, today, preferredInTheMoneySteps, cancellationToken);
-        if (execution is null)
-        {
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "InstrumentUnavailable",
-                decision.Confidence,
-                [sensexExpiryRolled
-                    ? "No eligible next-expiry Sensex option contract is synchronised."
-                    : "No eligible execution contract is synchronised."], cancellationToken);
-            return;
-        }
-        if (market == TradingMarketCatalog.Sensex)
-        {
-            var daysToExpiry = execution.ExpiryDate is { } expiry
-                ? Math.Max(0, expiry.DayNumber - today.DayNumber)
-                : -1;
-            var evidenceGate = SensexAdaptiveSetupPolicy.EvaluateEvidenceGate(
-                adaptiveSetup!, localTime, daysToExpiry, decision.Confidence,
-                rolledFromSameDayExpiry: sensexExpiryRolled);
-            if (!evidenceGate.Permitted && (!supplementalSensexEntry || decision.Strategy==SensexEntrySelectionPolicy.RepeatedTurn))
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    "EvidenceGateRejected", decision.Confidence,
-                    [$"Sensex evidence gate rejected a {daysToExpiry}-DTE entry at {localTime:HH:mm} IST.",
-                     .. evidenceGate.Reasons], cancellationToken);
-                return;
-            }
-        }
-        if (await db.MarketPaperPositions.AnyAsync(value => value.Market == market.Code &&
-                value.ExecutionInstrumentId == execution.Id && value.Status == "Active", cancellationToken))
-        {
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "DuplicateActiveContract",
-                decision.Confidence, ["An active position already uses the selected option contract."], cancellationToken);
-            return;
-        }
-
-        entryTimings[market.Code].Enter("OptionQuote");
-        var candidateAt = timeProvider.GetUtcNow();
-        SensexContinuationFeed.Fill? recoveryFill = null;
-        EntryQuoteAcquisition.Receipt entryQuote;
-        var window = recovery is { Plan.Stage: RecoveryStage.Signal, Early: null } ? null : OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, priceBars,
-            interval, latest.OpenTimeUtc.AddSeconds(interval));
-        var premiumTask = EntryPremiumResponse.ReadAsync(window, execution.GrowwSymbol, latest.Source,
-            gateway, timeProvider, recovery?.Plan.Start.AddMinutes(1) ?? entryOpportunity?.ExpiresAtUtc, cancellationToken);
-        if (recovery is { Plan.Stage: RecoveryStage.Signal } && handoff.Retry?.Fill == null)
-        {
-            entryTimings[market.Code].Enter("OptionDipSignal");
-            var trace = new SensexContinuationFeed.WatchTrace();
-            var signalTask = recovery.WatchSignalAsync(trace, cancellationToken);
-            await Task.WhenAll(signalTask, premiumTask);
-            entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
-            entryTimings[market.Code].Enter("OptionDipAudit");
-            var detail = trace.Describe(recovery.Plan, recovery.Engine);
-            if (recovery.Engine.AwaitingStrike is not { } selected)
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
-                    decision.Confidence, [$"{recovery.Contract.TradingSymbol}: {detail}"], cancellationToken);
-                return;
-            }
-            // Retain the fallback until the early offer passes the normal admission checks.
-            if (recoverySession is { } confirmedSession)
-                recoverySession = confirmedSession with { Generation = trace.Generation };
-            confirmedContract = recovery.Panel.Contracts[selected * recovery.Plan.Setup.Side];
-            if (recovery.Early is not { } early || await signalTask is not { } first ||
-                !early.Feed.Current(early.Panel, early.Binding, early.Plan, first, timeProvider.GetUtcNow()))
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoverySignalObserved",
-                    decision.Confidence, [recovery.Plan.Minute >= 344
-                        ? "No current first rebound; no deferred entry at cutoff."
-                        : $"{recovery.Contract.TradingSymbol}: rebound confirmed; evaluate strike {selected} next minute. No entry yet.", detail],
-                    cancellationToken);
-                return;
-            }
-            recovery = early;
-            recoveryFill = first;
-        }
-        if (recovery != null)
-        {
-            entryTimings[market.Code].Enter("OptionDipRecovery");
-            var trace = new SensexContinuationFeed.WatchTrace();
-            // This offer is from the independent option socket, not either cash
-            // route. Never refresh its timestamp or infer a fill on a new book.
-            if (recoveryFill == null && handoff.Retry?.Fill is { } offer && recovery.Feed.Current(recovery.Panel,
-                recovery.Binding, recovery.Plan, offer, timeProvider.GetUtcNow()))
-            {
-                recovery.Engine.Cancel();
-                recoveryFill = offer;
-            }
-            else if (recoveryFill == null && handoff.Retry?.Watch?.BeforeSignal == null)
-            {
-                // Observe the crossing while loading the closed premium bars.
-                // Both checks must finish under the original quote deadline.
-                var watchTask = recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
-                    recovery.Engine, recovery.Plan, cancellationToken, trace);
-                await Task.WhenAll(watchTask, premiumTask);
-                recoveryFill = await watchTask;
-            }
-            await premiumTask;
-            entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
-            entryTimings[market.Code].Enter("OptionRecoveryValidation");
-            if (recoveryFill == null)
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
-                    decision.Confidence, [$"{execution.TradingSymbol}: {trace.Describe(recovery.Plan, recovery.Engine)}"],
-                    cancellationToken);
-                return;
-            }
-            entryQuote = new(recoveryFill.Tick.Quote, recoveryFill.Tick.Received, false);
-        }
-        else
-        {
-            var quoteTask = ReadEntryQuoteAsync(market, execution.TradingSymbol, entryOpportunity, latest.Source, cancellationToken);
-            await Task.WhenAll(quoteTask, premiumTask);
-            entryQuote = await quoteTask;
-        }
-        var premiumResponse = await premiumTask;
-        var quote = entryQuote.Quote;
-        var quoteReceivedAt = entryQuote.ReceivedAtUtc;
-        async Task RecheckRouteAsync(RecoveryWatch watch, SensexContinuationFeed.Fill fill)
-        {
-            var retry = (watch.Confirmation != null || watch.BeforeSignal != null) && watch.Panel.Generation == fill.Generation &&
-                handoff.Request(watch.Plan.Start, new(watch, fill));
-            if (retry)
-            {
-                if (watch.Confirmation != null)
+                if (entriesToday >= NaturalGasMiniPositionPolicy.MaximumEntriesPerSession)
                 {
-                    recoveryEngine = watch.Confirmation;
-                    confirmedContract = watch.Binding;
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "SessionEntryLimit",
+                        decision.Confidence, ["Natural Gas Mini session entry limit is reached."], cancellationToken);
+                    return;
                 }
-                lastEvaluated.TryRemove(market.Code, out _);
+                var reentryCutoff = now.AddMinutes(-NaturalGasMiniPositionPolicy.ReentryCooldownMinutes);
+                if (await db.MarketPaperPositions.AsNoTracking().AnyAsync(value =>
+                        value.Market == market.Code && value.OpenedAtUtc >= reentryCutoff,
+                        cancellationToken))
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "ReentryCooldown",
+                        decision.Confidence, ["Natural Gas Mini 90-minute re-entry cooldown is active."], cancellationToken);
+                    return;
+                }
             }
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                retry ? "RecoveryFeedRecheck" : "RecoveryExpired", decision.Confidence,
-                [retry ? "Cash route changed; rechecking the same option confirmation on fresh inputs." :
-                    "No further same-minute recheck permitted after route change."], cancellationToken);
-        }
-        if (recovery != null && recoveryFill != null && RecoveryRouteChanged())
-        {
-            await RecheckRouteAsync(recovery, recoveryFill);
-            return;
-        }
-        if (recovery == null && PaperDataSource.Of(gateway, market.Code) != latest.Source)
-        {
-            lastEvaluated.TryRemove(market.Code, out _);
-            throw new GrowwApiException("Paper provider changed; refresh the setup from the new candle stream.", "PAPER_SOURCE_CHANGED");
-        }
-        var signalAt = recoveryFill?.Tick.Received ?? candidateAt;
-        entryTimings[market.Code].Enter("EntryExposure");
-        var entry = market.ExecuteOptions ? quote.OfferPrice ?? quote.LastPrice : quote.LastPrice;
-        if (entry <= 0)
-        {
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "OptionQuoteUnavailable",
-                decision.Confidence, [$"No positive entry quote for {execution.TradingSymbol}."], cancellationToken);
-            return;
-        }
-        var tick = execution.TickSize > 0
-            ? InstrumentPriceIncrement.FromGrowwInstrumentMaster(execution.TickSize)
-            : 0.05m;
-        var executionDirection = market.ExecuteOptions ? Direction.Buy : decision.Direction.Value;
-        decimal stop;
-        decimal target;
-        int quantity;
-        if (market == TradingMarketCatalog.NaturalGas)
-        {
-            if (!NaturalGasMiniPositionPolicy.IsSupportedContract(execution.LotSize))
+
+            var preferredInTheMoneySteps = market == TradingMarketCatalog.Sensex && marketStateV2 is not null &&
+                                          ProfessionalTradeFramework.Map(marketStateV2) ==
+                                          ProfessionalTradeRegime.Directional ? 1 : 0;
+            var sensexExpiryRolled = market == TradingMarketCatalog.Sensex &&
+                await db.Instruments.AsNoTracking().AnyAsync(value => value.IsActive &&
+                    value.Exchange == market.Exchange && value.TradingSymbol.StartsWith(market.ExecutionUnderlying) &&
+                    value.ExpiryDate == today && (decision.Direction == Direction.Buy
+                        ? value.Type == InstrumentType.CallOption : value.Type == InstrumentType.PutOption), cancellationToken);
+            var execution = recovery?.Early?.Contract ?? recovery?.Contract ?? await SelectExecutionInstrumentAsync(db, market, decision.Direction.Value,
+                latest.Close, today, preferredInTheMoneySteps, cancellationToken);
+            if (execution is null)
             {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "ContractRejected",
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "InstrumentUnavailable",
                     decision.Confidence,
-                    [$"Natural Gas Mini lot size is {execution.LotSize}; expected official lot size " +
-                     $"{NaturalGasMiniPositionPolicy.ExpectedLotSize}. No call was issued."],
-                    cancellationToken);
+                    [sensexExpiryRolled
+                        ? "No eligible next-expiry Sensex option contract is synchronised."
+                        : "No eligible execution contract is synchronised."], cancellationToken);
                 return;
             }
-            var recent = candles.TakeLast(12).ToArray();
-            var atr = AverageTrueRange(recent);
-            var structuralStop = executionDirection == Direction.Buy
-                ? RoundToTick(recent.Min(value => value.Low) - atr * 0.25m, tick)
-                : RoundToTick(recent.Max(value => value.High) + atr * 0.25m, tick);
-            stop = RoundToTick(NaturalGasMiniPositionPolicy.WidenStop(
-                executionDirection, entry, structuralStop, atr), tick);
-            var structuralRisk = Math.Abs(entry - stop);
-            target = RoundToTick(executionDirection == Direction.Buy
-                ? entry + structuralRisk * NaturalGasMiniPositionPolicy.TargetRiskMultiple
-                : entry - structuralRisk * NaturalGasMiniPositionPolicy.TargetRiskMultiple, tick);
-            quantity = NaturalGasMiniPositionPolicy.FixedQuantity;
-            if (!PaperPriceGeometryPolicy.IsValid(executionDirection, entry, stop, target))
+            if (market == TradingMarketCatalog.Sensex)
             {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "InvalidPriceGeometry",
-                    decision.Confidence,
-                    [$"Rejected {executionDirection} call because entry {entry}, stop {stop}, and target {target} are not directionally valid."],
-                    cancellationToken);
+                var daysToExpiry = execution.ExpiryDate is { } expiry
+                    ? Math.Max(0, expiry.DayNumber - today.DayNumber)
+                    : -1;
+                var evidenceGate = SensexAdaptiveSetupPolicy.EvaluateEvidenceGate(
+                    adaptiveSetup!, localTime, daysToExpiry, decision.Confidence,
+                    rolledFromSameDayExpiry: sensexExpiryRolled);
+                if (!evidenceGate.Permitted && (!supplementalSensexEntry || interval == 60 && recovery == null || decision.Strategy==SensexEntrySelectionPolicy.RepeatedTurn))
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        "EvidenceGateRejected", decision.Confidence,
+                        [$"Sensex evidence gate rejected a {daysToExpiry}-DTE entry at {localTime:HH:mm} IST.",
+                         .. evidenceGate.Reasons], cancellationToken);
+                    return;
+                }
+            }
+            if (await db.MarketPaperPositions.AnyAsync(value => value.Market == market.Code &&
+                    value.ExecutionInstrumentId == execution.Id && value.Status == "Active", cancellationToken))
+            {
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "DuplicateActiveContract",
+                    decision.Confidence, ["An active position already uses the selected option contract."], cancellationToken);
                 return;
             }
-        }
-        else
-        {
-            (stop, target) = SensexOptionAdmissionPolicy.ProtectivePrices(
-                entry, options.Value.OptionStopLossPercent, tick);
-            var configuredLots = lotConfiguration.ForMarket(market.Code);
-            quantity = checked(execution.LotSize * configuredLots);
-        }
-        ProfessionalTradePlan? professionalPlan = null;
-        if (market == TradingMarketCatalog.Sensex && marketStateV2 is not null)
-        {
-            var daysToExpiry = execution.ExpiryDate is { } planExpiry
-                ? Math.Max(0, planExpiry.DayNumber - today.DayNumber) : 10;
-            var correlatedNiftyExposure = await HasActiveNiftyExposureAsync(db,
-                decision.Direction.Value, sessionStartUtc, cancellationToken);
-            var professionalContext = new ProfessionalTradeAssessmentInput(
-                market.Code, persistentDirectionalEntry ? ProfessionalTradeRegime.Directional :
-                    ProfessionalTradeFramework.Map(marketStateV2), decision.Confidence,
-                sensexRelativeVolume, adaptiveSetup?.RoomToOpposingLevelAtr, null, null, null,
-                daysToExpiry, null, null,
-                0m,
-                correlatedNiftyExposure, 0,
-                supplementalSensexEntry || adaptiveSetup?.Setup == "ContinuationOrRetest");
-            professionalPlan = SensexOptionAdmissionPolicy.Evaluate(new(quote,
-                options.Value.OptionStopLossPercent, tick, execution.LotSize, professionalContext)).Plan;
-            if (professionalPlan is not { Permitted: true })
+
+            entryTimings[market.Code].Enter("OptionQuote");
+            var candidateAt = timeProvider.GetUtcNow();
+            SensexContinuationFeed.Fill? recoveryFill = null;
+            EntryQuoteAcquisition.Receipt entryQuote;
+            var window = recovery is { Plan.Stage: RecoveryStage.Signal, Early: null } ? null : OptionPremiumResponsePolicy.Prepare(market.Code, execution.Type, priceBars,
+                interval, latest.OpenTimeUtc.AddSeconds(interval));
+            var premiumTask = EntryPremiumResponse.ReadAsync(window, execution.GrowwSymbol, latest.Source,
+                gateway, timeProvider, recovery?.Plan.Start.AddMinutes(1) ?? entryOpportunity?.ExpiresAtUtc, cancellationToken);
+            if (recovery is { Plan.Stage: RecoveryStage.Signal } && handoff.Retry?.Fill == null)
             {
+                entryTimings[market.Code].Enter("OptionDipSignal");
+                var trace = new SensexContinuationFeed.WatchTrace();
+                var signalTask = recovery.WatchSignalAsync(trace, cancellationToken);
+                await Task.WhenAll(signalTask, premiumTask);
+                entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
+                entryTimings[market.Code].Enter("OptionDipAudit");
+                var detail = trace.Describe(recovery.Plan, recovery.Engine);
+                if (recovery.Engine.AwaitingStrike is not { } selected)
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
+                        decision.Confidence, [$"{recovery.Contract.TradingSymbol}: {detail}"], cancellationToken);
+                    return;
+                }
+                // Retain the fallback until the early offer passes the normal admission checks.
+                if (recoverySession is { } confirmedSession)
+                    recoverySession = confirmedSession with { Generation = trace.Generation };
+                confirmedContract = recovery.Panel.Contracts[selected * recovery.Plan.Setup.Side];
+                if (recovery.Early is not { } early || await signalTask is not { } first ||
+                    !early.Feed.Current(early.Panel, early.Binding, early.Plan, first, timeProvider.GetUtcNow()))
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoverySignalObserved",
+                        decision.Confidence, [recovery.Plan.Minute >= 344
+                            ? "No current first rebound; no deferred entry at cutoff."
+                            : $"{recovery.Contract.TradingSymbol}: rebound confirmed; evaluate strike {selected} next minute. No entry yet.", detail],
+                        cancellationToken);
+                    return;
+                }
+                recovery = early;
+                recoveryFill = first;
+            }
+            if (recovery != null)
+            {
+                entryTimings[market.Code].Enter("OptionDipRecovery");
+                var trace = new SensexContinuationFeed.WatchTrace();
+                // This offer is from the independent option socket, not either cash
+                // route. Never refresh its timestamp or infer a fill on a new book.
+                if (recoveryFill == null && handoff.Retry?.Fill is { } offer && recovery.Feed.Current(recovery.Panel,
+                    recovery.Binding, recovery.Plan, offer, timeProvider.GetUtcNow()))
+                {
+                    recovery.Engine.Cancel();
+                    recoveryFill = offer;
+                }
+                else if (recoveryFill == null && handoff.Retry?.Watch?.BeforeSignal == null)
+                {
+                    // Observe the crossing while loading the closed premium bars.
+                    // Both checks must finish under the original quote deadline.
+                    var watchTask = recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
+                        recovery.Engine, recovery.Plan, cancellationToken, trace);
+                    await Task.WhenAll(watchTask, premiumTask);
+                    recoveryFill = await watchTask;
+                }
+                await premiumTask;
+                entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
+                entryTimings[market.Code].Enter("OptionRecoveryValidation");
+                if (recoveryFill == null)
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryNotFilled",
+                        decision.Confidence, [$"{execution.TradingSymbol}: {trace.Describe(recovery.Plan, recovery.Engine)}"],
+                        cancellationToken);
+                    return;
+                }
+                entryQuote = new(recoveryFill.Tick.Quote, recoveryFill.Tick.Received, false);
+            }
+            else
+            {
+                var quoteTask = ReadEntryQuoteAsync(market, execution.TradingSymbol, entryOpportunity, latest.Source, cancellationToken);
+                await Task.WhenAll(quoteTask, premiumTask);
+                entryQuote = await quoteTask;
+            }
+            var premiumResponse = await premiumTask;
+            var quote = entryQuote.Quote;
+            var quoteReceivedAt = entryQuote.ReceivedAtUtc;
+            async Task RecheckRouteAsync(RecoveryWatch watch, SensexContinuationFeed.Fill fill)
+            {
+                var retry = (watch.Confirmation != null || watch.BeforeSignal != null) && watch.Panel.Generation == fill.Generation &&
+                    handoff.Request(watch.Plan.Start, new(watch, fill));
+                if (retry)
+                {
+                    if (watch.Confirmation != null)
+                    {
+                        recoveryEngine = watch.Confirmation;
+                        confirmedContract = watch.Binding;
+                    }
+                    lastEvaluated.TryRemove(market.Code, out _);
+                }
                 await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                    "ProfessionalPlanRejected", decision.Confidence,
-                    professionalPlan?.Reasons ?? ["Invalid Sensex option admission inputs."], cancellationToken);
-                return;
+                    retry ? "RecoveryFeedRecheck" : "RecoveryExpired", decision.Confidence,
+                    [retry ? "Cash route changed; rechecking the same option confirmation on fresh inputs." :
+                        "No further same-minute recheck permitted after route change."], cancellationToken);
             }
-            // The saved lot count is a ceiling; the common cost-inclusive budget
-            // determines whole lots after admission.
-        }
-        if (premiumResponse is { Reject: true })
-        {
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
-                OptionPremiumResponsePolicy.Rejection, decision.Confidence,
-                [premiumResponse.Reason(execution.TradingSymbol)], cancellationToken);
-            return;
-        }
-        OptionRiskBudgetDecision? riskBudget = null;
-        if (market.ExecuteOptions)
-        {
-            riskBudget = OptionRiskBudgetPolicy.Size(entry, stop, execution.LotSize,
-                lotConfiguration.ForMarket(market.Code), market.Exchange);
-            quantity = riskBudget.Quantity;
-            if (quantity == 0)
-            {
-                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RiskBudgetRejected",
-                    decision.Confidence, ["Selected lots or option stop geometry are invalid."], cancellationToken);
-                return;
-            }
-        }
-        var approvedAt = timeProvider.GetUtcNow();
-        SensexReasoningSnapshot? reasoning = null;
-        if (market == TradingMarketCatalog.Sensex)
-        {
-            if (interval == 60 && SensexContinuationEntryPolicy.Assess(decision.Strategy,
-                decision.Direction.Value, priceBars, quote.BidPrice, quote.OfferPrice, stop, quantity) is { } hold)
-            {
-                db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id, latest.OpenTimeUtc,
-                    SensexContinuationEntryPolicy.Deferred, decision.Confidence, JsonSerializer.Serialize(hold)));
-                await db.SaveChangesAsync(cancellationToken);
-                return;
-            }
-            var recentCutoff = now.AddMinutes(-60);
-            var sameSide = await (from p in db.MarketPaperPositions.AsNoTracking()
-                join i in db.Instruments.AsNoTracking() on p.ExecutionInstrumentId equals i.Id
-                where p.Market == market.Code && i.Type == execution.Type &&
-                    (p.Status == "Active" || p.ClosedAtUtc >= recentCutoff)
-                select new { p.Status, p.RealisedPnl }).ToListAsync(cancellationToken);
-            var charges = PaperTradingCostModel.CalculateOptionCharges([
-                new(PaperOptionTransactionSide.Buy, entry, quantity),
-                new(PaperOptionTransactionSide.Sell, target, quantity)], market.Exchange).Total;
-            decimal? quoteAge = GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) is { } sourceAt
-                ? (decimal)(timeProvider.GetUtcNow() - sourceAt).TotalSeconds : null;
-            reasoning = SensexTradeReasoning.Assess(candles.Select(x => new StrategyPriceBar(
-                    x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray(), decision.Direction.Value,
-                AverageTrueRange(candles.TakeLast(15).ToArray()), entry, stop, target, quantity,
-                quote.BidPrice, quote.OfferPrice, quoteAge, charges,
-                sameSide.Count(x => x.Status == "Active"),
-                sameSide.Count(x => x.Status != "Active" && x.RealisedPnl < 0));
-        }
-        entryTimings[market.Code].Enter("EntryRevalidation");
-        var recordedStrategy = decision.Strategy;
-        if(entryOpportunity is {} intent && !await OpportunityStillValidAsync(db,market,underlying,latest,intent,priceBars,cancellationToken))
-        {
-            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
-                ["The same entry attempt expired or lost its approved price area."],cancellationToken);
-            return;
-        }
-        var breakout = market == TradingMarketCatalog.Sensex
-            ? SensexBreakoutAtFill.Freeze(recordedStrategy, decision.Direction.Value, priceBars, interval) : null;
-        var spotSample = breakout is not null ? new SensexFillSpotSample(protectionQuotes?.SensexSpot) : null;
-        // A rebound watch can outlive the initial controls snapshot. Re-read
-        // the same global switch before creating a position or waking the mirror.
-        if (recovery == null && market == TradingMarketCatalog.Sensex &&
-            await EfPaperKillSwitchService.ActiveAsync(db, cancellationToken))
-        {
-            recoveryEngine?.Cancel();
-            confirmedContract = null;
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "PaperKillSwitch",
-                decision.Confidence, ["Paper kill switch activated before entry."], cancellationToken);
-            return;
-        }
-        if (recovery != null && (recoveryFill == null ||
-            !await CanCommitRecoveryAsync(db, recovery, recoveryFill, lotConfiguration.SensexLots,
-                scope.ServiceProvider, cancellationToken)))
-        {
-            if (recoveryFill != null && RecoveryRouteChanged(recovery))
+            if (recovery != null && recoveryFill != null && RecoveryRouteChanged())
             {
                 await RecheckRouteAsync(recovery, recoveryFill);
                 return;
             }
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryExpired",
-                decision.Confidence, ["Quote, session, position, provider or risk state changed before entry."], cancellationToken);
-            return;
-        }
-        var filledAt = timeProvider.GetUtcNow();
-        if(entryOpportunity is {} opportunityExpiry && filledAt>opportunityExpiry.ExpiresAtUtc)
-        {
-            await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
-                ["The entry deadline passed during input persistence."],cancellationToken);
-            return;
-        }
-        if (breakout?.Lost(spotSample?.Quote, filledAt) == true)
-        {
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "ResumptionBreakLostBeforeEntry",
-                decision.Confidence, [$"Fresh Sensex spot {spotSample!.Quote!.LastPrice} lost the breakout level {breakout.Level} and signal candle boundary {breakout.CandleBoundary} before entry."], cancellationToken);
-            return;
-        }
-        if (filledAt - quoteReceivedAt > TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds))
-        {
-            lastEvaluated.TryRemove(market.Code,out _);
-            await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "EntryQuoteExpired",
-                decision.Confidence, ["Entry processing outlived the quote freshness limit; re-evaluate on the next candle."], cancellationToken);
-            return;
-        }
-        var position = new MarketPaperPosition(Guid.NewGuid(), market.Code, underlying.Id,
-            execution.Id, market == TradingMarketCatalog.NaturalGas
-                ? $"Manual execution alert · {decision.Strategy}" : recordedStrategy,
-            executionDirection, quantity, entry, stop, target, filledAt)
-        {
-            EntryConfidenceJson = market == TradingMarketCatalog.Sensex
-                ? EntryConfidenceReview.Intraday(market.Code, filledAt, latest.OpenTimeUtc.AddSeconds(interval),
-                    decision.Direction.Value, entryStructure, marketStateV2, premiumResponse,
-                    entry, stop, target, quantity, quote.BidPrice, quote.OfferPrice, adaptiveSetup?.RoomToOpposingLevelAtr).ToJson()
-                : null
-        };
-        if (recovery?.Plan.FirstRebound == true)
-        {
-            recoveryEngine?.Cancel();
-            confirmedContract = null;
-        }
-        db.MarketPaperPositions.Add(position);
-        db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id, latest.OpenTimeUtc,
-            "PaperPositionOpened",
-            decision.Confidence, JsonSerializer.Serialize(new
+            if (recovery == null && PaperDataSource.Of(gateway, market.Code) != latest.Source)
             {
-                positionId = position.Id,
-                strategy = decision.Strategy,
-                entryClock = new { candleClose = latest.OpenTimeUtc.AddSeconds(interval), signalAt,
-                    approvedAt, paperAt = filledAt, receivedAtUtc = quoteReceivedAt, confirmedTickAt = recoveryFill?.Intent.At },
-                reasoning, professionalPlan, riskBudget, premiumResponse,
-                entryReview = market == TradingMarketCatalog.Sensex ? new {
-                    setup = recordedStrategy, regime = marketStateV2?.State.ToString(),
-                    configuredLots = lotConfiguration.ForMarket(market.Code), lotSize = execution.LotSize,
-                    approvedUnits = riskBudget?.Quantity, plannedRisk = riskBudget?.PlannedLoss,
-                    advisoryFraction = professionalPlan?.QuantityFraction } : null,
-                appliedExitPlan = ProfessionalExitPolicy.For(MarketOptionPositionPolicy.Regime(recordedStrategy)),
-                professionalPlanIsAdmissionAdvisory = true,
-                adaptiveSetup,
-                supplementalSensexEntry,
-                liveMirrorCandidate = market == TradingMarketCatalog.Sensex && stop > .05m,
-                underlyingDirection = decision.Direction.ToString(),
-                quoteSnapshot = market == TradingMarketCatalog.Sensex ? quote : null,
-                direction = executionDirection.ToString(),
-                confidence = decision.Confidence,
-                entry,
-                initialStop = stop,
-                target,
-                quantity,
-                execution = execution.TradingSymbol,
-                timing = market == TradingMarketCatalog.Sensex
-                    ? SensexTimingResearch.Observe(candles.Select(x => new StrategyPriceBar(
+                lastEvaluated.TryRemove(market.Code, out _);
+                throw new GrowwApiException("Paper provider changed; refresh the setup from the new candle stream.", "PAPER_SOURCE_CHANGED");
+            }
+            var signalAt = recoveryFill?.Tick.Received ?? candidateAt;
+            entryTimings[market.Code].Enter("EntryExposure");
+            var entry = market.ExecuteOptions ? quote.OfferPrice ?? quote.LastPrice : quote.LastPrice;
+            if (entry <= 0)
+            {
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "OptionQuoteUnavailable",
+                    decision.Confidence, [$"No positive entry quote for {execution.TradingSymbol}."], cancellationToken);
+                return;
+            }
+            var tick = execution.TickSize > 0
+                ? InstrumentPriceIncrement.FromGrowwInstrumentMaster(execution.TickSize)
+                : 0.05m;
+            var executionDirection = market.ExecuteOptions ? Direction.Buy : decision.Direction.Value;
+            decimal stop;
+            decimal target;
+            int quantity;
+            if (market == TradingMarketCatalog.NaturalGas)
+            {
+                if (!NaturalGasMiniPositionPolicy.IsSupportedContract(execution.LotSize))
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "ContractRejected",
+                        decision.Confidence,
+                        [$"Natural Gas Mini lot size is {execution.LotSize}; expected official lot size " +
+                         $"{NaturalGasMiniPositionPolicy.ExpectedLotSize}. No call was issued."],
+                        cancellationToken);
+                    return;
+                }
+                var recent = candles.TakeLast(12).ToArray();
+                var atr = AverageTrueRange(recent);
+                var structuralStop = executionDirection == Direction.Buy
+                    ? RoundToTick(recent.Min(value => value.Low) - atr * 0.25m, tick)
+                    : RoundToTick(recent.Max(value => value.High) + atr * 0.25m, tick);
+                stop = RoundToTick(NaturalGasMiniPositionPolicy.WidenStop(
+                    executionDirection, entry, structuralStop, atr), tick);
+                var structuralRisk = Math.Abs(entry - stop);
+                target = RoundToTick(executionDirection == Direction.Buy
+                    ? entry + structuralRisk * NaturalGasMiniPositionPolicy.TargetRiskMultiple
+                    : entry - structuralRisk * NaturalGasMiniPositionPolicy.TargetRiskMultiple, tick);
+                quantity = NaturalGasMiniPositionPolicy.FixedQuantity;
+                if (!PaperPriceGeometryPolicy.IsValid(executionDirection, entry, stop, target))
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "InvalidPriceGeometry",
+                        decision.Confidence,
+                        [$"Rejected {executionDirection} call because entry {entry}, stop {stop}, and target {target} are not directionally valid."],
+                        cancellationToken);
+                    return;
+                }
+            }
+            else
+            {
+                (stop, target) = SensexOptionAdmissionPolicy.ProtectivePrices(
+                    entry, options.Value.OptionStopLossPercent, tick);
+                var configuredLots = lotConfiguration.ForMarket(market.Code);
+                quantity = checked(execution.LotSize * configuredLots);
+            }
+            ProfessionalTradePlan? professionalPlan = null;
+            if (market == TradingMarketCatalog.Sensex && marketStateV2 is not null)
+            {
+                var daysToExpiry = execution.ExpiryDate is { } planExpiry
+                    ? Math.Max(0, planExpiry.DayNumber - today.DayNumber) : 10;
+                var correlatedNiftyExposure = await HasActiveNiftyExposureAsync(db,
+                    decision.Direction.Value, sessionStartUtc, cancellationToken);
+                var professionalContext = new ProfessionalTradeAssessmentInput(
+                    market.Code, persistentDirectionalEntry ? ProfessionalTradeRegime.Directional :
+                        ProfessionalTradeFramework.Map(marketStateV2), decision.Confidence,
+                    sensexRelativeVolume, adaptiveSetup?.RoomToOpposingLevelAtr, null, null, null,
+                    daysToExpiry, null, null,
+                    0m,
+                    correlatedNiftyExposure, 0,
+                    supplementalSensexEntry || adaptiveSetup?.Setup == "ContinuationOrRetest");
+                professionalPlan = SensexOptionAdmissionPolicy.Evaluate(new(quote,
+                    options.Value.OptionStopLossPercent, tick, execution.LotSize, professionalContext)).Plan;
+                if (professionalPlan is not { Permitted: true })
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                        "ProfessionalPlanRejected", decision.Confidence,
+                        professionalPlan?.Reasons ?? ["Invalid Sensex option admission inputs."], cancellationToken);
+                    return;
+                }
+                // The saved lot count is a ceiling; the common cost-inclusive budget
+                // determines whole lots after admission.
+            }
+            if (premiumResponse is { Reject: true })
+            {
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc,
+                    OptionPremiumResponsePolicy.Rejection, decision.Confidence,
+                    [premiumResponse.Reason(execution.TradingSymbol)], cancellationToken);
+                return;
+            }
+            OptionRiskBudgetDecision? riskBudget = null;
+            if (market.ExecuteOptions)
+            {
+                riskBudget = OptionRiskBudgetPolicy.Size(entry, stop, execution.LotSize,
+                    lotConfiguration.ForMarket(market.Code), market.Exchange);
+                quantity = riskBudget.Quantity;
+                if (quantity == 0)
+                {
+                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RiskBudgetRejected",
+                        decision.Confidence, ["Selected lots or option stop geometry are invalid."], cancellationToken);
+                    return;
+                }
+            }
+            var approvedAt = timeProvider.GetUtcNow();
+            SensexReasoningSnapshot? reasoning = null;
+            if (market == TradingMarketCatalog.Sensex)
+            {
+                if (interval == 60 && SensexContinuationEntryPolicy.Assess(decision.Strategy,
+                    decision.Direction.Value, priceBars, quote.BidPrice, quote.OfferPrice, stop, quantity) is { } hold)
+                {
+                    db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id, latest.OpenTimeUtc,
+                        SensexContinuationEntryPolicy.Deferred, decision.Confidence, JsonSerializer.Serialize(hold)));
+                    await db.SaveChangesAsync(cancellationToken);
+                    return;
+                }
+                var recentCutoff = now.AddMinutes(-60);
+                var sameSide = await (from p in db.MarketPaperPositions.AsNoTracking()
+                    join i in db.Instruments.AsNoTracking() on p.ExecutionInstrumentId equals i.Id
+                    where p.Market == market.Code && i.Type == execution.Type &&
+                        (p.Status == "Active" || p.ClosedAtUtc >= recentCutoff)
+                    select new { p.Status, p.RealisedPnl }).ToListAsync(cancellationToken);
+                var charges = PaperTradingCostModel.CalculateOptionCharges([
+                    new(PaperOptionTransactionSide.Buy, entry, quantity),
+                    new(PaperOptionTransactionSide.Sell, target, quantity)], market.Exchange).Total;
+                decimal? quoteAge = GrowwQuoteTimestamp.ToUtc(quote.LastTradeTimeEpochMilliseconds) is { } sourceAt
+                    ? (decimal)(timeProvider.GetUtcNow() - sourceAt).TotalSeconds : null;
+                reasoning = SensexTradeReasoning.Assess(candles.Select(x => new StrategyPriceBar(
                         x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray(), decision.Direction.Value,
-                        AverageTrueRange(candles.TakeLast(15).ToArray()), timeProvider.GetUtcNow(), interval)
-                    : null,
-                evaluationStartedAtUtc = now,
-                quoteReceivedAtUtc = quoteReceivedAt,
-                paperEntryRecordedAtUtc = filledAt,
-                reasons = decision.Reasons, opportunity=entryOpportunity, recovery = recoveryFill?.Intent
-            })));
-        if (market == TradingMarketCatalog.Sensex)
-        {
-            db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
-                latest.OpenTimeUtc, "TradeResearchLink:v2", decision.Confidence,
-                JsonSerializer.Serialize(new
+                    AverageTrueRange(candles.TakeLast(15).ToArray()), entry, stop, target, quantity,
+                    quote.BidPrice, quote.OfferPrice, quoteAge, charges,
+                    sameSide.Count(x => x.Status == "Active"),
+                    sameSide.Count(x => x.Status != "Active" && x.RealisedPnl < 0));
+            }
+            entryTimings[market.Code].Enter("EntryRevalidation");
+            var recordedStrategy = decision.Strategy;
+            if(entryOpportunity is {} intent && !await OpportunityStillValidAsync(db,market,underlying,latest,intent,priceBars,cancellationToken))
+            {
+                await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
+                    ["The same entry attempt expired or lost its approved price area."],cancellationToken);
+                return;
+            }
+            var breakout = market == TradingMarketCatalog.Sensex
+                ? SensexBreakoutAtFill.Freeze(recordedStrategy, decision.Direction.Value, priceBars, interval) : null;
+            var spotSample = breakout is not null ? new SensexFillSpotSample(protectionQuotes?.SensexSpot) : null;
+            // A rebound watch can outlive the initial controls snapshot. Re-read
+            // the same global switch before creating a position or waking the mirror.
+            if (recovery == null && market == TradingMarketCatalog.Sensex &&
+                await EfPaperKillSwitchService.ActiveAsync(db, cancellationToken))
+            {
+                recoveryEngine?.Cancel();
+                confirmedContract = null;
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "PaperKillSwitch",
+                    decision.Confidence, ["Paper kill switch activated before entry."], cancellationToken);
+                return;
+            }
+            if (recovery != null && (recoveryFill == null ||
+                !await CanCommitRecoveryAsync(db, recovery, recoveryFill, lotConfiguration.SensexLots,
+                    scope.ServiceProvider, cancellationToken)))
+            {
+                if (recoveryFill != null && RecoveryRouteChanged(recovery))
+                {
+                    await RecheckRouteAsync(recovery, recoveryFill);
+                    return;
+                }
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryExpired",
+                    decision.Confidence, ["Quote, session, position, provider or risk state changed before entry."], cancellationToken);
+                return;
+            }
+            if (market == TradingMarketCatalog.Sensex && recovery == null &&
+                await db.MarketPaperPositions.AsNoTracking().AnyAsync(p => p.Market == market.Code &&
+                    p.ExecutionInstrumentId == execution.Id && (p.Status == "Active" ||
+                        p.OpenedAtUtc >= latest.OpenTimeUtc.AddSeconds(interval)), cancellationToken))
+            {
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "DuplicateActiveContract",
+                    decision.Confidence, ["The selected contract was already taken."], cancellationToken);
+                return;
+            }
+            var filledAt = timeProvider.GetUtcNow();
+            if(entryOpportunity is {} opportunityExpiry && filledAt>opportunityExpiry.ExpiresAtUtc)
+            {
+                await AddAuditAsync(db,market,underlying.Id,latest.OpenTimeUtc,"OpportunityExpired",decision.Confidence,
+                    ["The entry deadline passed during input persistence."],cancellationToken);
+                return;
+            }
+            if (breakout?.Lost(spotSample?.Quote, filledAt) == true)
+            {
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "ResumptionBreakLostBeforeEntry",
+                    decision.Confidence, [$"Fresh Sensex spot {spotSample!.Quote!.LastPrice} lost the breakout level {breakout.Level} and signal candle boundary {breakout.CandleBoundary} before entry."], cancellationToken);
+                return;
+            }
+            if (filledAt - quoteReceivedAt > TimeSpan.FromSeconds(marketOptions.Value.MaximumAgeSeconds))
+            {
+                lastEvaluated.TryRemove(market.Code,out _);
+                await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "EntryQuoteExpired",
+                    decision.Confidence, ["Entry processing outlived the quote freshness limit; re-evaluate on the next candle."], cancellationToken);
+                return;
+            }
+            var position = new MarketPaperPosition(Guid.NewGuid(), market.Code, underlying.Id,
+                execution.Id, market == TradingMarketCatalog.NaturalGas
+                    ? $"Manual execution alert · {decision.Strategy}" : recordedStrategy,
+                executionDirection, quantity, entry, stop, target, filledAt)
+            {
+                EntryConfidenceJson = market == TradingMarketCatalog.Sensex
+                    ? EntryConfidenceReview.Intraday(market.Code, filledAt, latest.OpenTimeUtc.AddSeconds(interval),
+                        decision.Direction.Value, entryStructure, marketStateV2, premiumResponse,
+                        entry, stop, target, quantity, quote.BidPrice, quote.OfferPrice, adaptiveSetup?.RoomToOpposingLevelAtr).ToJson()
+                    : null
+            };
+            if (recovery?.Plan.FirstRebound == true)
+            {
+                recoveryEngine?.Cancel();
+                confirmedContract = null;
+            }
+            db.MarketPaperPositions.Add(position);
+            db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id, latest.OpenTimeUtc,
+                "PaperPositionOpened",
+                decision.Confidence, JsonSerializer.Serialize(new
                 {
                     positionId = position.Id,
-                    decisionCandleTimeUtc = latest.OpenTimeUtc,
-                    executionInstrumentId = execution.Id,
-                    execution = execution.TradingSymbol,
+                    strategy = decision.Strategy,
+                    entryClock = new { candleClose = latest.OpenTimeUtc.AddSeconds(interval), signalAt,
+                        approvedAt, paperAt = filledAt, receivedAtUtc = quoteReceivedAt, confirmedTickAt = recoveryFill?.Intent.At },
+                    reasoning, professionalPlan, riskBudget, premiumResponse,
+                    entryReview = market == TradingMarketCatalog.Sensex ? new {
+                        setup = recordedStrategy, regime = marketStateV2?.State.ToString(),
+                        configuredLots = lotConfiguration.ForMarket(market.Code), lotSize = execution.LotSize,
+                        approvedUnits = riskBudget?.Quantity, plannedRisk = riskBudget?.PlannedLoss,
+                        advisoryFraction = professionalPlan?.QuantityFraction } : null,
+                    appliedExitPlan = ProfessionalExitPolicy.For(MarketOptionPositionPolicy.Regime(recordedStrategy)),
+                    professionalPlanIsAdmissionAdvisory = true,
+                    adaptiveSetup,
+                    supplementalSensexEntry,
+                    liveMirrorCandidate = market == TradingMarketCatalog.Sensex && stop > .05m,
+                    underlyingDirection = decision.Direction.ToString(),
+                    quoteSnapshot = market == TradingMarketCatalog.Sensex ? quote : null,
+                    direction = executionDirection.ToString(),
+                    confidence = decision.Confidence,
                     entry,
                     initialStop = stop,
                     target,
-                    strategy = recordedStrategy,
-                    supplementalSensexEntry
+                    quantity,
+                    execution = execution.TradingSymbol,
+                    timing = market == TradingMarketCatalog.Sensex
+                        ? SensexTimingResearch.Observe(candles.Select(x => new StrategyPriceBar(
+                            x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray(), decision.Direction.Value,
+                            AverageTrueRange(candles.TakeLast(15).ToArray()), timeProvider.GetUtcNow(), interval)
+                        : null,
+                    evaluationStartedAtUtc = now,
+                    quoteReceivedAtUtc = quoteReceivedAt,
+                    paperEntryRecordedAtUtc = filledAt,
+                    reasons = decision.Reasons, opportunity=entryOpportunity, recovery = recoveryFill?.Intent
                 })));
-        }
-        entryTimings[market.Code].Enter("EntryCommit");
-        await db.SaveChangesAsync(cancellationToken);
-        if (market == TradingMarketCatalog.Sensex)
-        {
-            liveWakeSignal.Notify();
-            liveWakeSignal.Observe(new(position.Id, "SENSEX", "Intraday", execution.TradingSymbol,
-                quantity, entry, signalAt, filledAt));
+            if (market == TradingMarketCatalog.Sensex)
+            {
+                db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
+                    latest.OpenTimeUtc, "TradeResearchLink:v2", decision.Confidence,
+                    JsonSerializer.Serialize(new
+                    {
+                        positionId = position.Id,
+                        decisionCandleTimeUtc = latest.OpenTimeUtc,
+                        executionInstrumentId = execution.Id,
+                        execution = execution.TradingSymbol,
+                        entry,
+                        initialStop = stop,
+                        target,
+                        strategy = recordedStrategy,
+                        supplementalSensexEntry
+                    })));
+            }
+            entryTimings[market.Code].Enter("EntryCommit");
+            await db.SaveChangesAsync(cancellationToken);
+            if (market == TradingMarketCatalog.Sensex)
+            {
+                liveWakeSignal.Notify();
+                liveWakeSignal.Observe(new(position.Id, "SENSEX", "Intraday", execution.TradingSymbol,
+                    quantity, entry, signalAt, filledAt));
+            }
         }
     }
 

@@ -103,6 +103,12 @@ public sealed class NiftyRangeEntryTests
         var previous = Enumerable.Range(0, 375).Select(i => new StrategyPriceBar(
             start.AddDays(-1).AddMinutes(i),25200m,25290m,25110m,25200m)).ToArray();
         var selected = NiftyEntryOpportunityPolicy.Evaluate(context, discovered, bars, previous, confirmedAlternatives: alternatives);
+        var routes = IndexChartStrategies.Discover(portfolio, context, bars, new());
+        var acceptedRoutes = routes.Select(signal => NiftyEntryOpportunityPolicy.QualifyIndependent(
+            context, signal, bars, previous, context.ObservedAtUtc)).OfType<StrategySignal>().ToArray();
+        Assert.Contains(acceptedRoutes, signal => signal.Direction == side && signal.Opportunity != null);
+        Assert.All(routes, signal => Assert.Null(NiftyEntryOpportunityPolicy.QualifyIndependent(
+            context, signal, bars, previous, signal.ExpiresAtUtc)));
         Assert.True(selected.Signal != null, string.Join("; ", selected.FailedConditions));
         var opportunity = Assert.IsType<EntryOpportunity>(selected.Signal.Opportunity);
         Assert.Equal(side, opportunity.Direction);

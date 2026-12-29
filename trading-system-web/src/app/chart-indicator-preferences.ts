@@ -4,6 +4,8 @@ export interface ChartOverlayVisibility {
   direction:boolean; phase:boolean; strength:boolean; zones:boolean; trendStrip:boolean;
   maturity:boolean; pullback:boolean; breakout:boolean; premium:boolean;
   agreement:boolean; opportunity:boolean; tradeHealth:boolean;
+  strategyRadar:boolean; strategyAgreement:boolean; entryQuality:boolean;
+  strategyBoard:boolean; combinedExposure:boolean;
 }
 export const terminalIndicatorKey='sarthi.chartTerminalIndicators.v2';
 export function chartIndicatorDefaults(terminal:boolean):ChartOverlayVisibility {
@@ -11,7 +13,9 @@ export function chartIndicatorDefaults(terminal:boolean):ChartOverlayVisibility 
     structure:true,structureHistory:!terminal,adx:true,chandelier:!terminal,
     direction:terminal,phase:terminal,strength:terminal,zones:terminal,trendStrip:terminal,
     maturity:terminal,pullback:terminal,breakout:terminal,premium:terminal,
-    agreement:terminal,opportunity:terminal,tradeHealth:terminal};
+    agreement:terminal,opportunity:terminal,tradeHealth:terminal,
+    strategyRadar:terminal,strategyAgreement:terminal,entryQuality:terminal,
+    strategyBoard:terminal,combinedExposure:terminal};
 }
 export function savedChartIndicators(terminal:boolean):ChartOverlayVisibility {
   try { return readChartIndicators(localStorage.getItem(terminal ? terminalIndicatorKey : 'sarthi.chartOverlays'),terminal); }

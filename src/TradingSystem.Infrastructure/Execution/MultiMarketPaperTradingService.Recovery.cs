@@ -155,7 +155,7 @@ internal sealed partial class MultiMarketPaperTradingService
 
     private async Task<(SensexEntrySelection Selection, RecoveryWatch? Watch)> SelectRecoveryAsync(
         TradingDbContext db, IServiceProvider services, StrategyPriceBar[] bars, DateOnly day, string source,
-        decimal confidence, bool occupied, CancellationToken token, long? streamGeneration = null,
+        decimal confidence, CancellationToken token, long? streamGeneration = null,
         SensexContinuationEngine? beforeSignal = null, bool canYield = true)
     {
         streamReference = null;
@@ -163,12 +163,6 @@ internal sealed partial class MultiMarketPaperTradingService
         const string id = SensexContinuationEngine.Strategy;
         static (SensexEntrySelection, RecoveryWatch?) Skip(string reason) =>
             (new(new(null, 0, id, [reason]), false, false, null, null), null);
-        if (occupied)
-        {
-            recoveryEngine?.Cancel();
-            confirmedContract = null;
-            return Skip("An active position already occupies the Sensex entry lane.");
-        }
         var model = ContinuationForecast.Packaged;
         if (!model.Supports(day)) return Skip("No dated Sensex forecast covers this session.");
         var open = IndexEntrySession.Start(day);
@@ -184,7 +178,7 @@ internal sealed partial class MultiMarketPaperTradingService
         var history = services.GetService<UpstoxPaperDataClient>();
         void RequestClose(int strike, SensexContinuationFeed.Panel? snapshot)
         {
-            if (history is { Enabled: true } && !occupied)
+            if (history is { Enabled: true })
                 _ = feed.RepairAsync(end, strike, snapshot, history.ReadOptionCloseAsync, token);
         }
         var leaders = services.GetRequiredService<PeerTurnVolumeCache>();
@@ -403,6 +397,7 @@ internal sealed partial class MultiMarketPaperTradingService
     {
         var lots = await services.GetRequiredService<ITradingLotConfigurationService>().GetAsync(token);
         var latest = await db.MarketPaperPositions.AsNoTracking().AnyAsync(p => p.Market == "sensex" &&
+            p.ExecutionInstrumentId == watch.Contract.Id &&
             (p.Status == "Active" || p.OpenedAtUtc >= watch.Plan.Start || p.ClosedAtUtc >= watch.Plan.Start), token);
         if (await EfPaperKillSwitchService.ActiveAsync(db, token))
         {

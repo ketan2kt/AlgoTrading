@@ -105,6 +105,30 @@ public static class NiftyEntryOpportunityPolicy
             : new(null, [..existing.FailedConditions, ..choice.Reasons]);
     }
 
+    public static StrategySignal? QualifyIndependent(StrategyEvaluationContext context, StrategySignal signal,
+        IReadOnlyList<StrategyPriceBar> session, IReadOnlyList<StrategyPriceBar> previous, DateTimeOffset now)
+    {
+        if (!context.DataTradingPermitted || !context.RegimeTradingPermitted ||
+            signal.MarketDataTimestampUtc != context.ObservedAtUtc || now < context.ObservedAtUtc ||
+            session.Count == 0 || now >= signal.ExpiresAtUtc) return null;
+        var plan = NiftySignalRecoveryPolicy.ExitPlan(signal.Regime);
+        var route = new EntryOpportunityRoute<StrategySignal>(signal, signal.Direction, signal.StrategyId,
+            EntryOpportunityPolicy.Playbook(signal.StrategyId), signal.ProposedStopLoss, plan, plan.ExtendTarget)
+        {
+            AcceptanceLevel = signal.IndexConfirmationLevel,
+            MinimumEntry = signal.Direction == Direction.Sell ? signal.RetestChaseBoundary : signal.IndexConfirmationLevel,
+            MaximumEntry = signal.Direction == Direction.Buy ? signal.RetestChaseBoundary : signal.IndexConfirmationLevel,
+            RetestPattern = RetestFor(signal,session,context.CurrentPrice*context.AtrPercent/100m)
+        };
+        var choice = EntryOpportunityPolicy.Select("nifty",session,context.CandleIntervalSeconds,[route],
+            s => Assess(context,s,session,previous,now,false,true));
+        return choice.Opportunity is { } intent ? signal with
+        {
+            Opportunity = intent with { ExpiresAtUtc = IndexChartStrategies.Earlier(intent.ExpiresAtUtc,signal.ExpiresAtUtc) },
+            SupportingReasons = [..signal.SupportingReasons, ..choice.Reasons]
+        } : null;
+    }
+
     private static EntryOpportunityReadiness Assess(StrategyEvaluationContext context,StrategySignal signal,
         IReadOnlyList<StrategyPriceBar> session,IReadOnlyList<StrategyPriceBar> previous,DateTimeOffset? evaluatedAtUtc,
         bool newlyDiscovered, bool useSignalRisk=false)

@@ -182,6 +182,9 @@ public static class DependencyInjection
         services.AddScoped<ILiveTradingArmService, EfLiveTradingArmService>();
         services.AddSingleton<LiveExecutionWakeSignal>();
         services.AddSingleton<ShadowEntryQueue>();
+        services.AddSingleton<StrategyRadar>();
+        services.AddMemoryCache();
+        services.AddScoped<IStrategyPanelReader, StrategyPanelReader>();
         services.AddSingleton<IShadowRouteProbe, ShadowRouteProbe>();
         services.AddHostedService<ShadowExecutionMonitor>();
         services.AddSingleton<LiveEntryReadiness>();

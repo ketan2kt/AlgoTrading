@@ -53,13 +53,16 @@ import {ChartDirectionLayer} from './chart-direction-layer';
 import {chartIndicatorDefaults, savedChartIndicators, terminalIndicatorKey, ChartOverlayVisibility} from './chart-indicator-preferences';
 import {MarketReadComponent, marketFields, marketOptions} from './market-read.component';
 import type {MarketRead} from './market-read';
+import {StrategyPanelComponent} from './strategy-panel.component';
+import {strategyOptions, type StrategyDesk} from './strategy-panel';
 
 @Component({
   selector: 'app-nifty-chart',
   standalone: true,
-  imports:[MarketReadComponent],
+  imports:[MarketReadComponent, StrategyPanelComponent],
   template: `
-    <div class="chart-shell" [class.terminal-chart]="terminal" [class.tools-open]="controlsOpen" [class.has-read]="showRead">
+    <div class="chart-shell" [class.terminal-chart]="terminal" [class.tools-open]="controlsOpen" [class.has-read]="showRead"
+         [class.strategy-open]="showStrategies" [class.panel-closed]="!panelOpen">
       @if (terminal) {
         <div class="market-row">
           <ng-content />
@@ -126,6 +129,11 @@ import type {MarketRead} from './market-read';
               <button type="button" [class.active]="visibility[option.key]" [attr.aria-pressed]="visibility[option.key]"
                 [title]="option.tip" (click)="toggle(option.key)">{{option.label}}</button>
             }
+            <span>Strategies · display only</span>
+            @for (option of strategyOptions;track option.key) {
+              <button type="button" [class.active]="visibility[option.key]" [attr.aria-pressed]="visibility[option.key]"
+                [title]="option.tip" (click)="toggle(option.key)">{{option.label}}</button>
+            }
             <button type="button" (click)="resetIndicators()">Clean defaults</button>
           }
           @if(trendText){<span title="Display-only · completed candles · trading rules unchanged">{{trendText}}</span>}
@@ -143,8 +151,18 @@ import type {MarketRead} from './market-read';
           </div>
         }
         </div>
-        @if (terminal) {
+        @if (terminal && panelOpen) {
           <aside class="indicator-legend" aria-label="Indicator values, separate from price scale">
+            @if (desk) {
+              <div class="panel-switch">
+                <button type="button" [attr.aria-pressed]="showStrategies" (click)="strategyTab=true">Strategies</button>
+                <button type="button" [attr.aria-pressed]="!showStrategies" (click)="strategyTab=false">Levels</button>
+                <button type="button" aria-label="Collapse side panel" (click)="collapse.emit()">›</button>
+              </div>
+            }
+            @if (showStrategies && desk && snapshot) {
+              <app-strategy-panel [desk]="desk" [snapshot]="snapshot" [now]="displayNow" [options]="visibility"/>
+            } @else {
             @if (showRead) {
               <app-market-read [data]="marketRead" [options]="visibility" />
             }
@@ -163,6 +181,7 @@ import type {MarketRead} from './market-read';
               </div>
             }
             </div>
+            }
           </aside>
         }
       </div>
@@ -256,6 +275,12 @@ import type {MarketRead} from './market-read';
       .terminal-chart .chart { position:absolute; inset:0; width:100%; height:100%; }
       .terminal-chart {--rail:148px}
       .terminal-chart.has-read {--rail:202px}
+      .terminal-chart.strategy-open {--rail:clamp(224px,19vw,249px)}
+      .terminal-chart.panel-closed {--rail:0px}
+      .panel-switch {display:flex;gap:2px;position:sticky;top:-9px;background:var(--ui-surface);z-index:1;margin-bottom:5px;border-bottom:1px solid var(--ui-edge)}
+      .panel-switch button {flex:1;cursor:pointer;background:transparent;color:var(--ui-muted);padding:5px 2px;border:none;font:600 11px system-ui}
+      .panel-switch button:last-child {flex:0 0 23px;font-size:16px;line-height:14px}
+      .panel-switch button[aria-pressed=true] {color:var(--ui-ink);box-shadow:inset 0 -2px #177148}
       .terminal-chart .chart-tools { display:none; position:absolute; z-index:8; right:8px; top:8px; width:min(500px,calc(100% - 16px)); border:1px solid var(--ui-edge); border-radius:6px; background:var(--ui-surface); box-shadow:0 6px 25px #203b3326; overflow:auto; max-height:70%; }
       .terminal-chart.tools-open .chart-tools { display:block; }
       .terminal-chart .overlay-controls { flex-wrap:wrap; background:var(--ui-surface); overflow:visible; }
@@ -271,6 +296,7 @@ import type {MarketRead} from './market-read';
       @media(max-width:700px) {
         .terminal-chart .chart-stage {flex-direction:column}
         .indicator-legend {width:100%;padding:0;max-height:32%;border:0}
+        .panel-switch {top:0;margin:0}
         .level-list {display:none}
         .terminal-chart.tools-open .level-list {display:block;position:absolute;right:0;z-index:8;bottom:0;max-height:26%;width:148px;overflow:auto;padding:5px;background:var(--ui-surface);border:1px solid var(--ui-edge)}
         .terminal-chart .fill-readout {right:8px}
@@ -285,6 +311,12 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   @Input() controlsOpen = false;
   @Input() displayNow = Date.now();
   @Input() marketRead?:MarketRead;
+  @Input() panelOpen=true;
+  @Input() desk?:StrategyDesk;
+  readonly collapse=output<void>();
+  protected readonly strategyOptions=strategyOptions;
+  protected strategyTab=true;
+  protected get showStrategies(){return !!this.desk && this.strategyTab && this.terminal;}
   readonly indicatorChange=output<ChartOverlayVisibility>();
   protected readonly marketOptions=marketOptions;
   protected get showRead(){return this.terminal && (this.visibility.opportunity||marketFields.some(f=>this.visibility[f.key]));}
@@ -711,6 +743,10 @@ export class NiftyChartComponent implements AfterViewInit, OnChanges, OnDestroy 
     if(key==='trendStrip')this.layoutVolume();
     if(key==='structureHistory' && this.visibility.structureHistory)this.visibility.structure=true;
     this.saveVisibility();
+    if(strategyOptions.some(o=>o.key===key)) {
+      if(this.visibility[key])this.strategyTab=true;
+      return;
+    }
     this.render();
     this.renderLivePrice();
   }
