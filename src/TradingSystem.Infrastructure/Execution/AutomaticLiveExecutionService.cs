@@ -84,7 +84,22 @@ internal sealed partial class AutomaticLiveExecutionService(
             await AuditMissedClosedPositionsAsync(db, marketArm.Market.ToLowerInvariant(),
                 marketArm.ChangedAtUtc!.Value, cancellationToken);
         bool reconciled;
-        try { reconciled = await ReconcileAsync(db, cancellationToken); }
+        var emptyLedger = false;
+        try
+        {
+            // Re-read ALL accounts after the broker reply. With no exposure,
+            // unresolved work or pending intent anywhere, there cannot be any
+            // blockers to materialise or previous orders to resume. Never infer
+            // this from the first observation, or carry it into the next cycle.
+            var positions = hasWork ? null : await broker.GetPositionsAsync(cancellationToken);
+            emptyLedger = positions is { Count: 0 } &&
+                !await db.LiveExecutionIntents.AnyAsync(i =>
+                    (i.Status != "Closed" && i.Status != "Rejected") || i.ExternalReconciliationPending,
+                    cancellationToken);
+            reconciled = emptyLedger
+                ? ReconcileManagedPositions([], positions!, timeProvider.GetUtcNow()).TradingPermitted
+                : await ReconcileAsync(db, cancellationToken, positions);
+        }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             await NoteDeferredEntriesAsync(db, arm, "Live discovery deferred: reconciliation could not complete.", cancellationToken);
@@ -93,6 +108,14 @@ internal sealed partial class AutomaticLiveExecutionService(
         if (!reconciled)
         {
             await NoteDeferredEntriesAsync(db, arm, "Live discovery deferred: broker exposure did not reconcile.", cancellationToken);
+            return;
+        }
+
+        if (emptyLedger)
+        {
+            if (!arm.Markets.Any(m => m.Armed && m.ChangedAtUtc != null)) return;
+            ReportEntryReadiness(arm, "Monitoring", "Waiting for a valid setup; fresh Groww or Upstox data is accepted. Broker and risk checks still apply.");
+            await DiscoverEntriesAsync(db, armService, arm, cancellationToken);
             return;
         }
 
@@ -152,6 +175,12 @@ internal sealed partial class AutomaticLiveExecutionService(
             return;
         }
 
+        await DiscoverEntriesAsync(db, armService, arm, cancellationToken);
+    }
+
+    private async Task DiscoverEntriesAsync(TradingDbContext db, ILiveTradingArmService armService,
+        LiveTradingArmStatus arm, CancellationToken cancellationToken)
+    {
         // A Hero Zero pair is persisted together. Process multiple eligible paper
         // legs in the same cycle rather than imposing a polling interval per leg.
         for (var entryIndex = 0; entryIndex < 8; entryIndex++)
@@ -197,6 +226,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                 value.Status != "Active" && value.OpenedAtUtc >= armedAtUtc &&
                 value.ClosedAtUtc >= cutoff)
             .OrderByDescending(value => value.ClosedAtUtc).Take(50)
+            .Select(p => new { p.Id, p.Market, p.Strategy, p.StopLoss, p.UnderlyingInstrumentId, p.OpenedAtUtc, p.ClosedAtUtc })
             .ToListAsync(cancellationToken);
         foreach (var source in closed)
         {
@@ -1041,11 +1071,12 @@ internal sealed partial class AutomaticLiveExecutionService(
         return Math.Max(.05m, ticks * .05m);
     }
 
-    private async Task<bool> ReconcileAsync(TradingDbContext db, CancellationToken cancellationToken)
+    private async Task<bool> ReconcileAsync(TradingDbContext db, CancellationToken cancellationToken,
+        IReadOnlyCollection<BrokerPositionSnapshot>? observed = null)
     {
         var active = await OwnIntents(db).Where(value => value.Status == "Protected" || value.Status == "ProtectedScaleMismatch")
             .ToListAsync(cancellationToken);
-        var actual = await broker.GetPositionsAsync(cancellationToken);
+        var actual = observed ?? await broker.GetPositionsAsync(cancellationToken);
         var recentlyClosed = await OwnIntents(db).AsNoTracking().Where(value =>
                 value.Status == "Closed" &&
                 value.CreatedAtUtc >= timeProvider.GetUtcNow().AddDays(-1))
@@ -1099,19 +1130,26 @@ internal sealed partial class AutomaticLiveExecutionService(
             .Where(value => value.EventType == "OrderFilled" &&
                             value.ClientReference.EndsWith("-ENTRY") &&
                             value.OccurredAtUtc >= armedAtUtc && value.OccurredAtUtc >= cutoff)
-            .OrderBy(value => value.OccurredAtUtc).ToListAsync(cancellationToken);
+            .OrderBy(value => value.OccurredAtUtc)
+            .Select(e => new { e.EventType, e.ClientReference, e.PayloadJson }).ToListAsync(cancellationToken);
         foreach (var entry in filledEntries)
         {
             if (!TryParseNiftyEntrySignalId(entry.EventType, entry.ClientReference,
                     out var signalId)) continue;
-            if (await db.LiveExecutionIntents.AnyAsync(value => value.SourceType == "NIFTY" &&
-                    value.SourceId == signalId, cancellationToken)) continue;
-            var signal = await db.Signals.AsNoTracking().SingleOrDefaultAsync(value =>
-                value.Id == signalId, cancellationToken);
+            var exitReference = $"{signalId:N}-EXIT";
+            var signal = await db.Signals.AsNoTracking()
+                .Where(s => s.Id == signalId && !db.LiveExecutionIntents.Any(i =>
+                    i.SourceType == "NIFTY" && i.SourceId == s.Id))
+                .Select(s => new
+                {
+                    s.Id, s.InstrumentId,
+                    Exited = db.PaperBrokerEvents.Any(e => e.ClientReference == exitReference && e.EventType == "OrderFilled"),
+                    // The ledger has a unique index on RiskDecisions.SignalId.
+                    Proposal = db.RiskDecisions.Where(r => r.SignalId == s.Id && r.Approved)
+                        .Select(r => r.SnapshotJson).FirstOrDefault()
+                }).SingleOrDefaultAsync(cancellationToken);
             if (signal is null) continue;
-            if (await db.PaperBrokerEvents.AsNoTracking().AnyAsync(value =>
-                    value.ClientReference == $"{signalId:N}-EXIT" &&
-                    value.EventType == "OrderFilled", cancellationToken))
+            if (signal.Exited)
             {
                 var outcome = $"LiveParityMissed:{signalId:N}";
                 if (!await db.MarketStrategyAudits.AsNoTracking().AnyAsync(value =>
@@ -1130,9 +1168,7 @@ internal sealed partial class AutomaticLiveExecutionService(
                 }
                 continue;
             }
-            var risk = await db.RiskDecisions.AsNoTracking().SingleOrDefaultAsync(value =>
-                value.SignalId == signalId && value.Approved, cancellationToken);
-            if (risk is null || !TryReadOptionProposal(risk.SnapshotJson, out var proposal))
+            if (signal.Proposal is null || !TryReadOptionProposal(signal.Proposal, out var proposal))
             {
                 await NoteEntryAsync("nifty", signalId, signal.InstrumentId, "No approved readable option proposal.", cancellationToken);
                 continue;
@@ -1169,7 +1205,9 @@ internal sealed partial class AutomaticLiveExecutionService(
             .Where(value => value.Market == sourceMarket && value.Status == "Active" &&
                             value.OpenedAtUtc >= armedAtUtc && value.OpenedAtUtc >= cutoff &&
                             !db.LiveExecutionIntents.Any(i => i.SourceType == "MARKET_POSITION" && i.SourceId == value.Id))
-            .OrderBy(value => value.OpenedAtUtc).ToListAsync(cancellationToken);
+            .OrderBy(value => value.OpenedAtUtc)
+            .Select(p => new { p.Id, p.Strategy, p.StopLoss, p.UnderlyingInstrumentId, p.OpenedAtUtc,
+                p.ExecutionInstrumentId, p.Quantity, p.EntryPrice, p.Target }).ToListAsync(cancellationToken);
         foreach (var source in sources)
         {
             if (!IsLiveBrokerProtectable(source.Strategy, source.StopLoss))

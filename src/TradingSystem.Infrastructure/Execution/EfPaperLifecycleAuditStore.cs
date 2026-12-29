@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using TradingSystem.Application.Auditing;
 using TradingSystem.Application.Execution;
 using TradingSystem.Application.Risk;
@@ -18,14 +20,35 @@ internal sealed class EfPaperLifecycleAuditStore(
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    private static Task<bool> SignalExists(TradingDbContext db, Guid id, CancellationToken token) =>
-        db.Signals.AnyAsync(s => s.Id == id, token);
-
-    private static Task<Strategy?> FindStrategy(TradingDbContext db, string code, CancellationToken token) =>
-        db.Strategies.SingleOrDefaultAsync(s => s.Code == code, token);
-
-    private static Task<StrategyVersion?> FindVersion(TradingDbContext db, Guid id, string version, CancellationToken token) =>
-        db.StrategyVersions.SingleOrDefaultAsync(s => s.StrategyId == id && s.Version == version, token);
+    // Only IDs are needed. A single read also covers the first-ever signal for a
+    // strategy. Keep writes, uniqueness and retries under the original context.
+    private static Task<(bool Exists, Guid? Strategy, Guid? Version)> LookupAsync(
+        TradingDbContext db, Guid id, string code, string version, CancellationToken token) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
+        {
+            await db.Database.OpenConnectionAsync(ct);
+            try
+            {
+                await using var cmd = db.Database.GetDbConnection().CreateCommand();
+                cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
+                cmd.CommandText = """
+                    SELECT EXISTS(SELECT 1 FROM trading.signals WHERE "Id" = @id), s."Id", v."Id"
+                    FROM (VALUES (1)) AS anchor(n)
+                    LEFT JOIN trading.strategies s ON s."Code" = @code
+                    LEFT JOIN trading.strategy_versions v ON v."StrategyId" = s."Id" AND v."Version" = @version
+                    """;
+                cmd.Parameters.Add(new NpgsqlParameter("id", id));
+                cmd.Parameters.Add(new NpgsqlParameter("code", code));
+                cmd.Parameters.Add(new NpgsqlParameter("version", version));
+                await using var row = await cmd.ExecuteReaderAsync(ct);
+                if (!await row.ReadAsync(ct)) throw new InvalidOperationException("Journal identity check returned no row.");
+                var found = (row.GetBoolean(0), row.IsDBNull(1) ? (Guid?)null : row.GetGuid(1),
+                    row.IsDBNull(2) ? (Guid?)null : row.GetGuid(2));
+                if (await row.ReadAsync(ct)) throw new InvalidOperationException("Ambiguous strategy identity.");
+                return found;
+            }
+            finally { await db.Database.CloseConnectionAsync(); }
+        }, token);
 
     private static Task<bool> HasRisk(TradingDbContext db, Guid id, CancellationToken token) =>
         db.RiskDecisions.AnyAsync(r => r.SignalId == id, token);
@@ -34,9 +57,7 @@ internal sealed class EfPaperLifecycleAuditStore(
     // decision or risk response is cached, constructed or written by this path.
     internal static async Task PrimeReadsAsync(TradingDbContext db, CancellationToken token)
     {
-        await SignalExists(db, Guid.Empty, token);
-        await FindStrategy(db, string.Empty, token);
-        await FindVersion(db, Guid.Empty, string.Empty, token);
+        await LookupAsync(db, Guid.Empty, string.Empty, string.Empty, token);
         await HasRisk(db, Guid.Empty, token);
         await EfPaperKillSwitchService.ActiveAsync(db, token);
     }
@@ -45,25 +66,26 @@ internal sealed class EfPaperLifecycleAuditStore(
         StrategySignal signal,
         CancellationToken cancellationToken)
     {
-        if (await SignalExists(dbContext, signal.SignalId, cancellationToken))
+        var lookup = await LookupAsync(dbContext, signal.SignalId, signal.StrategyId, signal.StrategyVersion, cancellationToken);
+        if (lookup.Exists)
         {
             return;
         }
 
-        var strategy = await FindStrategy(dbContext, signal.StrategyId, cancellationToken);
-        if (strategy is null)
+        var strategyId = lookup.Strategy ?? Guid.NewGuid();
+        if (lookup.Strategy is null)
         {
-            strategy = new Strategy(Guid.NewGuid(), signal.StrategyId,
+            var strategy = new Strategy(strategyId, signal.StrategyId,
                 HumaniseStrategyName(signal.StrategyId), timeProvider.GetUtcNow());
             dbContext.Strategies.Add(strategy);
         }
 
-        var version = await FindVersion(dbContext, strategy.Id, signal.StrategyVersion, cancellationToken);
-        if (version is null)
+        var versionId = lookup.Version ?? Guid.NewGuid();
+        if (lookup.Version is null)
         {
-            version = new StrategyVersion(
-                Guid.NewGuid(),
-                strategy.Id,
+            var version = new StrategyVersion(
+                versionId,
+                strategyId,
                 signal.StrategyVersion,
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
                     $"{signal.StrategyId}:{signal.StrategyVersion}"))),
@@ -83,7 +105,7 @@ internal sealed class EfPaperLifecycleAuditStore(
         }, JsonOptions);
         dbContext.Signals.Add(new Signal(
             signal.SignalId,
-            version.Id,
+            versionId,
             signal.InstrumentId,
             signal.Direction,
             signal.ProposedEntry,

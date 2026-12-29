@@ -15,30 +15,43 @@ namespace TradingSystem.IntegrationTests;
 public sealed partial class FeedIndependentLiveEntryTests
 {
     [DockerFact]
-    public async Task FlatAccountDiscoversCommittedPaperAndProtectsAfterBothExposureChecks()
-        => await MeasurePaperWakeAsync(false);
+    public Task ColdRestartNiftyGroww() => MeasurePaperWakeAsync(false, "NIFTY", "Groww");
+
+    [DockerFact]
+    public Task ColdRestartNiftyUpstox() => MeasurePaperWakeAsync(false, "NIFTY", "Upstox");
+
+    [DockerFact]
+    public Task ColdRestartSensexGroww() => MeasurePaperWakeAsync(false, "SENSEX", "Groww");
+
+    [DockerFact]
+    public Task ColdRestartSensexUpstox() => MeasurePaperWakeAsync(false, "SENSEX", "Upstox");
 
     [DockerFact]
     public async Task MonitoringCycleBeforeEntryStillRequiresBothExposureChecks()
         => await MeasurePaperWakeAsync(true);
 
-    private static async Task MeasurePaperWakeAsync(bool monitoring)
+    [DockerFact]
+    public Task RecheckForeignOrderDuringEmptyPositionRead() => MeasurePaperWakeAsync(false, injectForeign: true);
+
+    private static async Task MeasurePaperWakeAsync(bool monitoring, string? onlyMarket = null, string? onlyBroker = null,
+        bool injectForeign = false)
     {
         var local = Environment.GetEnvironmentVariable("PAPER_BACKUP_TEST_CONNECTION");
         if (local is not null && !local.StartsWith("Host=127.0.0.1;", StringComparison.Ordinal))
             throw new InvalidOperationException("Only a loopback test database is permitted.");
         await using var container = local is null ? new PostgreSqlBuilder("postgres:18.4-alpine").Build() : null;
         if (container is not null) await container.StartAsync(CancellationToken.None);
-        foreach (var market in Markets)
-        foreach (var route in new[] { "Groww", "Upstox" })
+        foreach (var market in onlyMarket == null ? Markets : [onlyMarket])
+        foreach (var route in onlyBroker == null ? new[] { "Groww", "Upstox" } : [onlyBroker])
         {
             var conn = new NpgsqlConnectionStringBuilder(local ?? container!.GetConnectionString())
                 { Database = "clock_" + Guid.NewGuid().ToString("N"), Pooling = true, MaxPoolSize = 4 };
             var clock = new Clock();
             var now = clock.GetUtcNow();
             var broker = new ExecutionBroker(clock) { Broker = route, AcknowledgeOnly = true };
+            var trace = new ColdReadTrace();
             await using var services = new ServiceCollection().AddSingleton<TimeProvider>(clock)
-                .AddDbContext<TradingDbContext>(o => o.UseNpgsql(conn.ConnectionString))
+                .AddDbContext<TradingDbContext>(o => o.UseNpgsql(conn.ConnectionString).AddInterceptors(trace))
                 .AddSingleton<ILiveTradingArmService>(new Arms(clock) { Broker = route })
                 .AddSingleton<IGrowwReadOnlyGateway>(new Data(clock))
                 .AddSingleton<LiveEntryReadiness>().BuildServiceProvider();
@@ -79,10 +92,38 @@ public sealed partial class FeedIndependentLiveEntryTests
                 broker.PositionChecks = 0;
             }
             await db.SaveChangesAsync();
-            var timer = System.Diagnostics.Stopwatch.StartNew();
+            if (injectForeign)
+            {
+                broker.BeforePositionReply = async () =>
+                {
+                    broker.BeforePositionReply = null;
+                    var source = Guid.NewGuid();
+                    var conflict = new LiveExecutionIntent(Guid.NewGuid(), "MARKET_POSITION", source,
+                        market, option.Id, Direction.Buy, size, 100, 90, 120,
+                        AutomaticLiveExecutionService.LiveClientReference(source), now, route == "Groww" ? "Upstox" : "Groww");
+                    conflict.RequireReconciliation("Unconfirmed broker execution");
+                    db.LiveExecutionIntents.Add(conflict);
+                    await db.SaveChangesAsync();
+                };
+                await worker.RunCycleAsync(default);
+                Assert.Null(broker.BeforePositionReply);
+                Assert.Empty(broker.Orders);
+                Assert.Empty(broker.Stops);
+                Assert.Equal("ReconciliationRequired", (await db.LiveExecutionIntents.AsNoTracking().SingleAsync()).Status);
+                continue;
+            }
+            var timer = trace.Timer;
+            timer.Start();
             var checksAtSend = 0;
-            long sent = -1, observed = -1;
-            broker.OnSubmit = _ => { checksAtSend = broker.PositionChecks; sent = timer.ElapsedMilliseconds; };
+            var commandsAtSend = 0;
+            long sent = -1, observed = -1, confirmed = -1;
+            broker.OnProtection = () => confirmed = timer.ElapsedMilliseconds;
+            broker.OnSubmit = _ =>
+            {
+                commandsAtSend = trace.Commands;
+                checksAtSend = broker.PositionChecks;
+                sent = timer.ElapsedMilliseconds;
+            };
             broker.Lookup = reference =>
             {
                 if (reference != AutomaticLiveExecutionService.LiveClientReference(id)) return null;
@@ -95,6 +136,9 @@ public sealed partial class FeedIndependentLiveEntryTests
             await worker.RunCycleAsync(default);
             timer.Stop();
             Assert.Equal(2, checksAtSend);
+            // Guard work, not host speed. Old path required 26/22 reader
+            // commands before submit. Wall time is measured in isolated runs.
+            Assert.InRange(commandsAtSend, 1, 19);
             Assert.Equal(3, broker.PositionChecks);
             Assert.Equal(size, Assert.Single(broker.Orders).Quantity);
             Assert.Equal(size, Assert.Single(broker.Stops).Quantity);
@@ -103,8 +147,23 @@ public sealed partial class FeedIndependentLiveEntryTests
             var row = await db.MarketStrategyAudits.AsNoTracking().SingleAsync(x => x.Outcome == "LiveExecution:EntryFilledAndProtected");
             var evidence = Infrastructure.Diagnostics.DailyExecutionEvidence.Parse(row.CandleTimeUtc, row.Outcome, row.ReasonsJson);
             Assert.Equal(intent.Id, evidence?.Clock?.IntentId);
-            Assert.True(sent >= 0 && observed >= sent);
-            Console.WriteLine($"CLOCK {market}/{route} idle={monitoring} send={sent} fill={observed} reconciled={timer.ElapsedMilliseconds}ms");
+            Assert.True(sent >= 0 && observed >= sent && confirmed >= observed);
+            Console.WriteLine($"CLOCK {market}/{route} idle={monitoring} send={sent} fill={observed} confirmedBy={confirmed} reconciled={timer.ElapsedMilliseconds}ms");
+            Console.WriteLine($"READS {market}/{route} pre-submit={commandsAtSend}");
+        }
+    }
+
+    private sealed class ColdReadTrace : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        internal System.Diagnostics.Stopwatch Timer { get; } = new();
+        internal int Commands { get; private set; }
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData data,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Timer.IsRunning) Commands++;
+            return ValueTask.FromResult(result);
         }
     }
 

@@ -322,10 +322,12 @@ public sealed partial class FeedIndependentLiveEntryTests
             return Task.FromResult(new BrokerProtectionSnapshot(request.ClientReference, "stop-" + Stops.Count, "TRIGGER_PENDING", request.Quantity, request.StopLoss, clock.GetUtcNow()));
         }
         public int PositionChecks;
-        public Task<IReadOnlyList<BrokerPositionSnapshot>> GetPositionsAsync(CancellationToken token)
+        public Func<Task>? BeforePositionReply { get; set; }
+        public async Task<IReadOnlyList<BrokerPositionSnapshot>> GetPositionsAsync(CancellationToken token)
         {
             PositionChecks++;
-            return Task.FromResult<IReadOnlyList<BrokerPositionSnapshot>>(Positions);
+            if (BeforePositionReply != null) await BeforePositionReply();
+            return Positions;
         }
         public Task<BrokerOrderSnapshot?> GetOrderAsync(string reference, CancellationToken token) => Task.FromResult(Lookup?.Invoke(reference));
         public Task<BrokerOrderSnapshot> CancelAsync(string reference, CancellationToken token) => throw new NotSupportedException();

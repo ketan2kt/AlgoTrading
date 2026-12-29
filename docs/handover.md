@@ -1,5 +1,11 @@
 # Current handover — 29 December 2026
 
+## D23 — cold restart without read preparation
+
+[Previous deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52518385715) of 1e0d0ac completed successfully. Keep all strategy, approval, sizing, expiry, exit and protection rules. The empty-account shortcut needs zero actual broker positions and a new cross-account ledger check after the reply. The per-contract broker check and final revalidation are mandatory. Narrow projections, combined Nifty discovery and one parameterised journal identity read; keep uniqueness and durable writes unchanged.
+
+10-lot isolated PostgreSQL tests; mock data/brokers, fresh test process for each combination, no hosted warmup or idle worker. Decision to checked full fill (upper bound at stop submission), before → after ms: Nifty Groww 2292 → 1950, Upstox 2269 → 1938; Sensex Groww 1935 → 960, Upstox 1152 → 983. Nifty starts before signal policy with fixture inputs; Sensex starts at recovery evaluation. Separate paper-wake restart: Nifty Groww 1598 → 1746, Upstox 1562 → 1376; Sensex Groww 1575 → 1345, Upstox 1338 → 1292. The earlier 3417 ms was one wake-to-reply sample, not a repeatable baseline. Excludes OS/host boot, data discovery and real broker delays. No two-second guarantee. Verify paired clocks on actual fills when available. No live orders, settings or jobs changed.
+
 ## D22 — entry timing and cold start, 29 December IST
 
 Release based on 1a9e449. Read-only journal preparation, independent quote and persistence work, empty-ledger fast path, source-fenced live quotes, scoped Groww lookup, fresh Upstox buy status, early full-fill check and signal/approval-to-fill timing in Daily Analysis. No strategy, sizing, exit, risk or switch changes. Both broker exposure checks remain. Startup preparation is opportunistic, never an approval or a barrier to protection.

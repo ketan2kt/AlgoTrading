@@ -45,15 +45,7 @@ public sealed partial class FeedIndependentLiveEntryTests
         using var worker = new AutomaticLiveExecutionService(services.GetRequiredService<IServiceScopeFactory>(),
             broker, wake, Options.Create(new LiveExecutionOptions { BuildEnabled = true }), clock,
             NullLogger<AutomaticLiveExecutionService>.Instance);
-        // Match host startup, but leave the live worker's first cycle completely
-        // cold. Nothing in the warmup can send a broker request or approve entry.
-        using var warmup = new EntryReadWarmup(services.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<EntryReadWarmup>.Instance);
-        var startup = Stopwatch.StartNew();
-        await warmup.StartAsync(default);
-        await warmup.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(8));
-        startup.Stop();
-        Assert.False(await db.LiveExecutionIntents.AnyAsync());
+        // No hosted warmup, preflight query or idle order cycle before decision.
         Assert.Empty(broker.Orders);
         Assert.Empty(broker.Stops);
         var timer = new Stopwatch();
@@ -84,7 +76,7 @@ public sealed partial class FeedIndependentLiveEntryTests
         Assert.Equal(market == "NIFTY" ? 650 : 200, Assert.Single(broker.Orders).Quantity);
         Assert.Equal(broker.Orders[0].Quantity, Assert.Single(broker.Stops).Quantity);
         Assert.Equal("Protected", (await db.LiveExecutionIntents.AsNoTracking().SingleAsync()).Status);
-        Console.WriteLine($"CLOCK {market}/{route} prep={startup.ElapsedMilliseconds} decision-to-paper={paper} send={sent} received={observed} confirmedBy={confirmed}ms");
+        Console.WriteLine($"CLOCK {market}/{route} decision-to-paper={paper} send={sent} received={observed} confirmedBy={confirmed}ms");
     }
 
     [DockerFact]

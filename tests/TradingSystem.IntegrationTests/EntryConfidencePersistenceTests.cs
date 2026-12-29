@@ -12,6 +12,37 @@ namespace TradingSystem.IntegrationTests;
 public sealed class EntryConfidencePersistenceTests
 {
     [DockerFact]
+    public Task SignalJournalLookupRetainsVersionAndDuplicateBoundaries() =>
+        PostgreSqlPersistenceTests.WithDailyDatabaseAsync(async connection =>
+        {
+            var options = new DbContextOptionsBuilder<TradingDbContext>().UseNpgsql(connection).Options;
+            await using var db = new TradingDbContext(options, TimeProvider.System);
+            await db.Database.EnsureCreatedAsync();
+            var at = new DateTimeOffset(2026, 12, 17, 5, 10, 0, TimeSpan.Zero);
+            var index = new Instrument(Guid.NewGuid(), "NSE", "NIFTY", InstrumentSegment.Cash, InstrumentType.Index, at);
+            db.Instruments.Add(index);
+            await db.SaveChangesAsync();
+            var audit = new EfPaperLifecycleAuditStore(db, new EfAuditWriter(db), TimeProvider.System);
+            var first = new StrategySignal(Guid.NewGuid(), "journal-test", "1", index.Id, Direction.Sell,
+                SignalEntryType.Market, 25000, 25100, 24900, 1, .7m, MarketRegime.StrongBearishTrend,
+                [], [], at, at.AddMinutes(1));
+            var next = first with { SignalId = Guid.NewGuid() };
+            var changed = first with { SignalId = Guid.NewGuid(), StrategyVersion = "2" };
+            foreach (var signal in new[] { first, first, next, changed, changed })
+            {
+                db.ChangeTracker.Clear();
+                await audit.PersistSignalAsync(signal, default);
+            }
+
+            Assert.Equal(1, await db.Strategies.CountAsync());
+            Assert.Equal(2, await db.StrategyVersions.CountAsync());
+            var ids = await db.Signals.ToDictionaryAsync(s => s.Id, s => s.StrategyVersionId);
+            Assert.Equal(3, ids.Count);
+            Assert.Equal(ids[first.SignalId], ids[next.SignalId]);
+            Assert.NotEqual(ids[first.SignalId], ids[changed.SignalId]);
+        });
+
+    [DockerFact]
     public Task BothEntryPathsRetainTheirOriginalScoreAndDailyNetAfterRestart() =>
         PostgreSqlPersistenceTests.WithDailyDatabaseAsync(VerifyAsync);
 
