@@ -22,13 +22,16 @@ internal sealed partial class EntryReadWarmup(IServiceScopeFactory scopes, ILogg
     private async Task WarmReadsAsync(CancellationToken stoppingToken)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        budget.CancelAfter(TimeSpan.FromSeconds(4));
+        // Non-blocking, one-shot work. A cold EF model can itself occupy the
+        // old four-second budget. Never cancel the real entry worker.
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
             await EfPaperLifecycleAuditStore.PrimeReadsAsync(db, budget.Token);
             await GrowwHistoricalCandleImporter.PrimeCloseReadAsync(db, budget.Token);
+            await NiftyDecisionReads.PrimeAsync(db, budget.Token);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         catch (Exception e)

@@ -1,10 +1,10 @@
 # Current handover — 30 December 2026
 
-**Cold-close latency — release candidate against [45a1934](https://github.com/ketan2kt/AlgoTrading/actions/runs/52705606924).** 13:19 IST first post-restart Sensex selection 3,391 ms and Nifty 6,992 ms. Sensex history returned at +440/+875 ms but persisted at +1,998 ms. 13:28 Sensex positive future stored before the options wait ended; full chart scan finished over one second after close.
+**Cold-close latency — deployed [cb5a548](https://github.com/ketan2kt/AlgoTrading/actions/runs/52710759897) after [CI](https://github.com/ketan2kt/AlgoTrading/actions/runs/52709768025).** On 45a1934 at 13:19 IST first post-restart Sensex selection 3,391 ms and Nifty 6,992 ms. Sensex history returned at +440/+875 ms but persisted at +1,998 ms. 13:28 Sensex positive future stored before the options wait ended; full chart scan finished over one second after close.
 
 Prepare same-market front contracts immediately before close with normal lookup fallback, prewarm Nifty weights and shared candle query, and give cold workers a small thread floor. Start the first standby read earlier; reuse the serial chart-only lane during strike waits when no price-only candidate is pending. Nifty logs intermediate elapsed times. No signal, stop, exit, order or risk setting changes. Keep the previous verified standby/correction path and 20 Nifty reference days.
 
-15 isolated PostgreSQL checks passed; both market path receipts retained all observed paths. Verify first close and subsequent closes against the active SHA, measuring decision time and full 12-chart coverage separately from five price-only routes on a confirmed zero-volume minute. No scheduled polling.
+467 contract and 15 isolated PostgreSQL checks passed. Confirmed cb5a548 on the portal at 13:53:39. 13:54 IST first close: Sensex 460 ms (confirmed zero volume), Nifty 1,232 ms. Nifty strategy input stage 432 ms vs 27/32 ms next two minutes. Follow-up primes previous candles, strategy counts and completed signals with no data cached. Check the next first close and all available 12-route positive-volume scans separately. No scheduled polling.
 
 ## Shadow execution — Nifty and Sensex
 

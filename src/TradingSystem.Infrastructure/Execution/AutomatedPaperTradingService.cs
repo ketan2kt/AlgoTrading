@@ -700,12 +700,8 @@ internal sealed partial class AutomatedPaperTradingService(
             tradeState.Onsets, tradeState.Pullbacks, momentumWindow,
             momentumLimit.Token);
         cycleTiming.Enter("PreviousSessionAndAlignedFeatures");
-        var previousCandidates = await db.Candles.AsNoTracking().Where(value =>
-                value.InstrumentId == instrument.Id && value.Source == source &&
-                value.IntervalSeconds == marketOptions.Value.CandleIntervalSeconds &&
-                value.OpenTimeUtc < sessionStart)
-            .OrderByDescending(value => value.OpenTimeUtc).Take(2500)
-            .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
+        var previousCandidates = await NiftyDecisionReads.PreviousAsync(db, instrument.Id, source,
+            marketOptions.Value.CandleIntervalSeconds, sessionStart, cancellationToken);
         var previousSessionCandles = previousCandidates
             .GroupBy(value => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(value.OpenTimeUtc,
                 IndiaTimeZone).Date))
@@ -770,11 +766,7 @@ internal sealed partial class AutomatedPaperTradingService(
         var openingRangeHigh = features.OpeningRangeHigh;
         var openingRangeLow = features.OpeningRangeLow;
         var sessionId = DeterministicSessionId(DateOnly.FromDateTime(indiaNow.Date));
-        var tradesByStrategy = await db.StrategyEvaluations.AsNoTracking()
-            .Where(value => value.CandleTimeUtc >= sessionStart && value.CandleTimeUtc < sessionEnd &&
-                            value.Outcome == "PaperPositionOpened")
-            .GroupBy(value => value.StrategyCode)
-            .ToDictionaryAsync(group => group.Key, group => group.Count(), cancellationToken);
+        var tradesByStrategy = await NiftyDecisionReads.CountsAsync(db, sessionStart, sessionEnd, cancellationToken);
         var regimeService = scope.ServiceProvider.GetRequiredService<MarketRegimeService>();
         var regime = await regimeService.EvaluateAsync(new MarketRegimeInput(
             sessionId, latestCandle.OpenTimeUtc, latestCandle.Close, previousClose.Value,
@@ -782,13 +774,8 @@ internal sealed partial class AutomatedPaperTradingService(
             vwap, fast, slow, atr, relativeVolume, 1m, true), cancellationToken);
         var strategy = scope.ServiceProvider.GetRequiredService<ITradingStrategy>();
         // Rejected/unfilled signals must not consume the strategy's entry cooldown.
-        var completedSignals = await (from result in db.PaperTradeResults.AsNoTracking()
-            join priorSignal in db.Signals.AsNoTracking() on result.SignalId equals priorSignal.Id
-            where priorSignal.InstrumentId == instrument.Id &&
-                  priorSignal.MarketDataTimestampUtc >= sessionStart &&
-                  priorSignal.MarketDataTimestampUtc < sessionEnd
-            orderby priorSignal.MarketDataTimestampUtc descending
-            select new { priorSignal.Fingerprint, priorSignal.MarketDataTimestampUtc }).ToArrayAsync(cancellationToken);
+        var completedSignals = await NiftyDecisionReads.ResultsAsync(db, instrument.Id, sessionStart,
+            sessionEnd, cancellationToken);
         var lastCompletedSignalTime = completedSignals.FirstOrDefault()?.MarketDataTimestampUtc;
         cycleInputs["closeToStrategyInputsMs"] = DecisionOffset();
         var strategyContext = new StrategyEvaluationContext(instrument.Id,

@@ -1,0 +1,9 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "On cb5a548 after a resumed no-signal close, Nifty strategy input preparation took 432 ms cold vs 27 and 32 ms on subsequent closes. Compile previous-session, trade count and completed result reads off the clock, using an empty time range and unused ID. All three real queries retain the same filters, ordering, source, time window, call order and live context. No cached results, risk, entry, exit, or routing changes.",
+  "tests": [
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ]
+}

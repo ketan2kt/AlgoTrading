@@ -148,6 +148,8 @@ public sealed partial class FastPositionProtectionTests
         future.UpdateBrokerMetadata("8321", "NSE-NIFTY26DECFUT", new(2026,12,29), null, 65, .05m);
         await using var scope = f.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        await NiftyDecisionReads.PrimeAsync(db, CancellationToken.None);
+        Assert.Empty(db.ChangeTracker.Entries());
         db.Instruments.AddRange(index, future);
         void Add(Instrument asset, DateTimeOffset at) => db.Candles.Add(new(Guid.NewGuid(), asset.Id, at,
             60, 25000, 25005, 24995, 25000, asset == future ? 500 : 0, "Upstox"));
