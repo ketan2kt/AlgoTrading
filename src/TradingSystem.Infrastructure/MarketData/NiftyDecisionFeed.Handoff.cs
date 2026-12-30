@@ -36,7 +36,7 @@ internal sealed partial class NiftyDecisionFeed
         lock (sync) return (market == "NIFTY" ? niftyReturn : sensexReturn).CanReturn(clock.GetUtcNow());
     }
 
-    private bool HasStreamClose(bool isSensex, DateTimeOffset end, DateTimeOffset now)
+    internal bool HasStreamClose(bool isSensex, DateTimeOffset end, DateTimeOffset now)
     {
         lock (sync)
         {

@@ -375,6 +375,31 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     {
         timings.Requested(market.Code, provider, now);
         var expected = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(-1);
+        var boundary = expected.AddMinutes(1);
+        // On restart the first socket bar is incomplete. Share one bounded
+        // same-route read across missing legs, never across brokers or retries.
+        var proof = new Lazy<Task<UpstoxPaperDataClient.BoundaryPair?>>(ReadProofAsync);
+        async Task<UpstoxPaperDataClient.BoundaryPair?> ReadProofAsync()
+        {
+            if (minuteReader is not { Enabled: true } || index == null || futureOnly || repairSensexPair ||
+                PaperDataSource.Of(gateway, market.Code) != provider ||
+                timings.Read(market.Code, provider, boundary) is not { Retry: null } ||
+                timeProvider.GetUtcNow() >= boundary.AddMilliseconds(760) ||
+                nifty?.For(provider).HasStreamClose(market == TradingMarketCatalog.Sensex, boundary,
+                    timeProvider.GetUtcNow()) == true) return null;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(175));
+            try
+            {
+                var answer = await minuteReader.ReadBoundaryPairAsync(index, future, boundary, deadline.Token)
+                    .WaitAsync(deadline.Token);
+                return deadline.IsCancellationRequested ? null : answer;
+            }
+            catch (Exception error) when (!token.IsCancellationRequested && Execution.NiftyOptionWindow.Recoverable(error))
+            {
+                return null;
+            }
+        }
         async Task<GrowwHistoricalCandles> Fetch(string segment, string symbol, bool repair = false)
         {
             GrowwHistoricalCandles result;
@@ -408,6 +433,15 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 timings.Failed(market.Code, provider, now, "UnexpectedHistoryInterval");
             timings.Record(market.Code, provider, now, segment == "CASH", saved: false,
                 mismatch: result.Source != provider);
+            if (!repair && provider == "Upstox" && result.Source == provider && result.IntervalInMinutes == 1 &&
+                (segment == "CASH" || market == TradingMarketCatalog.Nifty) && !Current(result))
+            {
+                var pair = await proof.Value;
+                var bar = segment == "CASH" ? pair?.Cash : pair?.Future;
+                if (bar != null && PaperDataSource.Of(gateway, market.Code) == provider &&
+                    timeProvider.GetUtcNow() < boundary.AddMilliseconds(950))
+                    return result with { Candles = [..result.Candles, bar], ClosingPrice = bar.Close };
+            }
             return result;
         }
         bool Current(GrowwHistoricalCandles bars) => bars.Candles.Any(x =>
