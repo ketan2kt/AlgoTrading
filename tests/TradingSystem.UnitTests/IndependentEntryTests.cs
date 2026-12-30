@@ -46,7 +46,7 @@ public sealed class IndependentEntryTests
             RegimeTradingPermitted = false, RelaxedNiftyEntries = true };
         var p = IndexStrategyPortfolio.Create(new(), new());
         var signals = IndexChartStrategies.Discover(p, c, bars, new(), out _, out var scanned);
-        Assert.Equal(13, scanned.Distinct().Count());
+        Assert.Equal(14, scanned.Distinct().Count());
         Assert.Contains(signals, s => s.StrategyId == IndexChartStrategies.Inside &&
             s.Direction == (put ? Direction.Sell : Direction.Buy));
         Assert.False(c.RegimeTradingPermitted);
@@ -96,11 +96,11 @@ public sealed class IndependentEntryTests
         Assert.Contains(evidence.FailedConditions, reason =>
             reason.StartsWith($"{IndexChartStrategies.Inside} {(put ? "PE" : "CE")}: Confidence:", StringComparison.Ordinal));
         var s = IndexChartStrategies.ForSensex(p, c.InstrumentId, snapshot, bars, new(), [], out var first);
-        Assert.Equal(5, first.Length);
+        Assert.Equal(6, first.Length);
         Assert.All(first, id => Assert.True(IndexChartStrategies.PriceOnly(id)));
         IndexChartStrategies.ForSensex(p, c.InstrumentId, snapshot with { Vwap = 100, RelativeVolume = 1 },
             bars, new(), [], out var recovered);
-        Assert.Equal(12, recovered.Distinct().Count());
+        Assert.Equal(13, recovered.Distinct().Count());
         Assert.Equal(7, recovered.Count(id => !IndexChartStrategies.PriceOnly(id)));
         var admitted = IndexChartStrategies.QualifySensex(s, bars, c.ObservedAtUtc,
             _ => new(true, "ready", []));

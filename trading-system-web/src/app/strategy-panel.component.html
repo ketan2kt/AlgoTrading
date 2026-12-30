@@ -4,6 +4,14 @@
     <section>
       <button type="button" (click)="open('strategyRadar')"><strong>Strategy radar</strong><span>{{detail?'‹ Back':'All '+s.rows.length+' ›'}}</span></button>
       @if(detail){<p>1m chart patterns · {{s.close?time(s.close).slice(0,5)+' IST':'Waiting for scan'}}</p>}
+      @if(s.reading;as r){
+        <p title="Gap vs previous session's last completed candle · Opening move from 09:15 IST">
+          {{r.gap==='Unknown'?'Gap n/a':r.gap}} · {{r.openingState}}@if(r.warning!=='None'){ · {{r.warning}}}@if(r.midday){ · {{r.midday}}}
+        </p>
+        @if(detail){
+          <p>Open {{r.open}} · 09:30 {{r.at0930}}@if(r.at0945!=null){ · 09:45 {{r.at0945}}}@if(r.at1000!=null){ · 10:00 {{r.at1000}}}@if(r.midpoint!=null){ · Midpoint {{r.midpoint.toFixed(2)}}}</p>
+        }
+      }
       @for(r of s.rows.slice(0,detail?s.rows.length:3);track r.id){
         <div class="row"><span><b class="side" [class.up]="r.side==='CE'" [class.down]="r.side==='PE'">{{r.side||'–'}}</b>{{name(r.id)}}</span>
           <b [class.up]="r.state==='Entered'" [class.watch]="r.state==='Ready'">{{r.state}}</b></div>

@@ -8,6 +8,7 @@ namespace TradingSystem.Application.Execution;
 public static class IndexChartStrategies
 {
     public const string Version = "index-chart-v1";
+    public const int SensexChartCount = 13;
     public const string Inside = "inside-range-release";
     public const string Sweep = "range-edge-sweep-reversal";
     public const string SessionOpen = "session-open-reclaim";
@@ -21,7 +22,7 @@ public static class IndexChartStrategies
             RegimeTradingPermitted: false, Regime: MarketRegime.LowVolatilityCompression }
             ? context with { RegimeTradingPermitted = true } : context;
 
-    public static bool PriceOnly(string id) => id is Inside or Sweep or SessionOpen or Zone or Failed;
+    public static bool PriceOnly(string id) => id is Inside or Sweep or SessionOpen or Zone or Failed or IndexSessionRead.Recovery;
 
     public static IReadOnlyList<StrategySignal> Discover(ITradingStrategy portfolio,
         StrategyEvaluationContext c, IReadOnlyList<StrategyPriceBar> session, PriceActionStrategyOptions options)
@@ -35,7 +36,15 @@ public static class IndexChartStrategies
     public static IReadOnlyList<StrategySignal> Discover(ITradingStrategy portfolio,
         StrategyEvaluationContext c, IReadOnlyList<StrategyPriceBar> session, PriceActionStrategyOptions options,
         out StrategyEvaluationResult evidence, out string[] scanned)
+        => Discover(portfolio, c, session, options, out evidence, out scanned, out _);
+
+    public static IReadOnlyList<StrategySignal> Discover(ITradingStrategy portfolio,
+        StrategyEvaluationContext c, IReadOnlyList<StrategyPriceBar> session, PriceActionStrategyOptions options,
+        out StrategyEvaluationResult evidence, out string[] scanned, out IndexSessionRead? reading)
     {
+        reading = c.CandleIntervalSeconds == 60 && c.DataTradingPermitted &&
+            session.Count > 0 && session[^1].Close == c.CurrentPrice
+            ? IndexSessionRead.Read(session, c.ObservedAtUtc) : null;
         scanned = [];
         c = ChartContext(c);
         evidence = new(null, [!c.DataTradingPermitted ? "Chart scan blocked by data quality." :
@@ -64,10 +73,17 @@ public static class IndexChartStrategies
         var bars = session.TakeLast(15).ToArray();
         decimal atr = EntryOpportunityPolicy.Atr(bars[..^1]);
         if (atr <= 0m) return picks;
-        scanned = [..scanned, Inside, Sweep, SessionOpen, Zone, Failed];
+        scanned = [..scanned, Inside, Sweep, SessionOpen, Zone, Failed, IndexSessionRead.Recovery];
         var current = bars[^1];
         var prior = bars[^2];
         decimal reach = FirstEntryTimingPolicy.MaximumTriggerExtensionAtr * atr;
+        // A single 10:00 IST decision, not a new opportunity on each later close.
+        // Use the same chart admission limits, including maximum distance from the open.
+        if (reading is { RecoveryDue: true } recovery &&
+            c.LastEntryFor(IndexSessionRead.Recovery) is null &&
+            c.TradesByStrategyToday.GetValueOrDefault(IndexSessionRead.Recovery) == 0)
+            Add(IndexSessionRead.Recovery, Direction.Buy, recovery.Open, recovery.Open,
+                $"Opening recovery CE: 09:30 {recovery.At0930} after a fall of at least 0.15%; 10:00 {current.Close} above open {recovery.Open}.");
         foreach (var setup in SensexLevelEntryPolicy.Patterns(bars, atr))
             Add(setup.Name == SensexLevelEntryPolicy.Pullback ? Zone : Failed,
                 setup.Side, setup.Level, setup.Boundary, setup.Reason);
@@ -135,6 +151,11 @@ public static class IndexChartStrategies
     public static IReadOnlyList<StrategySignal> ForSensex(ITradingStrategy portfolio, Guid instrument,
         DecisionFeatureSnapshotV2 snapshot, IReadOnlyList<StrategyPriceBar> bars, PriceActionStrategyOptions options,
         IReadOnlyList<(string Strategy, DateTimeOffset Entry)> history, out string[] scanned)
+        => ForSensex(portfolio, instrument, snapshot, bars, options, history, out scanned, out _);
+
+    public static IReadOnlyList<StrategySignal> ForSensex(ITradingStrategy portfolio, Guid instrument,
+        DecisionFeatureSnapshotV2 snapshot, IReadOnlyList<StrategyPriceBar> bars, PriceActionStrategyOptions options,
+        IReadOnlyList<(string Strategy, DateTimeOffset Entry)> history, out string[] scanned, out IndexSessionRead? reading)
     {
         var regime = snapshot.State.State switch
         {
@@ -157,7 +178,7 @@ public static class IndexChartStrategies
             AtrPercent = snapshot.AtrPercent, RecentCandles = recent,
             MarketStructure = MarketStructureAnalyzer.Analyze(recent)
         };
-        return Discover(portfolio, context, bars, options, out _, out scanned);
+        return Discover(portfolio, context, bars, options, out _, out scanned, out reading);
     }
 
     public static IReadOnlyList<SensexEntrySelection> QualifySensex(IEnumerable<StrategySignal> candidates,

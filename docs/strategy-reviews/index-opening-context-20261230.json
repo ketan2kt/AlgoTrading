@@ -1,0 +1,14 @@
+{
+  "kind": "strategy",
+  "reason": "Add one 10:00 IST opening-recovery CE setup on each index, keeping the existing two-way retest. Rank equal-confidence independent candidates by deterioration of the opening move and by midday continuation. Show the session context in the strategy radar. No strategy is removed.",
+  "affected": ["nifty", "sensex"],
+  "tests": [
+    "tests/TradingSystem.UnitTests/IndexSessionReadTests.cs",
+    "tests/TradingSystem.UnitTests/IndependentEntryTests.cs",
+    "tests/TradingSystem.IntegrationTests/StrategyPanelTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ],
+  "baseline": "beed6636d0abc00539e0d45d64e79fae14cda1c6",
+  "financialStatus": "UNVERIFIED",
+  "limitations": "EXP-034 used index charts, not option fills or a full portfolio simulation. Existing entry checks can still reject a recovery and ordering can change which trade takes a contract. Stops, exits, sizing, risk controls and live arming are unchanged."
+}

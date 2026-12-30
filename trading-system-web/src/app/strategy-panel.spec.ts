@@ -18,7 +18,12 @@ const pulse=(tradeId:string)=>({observedAtUtc:close,positions:[{tradeId,quantity
 describe('strategy readings',()=>{
   it.each(['nifty','sensex'])('counts %s votes once and only on fresh scans',market=>{
     const v=snapshot(market);
+    v.strategyRadar!.sessionRead={gap:'Flat',openingState:'Down move held',warning:'Midpoint lost',
+      open:100,at0930:99,midday:'Midday up'};
     const scan=radar(v,now);
+    expect(scan.rows.some(r=>r.id==='opening-recovery-ce')).toBe(true);
+    expect(scan.reading?.midday).toBe('Midday up');
+    expect(radar(v,now+60000).reading).toBeUndefined();
     expect(scan.rows.slice(0,3).map(r=>r.state)).toEqual(['Entered','Ready','Watching']);
     expect(scan).toMatchObject({ce:1,pe:1,neutral:1});
     expect(radar(v,now+16000).rows.some(r=>r.state==='Ready')).toBe(false);

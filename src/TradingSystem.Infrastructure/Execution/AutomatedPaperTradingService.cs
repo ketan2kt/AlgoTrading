@@ -798,7 +798,8 @@ internal sealed partial class AutomatedPaperTradingService(
         var previousBars=previousSessionCandles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
         var priceOptions = scope.ServiceProvider.GetRequiredService<IOptions<PriceActionStrategyOptions>>().Value;
         var charts = IndexChartStrategies.Discover(strategy, strategyContext, sessionBars, priceOptions,
-            out var discovered, out var scannedCharts);
+            out var discovered, out var scannedCharts, out var sessionRead);
+        cycleInputs["sessionRead"] = sessionRead;
         var chartContext = IndexChartStrategies.ChartContext(strategyContext);
         cycleInputs["chartScans"] = scannedCharts;
         cycleInputs["closeToChartsMs"] = DecisionOffset();
@@ -919,7 +920,9 @@ internal sealed partial class AutomatedPaperTradingService(
         var portfolio = choices.Where(item => handoff.Retry?.Signal is not { } retry ||
                 StrategyEvaluationContext.SetupId(retry.StrategyId) == StrategyEvaluationContext.SetupId(item.Signal.StrategyId)
                 && retry.Direction == item.Signal.Direction)
-            .OrderByDescending(x => x.Signal.Confidence).ThenBy(x => x.Signal.StrategyId,StringComparer.Ordinal).ToArray();
+            .OrderByDescending(x => x.Signal.Confidence)
+            .ThenByDescending(x => sessionRead?.Priority(x.Signal.Direction) ?? 0)
+            .ThenBy(x => x.Signal.StrategyId,StringComparer.Ordinal).ToArray();
         cycleInputs["portfolio"] = portfolio.Select(x => new { x.Signal.StrategyId, x.Signal.Direction }).ToArray();
         if (portfolio.Length != 0)
             strategyEvaluation = strategyEvaluation with { Signal = portfolio[0].Signal };
@@ -947,7 +950,7 @@ internal sealed partial class AutomatedPaperTradingService(
         if (latestCandle.IntervalSeconds == 60 && handoff.Retry?.Signal == null)
             scope.ServiceProvider.GetService<StrategyRadar>()?.Record("nifty", candleDecisionTime,
                 scannedCharts, charts, portfolio.Select(x =>
-                    (x.Signal.StrategyId, x.Signal.Direction, x.Signal.ExpiresAtUtc)));
+                    (x.Signal.StrategyId, x.Signal.Direction, x.Signal.ExpiresAtUtc)), sessionRead);
         if (signal is null && handoff.Retry == null &&
             latestCandle.IntervalSeconds == 60)
         {

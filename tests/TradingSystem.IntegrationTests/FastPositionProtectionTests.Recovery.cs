@@ -146,7 +146,7 @@ public sealed partial class FastPositionProtectionTests
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         Task Run() => f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex,limit.Token);
         await Run();
-        Assert.Equal(5, radar.Read("sensex",f.Clock.Now)!.Scanned.Length);
+        Assert.Equal(6, radar.Read("sensex",f.Clock.Now)!.Scanned.Length);
         var calls = f.Lots.ReadCount;
         feed.SensexFutureStored("Upstox",future.Id,close);
         feed.SensexFutureStored("Groww", Guid.NewGuid(), close);
@@ -156,7 +156,7 @@ public sealed partial class FastPositionProtectionTests
         {
             feed.SensexFutureStored("Groww", future.Id, close);
             await Run();
-            Assert.Equal(5, radar.Read("sensex",f.Clock.Now)!.Scanned.Length);
+            Assert.Equal(6, radar.Read("sensex",f.Clock.Now)!.Scanned.Length);
             Assert.Equal(++calls, f.Lots.ReadCount);
             await Run();
             Assert.Equal(calls, f.Lots.ReadCount);
@@ -195,7 +195,7 @@ public sealed partial class FastPositionProtectionTests
             await Run();
             Assert.Equal("Upstox", routes.GetSource("sensex"));
             Assert.Equal("Groww", routes.GetSource("nifty"));
-            Assert.Equal(12, radar.Read("sensex", f.Clock.Now)!.Scanned.Distinct().Count());
+            Assert.Equal(13, radar.Read("sensex", f.Clock.Now)!.Scanned.Distinct().Count());
             await Run();
             Assert.Equal(1, await db.MarketStrategyAudits.CountAsync(a => a.Outcome == "SensexSetupLifecycle"));
             Assert.False(await db.MarketPaperPositions.AnyAsync());
@@ -207,17 +207,17 @@ public sealed partial class FastPositionProtectionTests
             await routes.UseBackupAsync("sensex", limit.Token);
             feed.SensexFutureStored("Groww", future.Id, close);
             await Run();
-            Assert.Equal(5, radar.Read("sensex", f.Clock.Now)!.Scanned.Length);
+            Assert.Equal(6, radar.Read("sensex", f.Clock.Now)!.Scanned.Length);
             for (var i = 0; i < 30; i++) db.Candles.Add(Bar(future.Id, i, "Upstox"));
             await db.SaveChangesAsync(limit.Token);
             feed.SensexFutureStored("Upstox", future.Id, close);
             await Run();
-            Assert.Equal(5, radar.Read("sensex", f.Clock.Now)!.Scanned.Length);
+            Assert.Equal(6, radar.Read("sensex", f.Clock.Now)!.Scanned.Length);
             for (var i = 0; i < 30; i++) db.Candles.Add(Bar(spot.Id, i, "Upstox"));
             await db.SaveChangesAsync(limit.Token);
             f.Clock.Now = close.AddSeconds(8);
             await Run();
-            Assert.Equal(12, radar.Read("sensex", f.Clock.Now)!.Scanned.Distinct().Count());
+            Assert.Equal(13, radar.Read("sensex", f.Clock.Now)!.Scanned.Distinct().Count());
             await Run();
             Assert.Equal(1, await db.MarketStrategyAudits.CountAsync(a => a.Outcome == "SensexSetupLifecycle"));
             Assert.False(await db.MarketPaperPositions.AnyAsync());
@@ -229,7 +229,7 @@ public sealed partial class FastPositionProtectionTests
         if (notify) feed.SensexFutureStored("Groww",future.Id,close);
         if (earlyNotice) f.Clock.Now = close.AddSeconds(5);
         await Run();
-        Assert.Equal(12,radar.Read("sensex",f.Clock.Now)!.Scanned.Distinct().Count());
+        Assert.Equal(13,radar.Read("sensex",f.Clock.Now)!.Scanned.Distinct().Count());
         await Run();
         Assert.Equal(calls+1,f.Lots.ReadCount);
         Assert.Equal(1,await db.MarketStrategyAudits.CountAsync(a => a.Outcome == "SensexSetupLifecycle"));

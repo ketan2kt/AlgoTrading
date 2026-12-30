@@ -170,7 +170,8 @@ public sealed record TradingWorkspaceSnapshot(
     string PaperMarketDataSource = "Groww",
     WorkspaceCompletedPnl? CompletedTradePnl = null, WorkspaceRadar? StrategyRadar = null);
 
-public sealed record WorkspaceRadar(DateTimeOffset CloseUtc, string[] Scanned, WorkspaceRadarMatch[] Matches);
+public sealed record WorkspaceRadar(DateTimeOffset CloseUtc, string[] Scanned, WorkspaceRadarMatch[] Matches,
+    IndexSessionRead? SessionRead = null);
 public sealed record WorkspaceRadarMatch(string Id, string Side, DateTimeOffset? ReadyUntilUtc);
 
 public sealed record WorkspaceCompletedPnl(DateOnly TradingDate, decimal NetPnl, int TradeCount);

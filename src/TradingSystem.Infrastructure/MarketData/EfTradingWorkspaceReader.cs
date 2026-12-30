@@ -590,7 +590,7 @@ internal sealed class EfTradingWorkspaceReader(
             operationalReports,
             definition.Code, engineRead, previousSessionClose, chartEntries,
             PaperMarketDataSource: dataSource, CompletedTradePnl: completedTradePnl,
-            StrategyRadar: radar?.Read(market, now));
+            StrategyRadar: radar?.Read(market, now, previousSessionClose));
         return chartCache?.Apply(snapshot) ?? snapshot;
 
         TradingWorkspaceSnapshot Empty(string status, string detail) => WithChart(new(

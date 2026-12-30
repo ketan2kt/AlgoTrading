@@ -509,6 +509,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         {
             RecoveryWatch? recovery = null;
             IReadOnlyList<SensexEntrySelection> independent = [];
+            IndexSessionRead? sessionRead = null;
             async Task<Candle[]> PreviousSessionsAsync()
             {
                 var candidates=await db.Candles.AsNoTracking().Where(c=>c.InstrumentId==underlying.Id &&
@@ -528,7 +529,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                     ? IndexChartStrategies.ForSensex(scope.ServiceProvider.GetRequiredService<ITradingStrategy>(),
                         underlying.Id, decisionSnapshotV2!, priceBars,
                         scope.ServiceProvider.GetRequiredService<IOptions<PriceActionStrategyOptions>>().Value,
-                        prior.Select(p => (p.Strategy, p.OpenedAtUtc)).ToArray(), out scannedCharts)
+                        prior.Select(p => (p.Strategy, p.OpenedAtUtc)).ToArray(), out scannedCharts, out sessionRead)
                     : [];
                 var waitingForInputs = false;
                 if (handoff.Retry?.Watch == null && priceBars.Length >= 16)
@@ -536,12 +537,12 @@ internal sealed partial class MultiMarketPaperTradingService(
                     var incomplete = decisionSnapshotV2!.Vwap <= 0m;
                     if (incomplete && sensexFutureId is { } id)
                         partialScan = new(candleSource, underlying.Id, id, close, priceBars[^1]);
-                    if (incomplete || scannedCharts.Length < 12 || partialScan?.Close == close)
+                    if (incomplete || scannedCharts.Length < IndexChartStrategies.SensexChartCount || partialScan?.Close == close)
                     {
                         var status = incomplete ? "ChartFuturesPending" :
-                            scannedCharts.Length < 12 ? "ChartInputsIncomplete" : "ChartFuturesRecovered";
+                            scannedCharts.Length < IndexChartStrategies.SensexChartCount ? "ChartInputsIncomplete" : "ChartFuturesRecovered";
                         await evidence.WriteAsync(() => evidenceRecorder.RecordAsync(market.Code, "regular",
-                            "ChartScan", status, $"Sensex {close:O}: {scannedCharts.Length}/12 chart strategies scanned.",
+                            "ChartScan", status, $"Sensex {close:O}: {scannedCharts.Length}/{IndexChartStrategies.SensexChartCount} chart strategies scanned.",
                             timeProvider.GetUtcNow(), new { close, candleSource, sensexFutureId, scannedCharts,
                                 cashBar = priceBars[^1], previousCashBar = retryCharts?.Bar,
                                 cashChanged = retryCharts != null && retryCharts.Bar != priceBars[^1],
@@ -590,7 +591,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                     var selectedAt = timeProvider.GetUtcNow();
                     var selectedReason = $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}";
                     var selectedDetails = new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
-                            streamMinute = streamGeneration.HasValue, source = candleSource, scannedCharts, streamReference, inputTiming,
+                            streamMinute = streamGeneration.HasValue, source = candleSource, scannedCharts, sessionRead, streamReference, inputTiming,
                             feedRecheck = handoff.Retry != null };
                     await evidence.WriteAsync(() => evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection",
                         waitingForInputs ? "AwaitingInputs" : "SelectionCompleted",
@@ -598,13 +599,13 @@ internal sealed partial class MultiMarketPaperTradingService(
                 }
                 // A chart-only pass can have finished while the original
                 // continuation was observing prices. Never replace its radar
-                // with the earlier incomplete five-route snapshot.
-                var completedDuringWait = retryCharts == null && scannedCharts.Length < 12 &&
+                // with the earlier price-only snapshot.
+                var completedDuringWait = retryCharts == null && scannedCharts.Length < IndexChartStrategies.SensexChartCount &&
                     decisionSnapshotV2!.Vwap <= 0m && sensexFutureId != null && partialScan == null;
                 if (waitingForInputs && charts.Count == 0)
                 {
                     if (!completedDuringWait)
-                        scope.ServiceProvider.GetService<StrategyRadar>()?.Record(market.Code, close, scannedCharts, charts, []);
+                        scope.ServiceProvider.GetService<StrategyRadar>()?.Record(market.Code, close, scannedCharts, charts, [], sessionRead);
                     return;
                 }
                 var eligibleCharts = retryCharts == null ? charts :
@@ -622,7 +623,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 if (!completedDuringWait && handoff.Retry?.Watch == null)
                     scope.ServiceProvider.GetService<StrategyRadar>()?.Record(market.Code, latest.OpenTimeUtc.AddMinutes(1),
                         scannedCharts, charts, independent.Where(x => x.Candidate.Direction.HasValue && x.Opportunity != null)
-                            .Select(x => (x.Candidate.Strategy, x.Candidate.Direction!.Value, x.Opportunity!.ExpiresAtUtc)));
+                            .Select(x => (x.Candidate.Strategy, x.Candidate.Direction!.Value, x.Opportunity!.ExpiresAtUtc)), sessionRead);
                 if (waitingForInputs && independent.Count == 0) return;
                 if (retryCharts != null)
                 {
@@ -641,7 +642,8 @@ internal sealed partial class MultiMarketPaperTradingService(
             handoff.Decided();
             // Never let a minute-long confirmation watch consume the window
             // for a separate, already qualified entry. No parallel EF writes.
-            foreach (var item in independent.OrderByDescending(x => x.Candidate.Confidence))
+            foreach (var item in independent.OrderByDescending(x => x.Candidate.Confidence)
+                         .ThenByDescending(x => x.Candidate.Direction is { } side ? sessionRead?.Priority(side) ?? 0 : 0))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (handoff.Pending || PaperDataSource.Of(gateway, market.Code) != latest.Source) return;

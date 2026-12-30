@@ -16,6 +16,8 @@ export interface StrategyDesk {
 }
 export interface RadarFrame {
   closeUtc:string; scanned:string[];
+  sessionRead?:{gap:string;openingState:string;warning:string;midday?:string|null;
+    open:number;at0930:number;at0945?:number|null;at1000?:number|null;midpoint?:number|null}|null;
   matches:{id:string;side:string;readyUntilUtc:string|null}[];
 }
 export interface Board {
@@ -30,7 +32,7 @@ const labels:Record<string,string>={
   'momentum-expansion':'Momentum','inside-range-release':'Inside bar',
   'range-edge-sweep-reversal':'Range sweep','session-open-reclaim':'Open reclaim',
   'trend-zone-retest':'Trend retest','failed-breakout-reversal':'Failed breakout',
-  'nifty-completed-breakout-retest':'Breakout retest'
+  'opening-recovery-ce':'Opening recovery CE','nifty-completed-breakout-retest':'Breakout retest'
 };
 const setup=(t:WorkspaceTradeOverlay)=>(t.setupId||t.strategy||'Unknown').split('|')[0]
   .replace(/^selective-hedge-/,'').replace(/^exploration-/,'');
@@ -59,7 +61,7 @@ export function radar(view:TradingWorkspaceSnapshot,now:number){
   rows.sort((a,b)=>rank.indexOf(a.state)-rank.indexOf(b.state));
   const ce=rows.filter(x=>x.vote==='CE').length,pe=rows.filter(x=>x.vote==='PE').length;
   const votes=rows.filter(r=>frame?.scanned.includes(r.id)).map(r=>r.vote).sort((a,b)=>(a||'Z').localeCompare(b||'Z'));
-  return {rows,ce,pe,votes,neutral:votes.length-ce-pe,close:frame?.closeUtc};
+  return {rows,ce,pe,votes,neutral:votes.length-ce-pe,close:frame?.closeUtc,reading:frame?.sessionRead};
 }
 
 export function exposure(desk:StrategyDesk,now:number){

@@ -1,3 +1,4 @@
+using TradingSystem.Application.Execution;
 using TradingSystem.Application.Strategies;
 using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure.MarketData;
@@ -63,6 +64,22 @@ public sealed class StrategyPanelTests
         state.Record(market,Close.AddMinutes(-1),[],[],[]);
         Assert.Equal(Close.AddSeconds(12), state.Read(market,Close)!.Matches[0].ReadyUntilUtc);
         Assert.Null(state.Read(market,Close.AddMinutes(1)));
+    }
+
+    [Theory]
+    [InlineData("nifty")]
+    [InlineData("sensex")]
+    public void RadarShowsOnlyAFreshReadingAndOnlyUsesEarlierSessionsForGaps(string market)
+    {
+        var day = new DateOnly(2026,12,28);
+        var close = IndexEntrySession.Start(day).AddMinutes(45);
+        var radar = new StrategyRadar();
+        var read = new IndexSessionRead(100, 99.7m, 99.9m, 100.1m, 99.85m, "None", null);
+        radar.Record(market, close, [IndexSessionRead.Recovery], [], [], read);
+        Assert.Equal("Unknown", radar.Read(market, close, new(90, day))!.SessionRead!.Gap);
+        Assert.Equal("Gap up", radar.Read(market, close, new(99, day.AddDays(-3)))!.SessionRead!.Gap);
+        Assert.Equal("Unknown", radar.Read(market, close)!.SessionRead!.Gap);
+        Assert.Null(radar.Read(market, close.AddMinutes(1)));
     }
 
     [Fact]

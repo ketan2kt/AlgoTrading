@@ -187,7 +187,7 @@ internal static class DailyEngineHealthReader
         "ChartFuturesZeroVolume" => "Later futures history reported zero volume; volume strategies could not run",
         "ChartFuturesLateVolume" => "Positive volume found in later history; full scan not confirmed at the close",
         "ChartFuturesDisagreement" => "Brokers reported different futures volumes for the same minute",
-        "ChartFuturesRecovered" => "Delayed futures recovered: all 12 chart strategies scanned",
+        "ChartFuturesRecovered" => "Delayed futures recovered: all chart strategies scanned",
         _ => null
     };
 }
