@@ -252,7 +252,13 @@ public sealed partial class FastPositionProtectionTests
                 "EngineEvidence.sensex.regular", "Scan", end.AddMilliseconds(ms),
                 System.Text.Json.JsonSerializer.Serialize(new { phase = "ChartScan", status })));
             Scan("ChartFuturesPending", 511);
-            if (i == 4) Scan("ChartFuturesRecovered", 634);
+            if (i == 4)
+            {
+                Scan("ChartFuturesRecovered", 634);
+                db.SystemEvents.Add(new(Guid.NewGuid(), "Information", "EngineEvidence.sensex.regular", "Scan",
+                    end.AddSeconds(61), System.Text.Json.JsonSerializer.Serialize(new { phase = "ChartScan",
+                        status = "ChartFuturesPending", evidence = new { close = end } })));
+            }
             db.SystemEvents.Add(new(Guid.NewGuid(), "Information", "EngineEvidence.sensex.latency",
                 "Publication check", end.AddSeconds(72), System.Text.Json.JsonSerializer.Serialize(new {
                     phase = "SensexVolume", status = "PublicationCheck",

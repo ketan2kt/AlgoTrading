@@ -19,6 +19,16 @@ public sealed class OperationalDiagnosticsController(
     private const string ApiKeyHeader = "X-Sarthi-Diagnostics-Key";
 
 
+    [HttpGet("sensex-volume")]
+    public async Task<ActionResult<SensexVolumeReport>> GetSensexVolume(
+        [FromServices] ISensexVolumeAudit audit, CancellationToken cancellationToken)
+    {
+        var authorization = AuthorizeRequest();
+        if (authorization is not null) return authorization;
+        var report = await audit.ReadAsync(cancellationToken);
+        return report is null ? NoContent() : Ok(report);
+    }
+
     [HttpGet("engine-evidence")]
     public async Task<ActionResult<EngineEvidencePage>> GetEngineEvidence(
         [FromQuery] DateOnly date, [FromQuery] string market = "all",

@@ -40,8 +40,14 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping);
                 deadline.CancelAfter(TimeSpan.FromMilliseconds(900));
                 reads++;
-                var rows = await paper.ReadFreshNativeHistoryAsync(other, new("BSE", "FNO",
-                    future.GrowwSymbol!, open, end, "1minute"), deadline.Token);
+                var rows = await ReadStandbyHistoryAsync(ct => paper.ReadFreshNativeHistoryAsync(other,
+                    new("BSE", "FNO", future.GrowwSymbol!, open, end, "1minute"), ct),
+                    reads, stopping, deadline.Token);
+                if (rows is null)
+                {
+                    last = Result("TransientReadFailure");
+                    continue;
+                }
                 volumeReview.Observe(future.Id, other, end, rows);
                 var state = CheckSensexStandby(rows, other, end);
                 if (state == "BarAbsent" && other == "Upstox" && Needed())
@@ -69,6 +75,28 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
         catch (Exception e)
         {
             return Result(e is OperationCanceledException or TimeoutException ? "Timeout" : "ReadOrImportFailed");
+        }
+    }
+
+    // A transient failure of read one must not cancel the already budgeted
+    // second window. Never retry a write, shutdown, quota or credential error.
+    internal static async Task<GrowwHistoricalCandles?> ReadStandbyHistoryAsync(
+        Func<CancellationToken, Task<GrowwHistoricalCandles>> read, int attempt,
+        CancellationToken stopping, CancellationToken deadline)
+    {
+        try
+        {
+            var rows = await read(deadline);
+            deadline.ThrowIfCancellationRequested();
+            return rows;
+        }
+        catch (Exception error) when (attempt == 1 && !stopping.IsCancellationRequested &&
+            error is TimeoutException or OperationCanceledException or
+                HttpRequestException { StatusCode: null or System.Net.HttpStatusCode.RequestTimeout or
+                    System.Net.HttpStatusCode.BadGateway or System.Net.HttpStatusCode.ServiceUnavailable or
+                    System.Net.HttpStatusCode.GatewayTimeout } or GrowwApiException { StatusCode: 408 or 502 or 503 or 504 })
+        {
+            return null;
         }
     }
 

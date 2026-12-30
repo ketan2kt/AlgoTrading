@@ -318,6 +318,7 @@ public static class DependencyInjection
         services.AddScoped<ISelfImprovementResearchReader, EfSelfImprovementResearchReader>();
         services.AddScoped<IDailyResearchPipelineV2Reader, EfDailyResearchPipelineV2Reader>();
         services.AddScoped<IDailyTradingDiagnosticsReader, EfDailyTradingDiagnosticsReader>();
+        services.AddSingleton<ISensexVolumeAudit, SensexVolumeAudit>();
         services.AddScoped<ILiveProtectionMonitor, EfLiveProtectionMonitor>();
         services.AddScoped<IEngineEvidenceReader, EfEngineEvidenceReader>();
         services.AddScoped<ILiveTradeDiagnosticsReader, EfLiveTradeDiagnosticsReader>();

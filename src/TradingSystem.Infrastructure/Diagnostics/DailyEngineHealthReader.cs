@@ -28,7 +28,8 @@ internal static class DailyEngineHealthReader
             count(*)::int AS "Count", min("OccurredAtUtc") AS "FirstAtUtc", max("OccurredAtUtc") AS "LastAtUtc",
             max(CASE WHEN status = 'SlowCycle' AND d #>> '{evidence,elapsedMs}' ~ '^[0-9]{1,12}$'
                      THEN (d #>> '{evidence,elapsedMs}')::bigint END) AS "MaxElapsedMs",
-            CASE WHEN phase = 'SensexVolume' THEN d #>> '{evidence,previousMinute,Close}' END AS "ReviewedClose",
+            CASE WHEN phase = 'SensexVolume' THEN d #>> '{evidence,previousMinute,Close}'
+                 WHEN phase = 'ChartScan' THEN d #>> '{evidence,close}' END AS "ReviewedClose",
             CASE WHEN phase = 'SensexVolume' THEN d #>> '{evidence,previousMinute,Status}' END AS "VolumeStatus"
         FROM (
             SELECT "EventType", "OccurredAtUtc", "DetailsJson" AS d,
@@ -64,7 +65,15 @@ internal static class DailyEngineHealthReader
         }
         foreach (var b in records.Where(b => b.Phase == "ChartScan").OrderBy(b => b.FirstAtUtc))
             if (b.Status is "ChartFuturesPending" or "ChartFuturesRecovered" or "ChartRegimeBlocked" or "ChartInputsIncomplete")
-                chartMinutes[b.FirstAtUtc.AddTicks(-(b.FirstAtUtc.Ticks % TimeSpan.TicksPerMinute))] = b.Status;
+            {
+                // Buffered receipts can cross the minute boundary or arrive
+                // out of order. Only a complete pass can resolve a partial one.
+                var at = DateTimeOffset.TryParse(b.ReviewedClose, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var recorded) && recorded.Ticks % TimeSpan.TicksPerMinute == 0
+                    ? recorded : b.FirstAtUtc.AddTicks(-(b.FirstAtUtc.Ticks % TimeSpan.TicksPerMinute));
+                if (chartMinutes.GetValueOrDefault(at) != "ChartFuturesRecovered")
+                    chartMinutes[at] = b.Status;
+            }
         // Only annotate an actual unresolved scan for this exact close.
         // A history correction must never undo a successful same-minute recovery.
         if (market == "sensex")

@@ -159,9 +159,21 @@ public sealed class GrowwReadOnlyGateway(
         return new GrowwQuote(lastPrice, null, null, null, null, null, null, null, null);
     }
 
-    public async Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(
+    public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(
         GrowwHistoricalCandleRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) => ReadHistoryAsync(request, null, cancellationToken);
+
+    // The close audit must not renew a session or mistake a null placeholder
+    // (normally treated as non-executable zero) for an exchange-reported zero.
+    internal Task<GrowwHistoricalCandles> ReadVolumeHistoryAsync(
+        GrowwHistoricalCandleRequest request, string existingToken, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(existingToken);
+        return ReadHistoryAsync(request, existingToken, cancellationToken);
+    }
+
+    private async Task<GrowwHistoricalCandles> ReadHistoryAsync(
+        GrowwHistoricalCandleRequest request, string? existingToken, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ValidateIdentifier(request.Exchange, nameof(request.Exchange));
@@ -180,7 +192,7 @@ public sealed class GrowwReadOnlyGateway(
             ("start_time", request.StartUtc.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)),
             ("end_time", request.EndUtc.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)),
             ("candle_interval", request.CandleInterval));
-        var payload = await GetPayloadAsync<HistoricalPayload>(path, cancellationToken);
+        var payload = await GetPayloadAsync<HistoricalPayload>(path, cancellationToken, existingToken);
         if (payload.Candles is null || payload.IntervalInMinutes <= 0)
         {
             throw Malformed("Groww historical response omitted candles or interval.");
@@ -188,6 +200,8 @@ public sealed class GrowwReadOnlyGateway(
 
         var candles = payload.Candles
             .Where(value => !IsIncompleteCandle(value))
+            .Where(value => existingToken == null || value.ValueKind != JsonValueKind.Array ||
+                value.GetArrayLength() < 6 || value[5].ValueKind != JsonValueKind.Null)
             .Select(ParseCandle)
             .ToArray();
         if (payload.Candles.Length > 0 && candles.Length == 0)

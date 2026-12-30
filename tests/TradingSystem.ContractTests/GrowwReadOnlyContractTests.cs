@@ -304,6 +304,26 @@ public sealed class GrowwReadOnlyContractTests
     }
 
     [Fact]
+    public async Task VolumeAuditDoesNotCountNullAsZeroOrRequestNewAccess()
+    {
+        using var gateway = CreateGateway(request =>
+        {
+            Assert.Equal("audit-session", request.Headers.Authorization?.Parameter);
+            Assert.Equal(HttpMethod.Get, request.Method);
+            return Json(HttpStatusCode.OK, """
+                {"status":"SUCCESS","payload":{"candles":[
+                ["2026-12-30T12:37:00",82003,82003,82003,82003,null],
+                ["2026-12-30T12:38:00",82003,82003,82003,82003,0]],
+                "closing_price":82003,"interval_in_minutes":1}}
+                """);
+        });
+        var end = new DateTimeOffset(2026,12,30,7,9,0,TimeSpan.Zero);
+        var rows = await gateway.ReadVolumeHistoryAsync(new("BSE", "FNO", "BSE-SENSEX-31Dec26-FUT",
+            end.AddMinutes(-2), end, "1minute"), "audit-session", CancellationToken.None);
+        Assert.Equal("2026-12-30T12:38:00", Assert.Single(rows.Candles).SourceTimestamp);
+    }
+
+    [Fact]
     public async Task HistoricalFuturesCandleAllowsNullVolumeAndFailsClosedDownstream()
     {
         var gateway = CreateGateway(_ => Json(HttpStatusCode.OK, """
