@@ -1,0 +1,18 @@
+{
+  "kind": "strategy",
+  "tradeDecisionsUnchanged": false,
+  "baseline": "45a1934080ea0ba8baf9948fc0376b3eed56e030",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Operational timing only: prepare existing index and nearest unexpired future identities just before the close with the same fallback queries. Warm the existing fixed Nifty model and candle read and reserve a modest thread floor. Start the first alternate Sensex volume read earlier and allow the existing serial chart-only pass during a pending strike read when there is no price-only candidate. Actual availability and hence decisions may differ; no entry conditions, stops, exits, risk, lot settings or broker routing change.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/CloseContractsTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Minutes.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StrikeRetries.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ],
+  "financialStatus": "UNVERIFIED",
+  "limitations": "The 13:19 IST post-restart close on 45a1934 took 3391 ms for Sensex and 6992 ms for Nifty. Timing must be checked in production against all eligible closes, not just the first partial pass. No synthetic volume or P&L claim."
+}

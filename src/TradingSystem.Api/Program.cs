@@ -11,6 +11,12 @@ using TradingSystem.Api.Controllers;
 using TradingSystem.Infrastructure;
 using TradingSystem.Api.PublicContact;
 
+// On small App Service plans, simultaneous cold EF, model and feed work
+// otherwise queues both minute clocks behind worker injection. Keep any
+// higher host minimum and leave I/O threads and maximum limits unchanged.
+ThreadPool.GetMinThreads(out var workerMinimum, out var ioMinimum);
+if (workerMinimum < 6) ThreadPool.SetMinThreads(6, ioMinimum);
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Host.UseSerilog((context, services, logger) => logger

@@ -570,7 +570,9 @@ internal sealed partial class MultiMarketPaperTradingService(
                 {
                     (selection, recovery) = await SelectRecoveryAsync(db, scope.ServiceProvider, priceBars, today,
                         latest.Source, marketStateV2!.Confidence, cancellationToken, streamGeneration,
-                        handoff.Retry?.Watch?.BeforeSignal, handoff.Retry?.Watch == null);
+                        handoff.Retry?.Watch?.BeforeSignal, handoff.Retry?.Watch == null,
+                        charts.Count == 0 && handoff.Retry == null && partialScan?.Close == close
+                            ? JoinPendingChartsAsync : null);
                     if (inputTiming?.RouteChanged == true && handoff.Request(close, new(null, null)))
                     {
                         lastEvaluated.TryRemove(market.Code, out _);
@@ -602,9 +604,15 @@ internal sealed partial class MultiMarketPaperTradingService(
                         waitingForInputs ? "AwaitingInputs" : "SelectionCompleted",
                         selectedReason, selectedAt, selectedDetails, cancellationToken));
                 }
+                // A chart-only pass can have finished while the original
+                // continuation was observing prices. Never replace its radar
+                // with the earlier incomplete five-route snapshot.
+                var completedDuringWait = retryCharts == null && scannedCharts.Length < 12 &&
+                    decisionSnapshotV2!.Vwap <= 0m && sensexFutureId != null && partialScan == null;
                 if (waitingForInputs && charts.Count == 0)
                 {
-                    scope.ServiceProvider.GetService<StrategyRadar>()?.Record(market.Code, close, scannedCharts, charts, []);
+                    if (!completedDuringWait)
+                        scope.ServiceProvider.GetService<StrategyRadar>()?.Record(market.Code, close, scannedCharts, charts, []);
                     return;
                 }
                 var eligibleCharts = retryCharts == null ? charts :
@@ -619,7 +627,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                         s => SensexEntryOpportunityReadiness.Assess(s, priceBars, previousBars,
                             lifecycle!, sensexReference, interval, now));
                 }
-                if (handoff.Retry?.Watch == null)
+                if (!completedDuringWait && handoff.Retry?.Watch == null)
                     scope.ServiceProvider.GetService<StrategyRadar>()?.Record(market.Code, latest.OpenTimeUtc.AddMinutes(1),
                         scannedCharts, charts, independent.Where(x => x.Candidate.Direction.HasValue && x.Opportunity != null)
                             .Select(x => (x.Candidate.Strategy, x.Candidate.Direction!.Value, x.Opportunity!.ExpiresAtUtc)));
@@ -656,6 +664,12 @@ internal sealed partial class MultiMarketPaperTradingService(
         async Task JoinWatchAsync(Task watch, Task premium)
         {
             var both = Task.WhenAll(watch, premium);
+            await JoinPendingChartsAsync(watch);
+            await both;
+        }
+
+        async Task JoinPendingChartsAsync(Task watch)
+        {
             // The watch reads quotes only. While it is waiting the same serial
             // lane can finish the seven outstanding routes in a fresh scope.
             // A chart-only attempt cannot start or replace a dip watch. Both
@@ -678,7 +692,6 @@ internal sealed partial class MultiMarketPaperTradingService(
                     }
                 }
             }
-            await both;
         }
 
         async Task ProcessEntryAsync(SensexEntrySelection? selection, RecoveryWatch? recovery)

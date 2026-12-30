@@ -16,6 +16,9 @@ public static class NiftyForecastPolicy
     public const string Interest = "nifty-oi-cutoff";
     public const string Forecast = "nifty-payoff-forecast";
     public const string Version = "2026q4-v1";
+    // Load the exact same immutable weights used by Prepare/Select. No
+    // evaluation, orders, database access or synthetic inputs at startup.
+    public static void WarmModel() => _ = ForecastModels.Current;
     public static bool Owns(string strategyId) => StrategyEvaluationContext.SetupId(strategyId) is Forecast or Interest;
 
     public static PaperExitReason Exit(decimal bid, decimal stop, decimal planTarget, TimeOnly localTime,

@@ -245,6 +245,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         var fast = nifty != null;
         var gate = new NiftyClosedMinuteRefresh(retrySeconds: 4, firstAttemptMs: fast ? 50 : 1000);
         var bootstrapped = new Dictionary<string, DateOnly>(StringComparer.Ordinal);
+        Task<CloseContracts?>? contracts = null;
+        DateTimeOffset prepared = default;
         // The shorter tick inspects memory only. Only verified publication
         // misses can consume additional attempts, never HTTP failures.
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(fast ? 100 : 1000), timeProvider);
@@ -252,6 +254,16 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         {
             var now = timeProvider.GetUtcNow();
             var india = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
+            if (fast && india.Second == 59)
+            {
+                var next = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(1);
+                if (next > prepared && contracts is not { IsCompleted: false } &&
+                    MinuteDue(market, TimeZoneInfo.ConvertTime(next, IndiaTimeZone), out _))
+                {
+                    prepared = next;
+                    contracts = PrepareContractsAsync(market, next, token);
+                }
+            }
             if (!MinuteDue(market, india, out var closingBar)) continue;
             var start = new DateTimeOffset(india.Date + market.SessionStart.ToTimeSpan(), india.Offset).ToUniversalTime();
             var provider = PaperDataSource.Of(gateway, market.Code);
@@ -290,7 +302,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 timeout.CancelAfter(TimeSpan.FromSeconds(8));
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-                var future = await db.Instruments.AsNoTracking().Where(i => i.Exchange == market.Exchange &&
+                var pair = CloseContracts.Ready(contracts, market, now);
+                var future = pair?.Future ?? await db.Instruments.AsNoTracking().Where(i => i.Exchange == market.Exchange &&
                     i.Type == InstrumentType.Future && i.TradingSymbol.StartsWith(market.ExecutionUnderlying) &&
                     i.ExpiryDate >= day && i.IsActive).OrderBy(i => i.ExpiryDate).ThenBy(i => i.TradingSymbol)
                     .FirstOrDefaultAsync(timeout.Token);
@@ -301,7 +314,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                     timings.Failed(market.Code, provider, now, "MissingFuturesInstrument");
                     continue;
                 }
-                var index = needIndex ? await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
+                var index = needIndex ? pair?.Cash ?? await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
                     i.Exchange == market.Exchange && i.Type == InstrumentType.Index && i.IsActive &&
                     i.TradingSymbol == market.UnderlyingSymbol, timeout.Token) : null;
                 if (needIndex && index?.GrowwSymbol is null)
@@ -312,7 +325,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 stage = "HistoryImport";
                 if (await RefreshPairAsync(db, market, future, index, provider, start, now,
                     scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>(), timeout.Token, bootstrap,
-                    futureOnly, repairSensexPair)
+                    futureOnly, repairSensexPair, pair?.Cash)
                     && PaperDataSource.Of(gateway, market.Code) == provider)
                 {
                     gate.Confirm();
@@ -357,7 +370,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     private async Task<bool> RefreshPairAsync(TradingDbContext db, TradingMarketDefinition market,
         Instrument? future, Instrument? index,
         string provider, DateTimeOffset start, DateTimeOffset now, GrowwHistoricalCandleImporter importer,
-        CancellationToken token, bool bootstrap = false, bool futureOnly = false, bool repairSensexPair = false)
+        CancellationToken token, bool bootstrap = false, bool futureOnly = false, bool repairSensexPair = false,
+        Instrument? preparedCash = null)
     {
         timings.Requested(market.Code, provider, now);
         var expected = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(-1);
@@ -409,7 +423,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 // Mark cash outstanding before the first await, not after the
                 // lookup: otherwise the pair transiently reports ready.
                 if (repair) timings.RequestSpot(market.Code, provider, now);
-                index ??= await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
+                index ??= preparedCash ?? await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
                     i.Exchange == market.Exchange && i.Type == InstrumentType.Index && i.IsActive &&
                     i.TradingSymbol == market.UnderlyingSymbol, token);
                 if (index?.GrowwSymbol is null)

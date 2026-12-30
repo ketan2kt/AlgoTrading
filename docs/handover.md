@@ -1,10 +1,10 @@
 # Current handover — 30 December 2026
 
-**Sensex futures — release candidate.** [097e0c3](https://github.com/ketan2kt/AlgoTrading/actions/runs/52699896790) recorded five price-only scans at 12:39:00.511 IST; Groww history remained absent at +8.639 s and standby Upstox reported two misses through +2.448 s. Later Upstox intraday history, BSE_FO|1145756 (31 Dec future), reported volume 20 / 0 / 20 for 12:37 / 12:38 / 12:39 opens. The zero belongs to the 12:39 **close**. All twelve scans ran at 12:40:00.634. Do not infer zero from missing bars.
+**Cold-close latency — release candidate against [45a1934](https://github.com/ketan2kt/AlgoTrading/actions/runs/52705606924).** 13:19 IST first post-restart Sensex selection 3,391 ms and Nifty 6,992 ms. Sensex history returned at +440/+875 ms but persisted at +1,998 ms. 13:28 Sensex positive future stored before the options wait ended; full chart scan finished over one second after close.
 
-Standby Upstox now checks the verified closed stream and one bounded previous-quote fallback after a history miss. Late positive corrections can replace a placeholder on the existing second read. The next ordinary history response can classify a prior incomplete scan in Daily Analysis, without adding a polling task, changing trading rules, or replaying decisions. No later evidence means unresolved. Preserve the verified 20 prior Nifty reference dates.
+Prepare same-market front contracts immediately before close with normal lookup fallback, prewarm Nifty weights and shared candle query, and give cold workers a small thread floor. Start the first standby read earlier; reuse the serial chart-only lane during strike waits when no price-only candidate is pending. Nifty logs intermediate elapsed times. No signal, stop, exit, order or risk setting changes. Keep the previous verified standby/correction path and 20 Nifty reference days.
 
-Checks: 465 contract tests including the published 12:39 rows and standby failures; 14 isolated PostgreSQL integration tests passed for reporting, partial scans, recovery, handoff and Nifty isolation. After an authorised release, verify SensexVolume.previousMinute and standbyResult alongside ChartScan. Release verification: match a consecutive run of post-restart closes with the dated Upstox future. Do not count non-trading minutes as missed signals.
+15 isolated PostgreSQL checks passed; both market path receipts retained all observed paths. Verify first close and subsequent closes against the active SHA, measuring decision time and full 12-chart coverage separately from five price-only routes on a confirmed zero-volume minute. No scheduled polling.
 
 ## Shadow execution — Nifty and Sensex
 

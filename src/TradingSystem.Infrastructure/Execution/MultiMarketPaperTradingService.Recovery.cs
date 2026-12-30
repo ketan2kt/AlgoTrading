@@ -156,7 +156,8 @@ internal sealed partial class MultiMarketPaperTradingService
     private async Task<(SensexEntrySelection Selection, RecoveryWatch? Watch)> SelectRecoveryAsync(
         TradingDbContext db, IServiceProvider services, StrategyPriceBar[] bars, DateOnly day, string source,
         decimal confidence, CancellationToken token, long? streamGeneration = null,
-        SensexContinuationEngine? beforeSignal = null, bool canYield = true)
+        SensexContinuationEngine? beforeSignal = null, bool canYield = true,
+        Func<Task, Task>? joinPendingCharts = null)
     {
         streamReference = null;
         inputTiming = null;
@@ -322,7 +323,11 @@ internal sealed partial class MultiMarketPaperTradingService
                 feed.RequestBatch(end, panel, chain.Missing, token);
                 foreach (var strike in chain.Missing) RequestClose(strike, panel);
             }
-            var next = await feed.NextClosedPanelAsync(panel, open, r, chain.Missing, token, comparisonOnly);
+            var read = feed.NextClosedPanelAsync(panel, open, r, chain.Missing, token, comparisonOnly);
+            // The feed task only observes prices. As during a rebound watch,
+            // serialize admissions, and keep the original panel deadline.
+            if (joinPendingCharts != null && !read.IsCompleted) await joinPendingCharts(read);
+            var next = await read;
             inputTiming.OptionRepairs = feed.Repairs(end);
             inputTiming.OptionBatch = feed.BatchReport(end);
             inputTiming.RouteChanged = RouteChanged();

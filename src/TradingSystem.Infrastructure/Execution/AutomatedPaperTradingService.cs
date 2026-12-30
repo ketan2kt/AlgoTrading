@@ -760,6 +760,8 @@ internal sealed partial class AutomatedPaperTradingService(
             });
         var relativeVolume = features.RelativeFuturesVolume;
         cycleTiming.Enter("StrategyEvaluation");
+        long DecisionOffset() => (long)(timeProvider.GetUtcNow() - candleDecisionTime).TotalMilliseconds;
+        cycleInputs["closeToStrategyMs"] = DecisionOffset();
         cycleInputs["relativeFuturesVolume"] = relativeVolume;
         var vwap = features.Vwap;
         var fast = features.FastEma;
@@ -788,6 +790,7 @@ internal sealed partial class AutomatedPaperTradingService(
             orderby priorSignal.MarketDataTimestampUtc descending
             select new { priorSignal.Fingerprint, priorSignal.MarketDataTimestampUtc }).ToArrayAsync(cancellationToken);
         var lastCompletedSignalTime = completedSignals.FirstOrDefault()?.MarketDataTimestampUtc;
+        cycleInputs["closeToStrategyInputsMs"] = DecisionOffset();
         var strategyContext = new StrategyEvaluationContext(instrument.Id,
             candleDecisionTime, latestCandle.Close,
             openingRangeHigh, openingRangeLow, relativeVolume,
@@ -819,6 +822,7 @@ internal sealed partial class AutomatedPaperTradingService(
             out var discovered, out var scannedCharts);
         var chartContext = IndexChartStrategies.ChartContext(strategyContext);
         cycleInputs["chartScans"] = scannedCharts;
+        cycleInputs["closeToChartsMs"] = DecisionOffset();
         cycleInputs["chartRegime"] = strategyContext.Regime.ToString();
         if (latestCandle.IntervalSeconds == 60 && sessionBars.Length >= 16 && scannedCharts.Length == 0)
             await evidenceRecorder.RecordAsync("nifty", "regular", "ChartScan",
@@ -917,6 +921,7 @@ internal sealed partial class AutomatedPaperTradingService(
         if (failedRebound.FailedConditions.Count != 0)
             entryRejections.Add($"{NiftyFailedReboundPolicy.Id} PE: {string.Join(" ",failedRebound.FailedConditions)}");
         AddSignal(failedRebound.Signal);
+        cycleInputs["closeToForecastMs"] = DecisionOffset();
         var forecastEligible =
             strategyContext is { CandleIntervalSeconds: 60, DataTradingPermitted: true, RegimeTradingPermitted: true } &&
             NiftyForecastPolicy.CanEnter(tradeState.TradesToday, tradeState.Additions, tradeState.Forecasts,

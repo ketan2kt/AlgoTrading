@@ -30,7 +30,9 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
             var start = end.ToOffset(TimeSpan.FromMinutes(330));
             var open = new DateTimeOffset(start.Date.AddHours(9).AddMinutes(15), start.Offset).ToUniversalTime();
             StandbyVolume? last = null;
-            foreach (var ms in new[] { 450, 2350 })
+            // Allow a slow history response time to complete inside the first
+            // second. Keep the later correction and the same two-read ceiling.
+            foreach (var ms in new[] { other == "Groww" ? 180 : 280, 2350 })
             {
                 var wait = end.AddMilliseconds(ms) - timeProvider.GetUtcNow();
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, stopping);

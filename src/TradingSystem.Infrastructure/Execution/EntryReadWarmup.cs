@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using TradingSystem.Application.Execution;
+using TradingSystem.Infrastructure.MarketData;
 using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.Execution;
@@ -10,7 +12,14 @@ namespace TradingSystem.Infrastructure.Execution;
 internal sealed partial class EntryReadWarmup(IServiceScopeFactory scopes, ILogger<EntryReadWarmup> logger)
     : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(WarmReadsAsync(stoppingToken), Task.Run(() =>
+        {
+            try { NiftyForecastPolicy.WarmModel(); }
+            catch (Exception e) { LogSkipped(logger, e.GetType().Name); }
+        }, stoppingToken));
+
+    private async Task WarmReadsAsync(CancellationToken stoppingToken)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         budget.CancelAfter(TimeSpan.FromSeconds(4));
@@ -19,6 +28,7 @@ internal sealed partial class EntryReadWarmup(IServiceScopeFactory scopes, ILogg
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
             await EfPaperLifecycleAuditStore.PrimeReadsAsync(db, budget.Token);
+            await GrowwHistoricalCandleImporter.PrimeCloseReadAsync(db, budget.Token);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         catch (Exception e)

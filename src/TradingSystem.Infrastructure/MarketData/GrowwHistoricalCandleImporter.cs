@@ -12,6 +12,20 @@ public sealed class GrowwHistoricalCandleImporter(TradingDbContext dbContext)
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
 
+    private static IQueryable<Candle> Existing(TradingDbContext db, Guid instrumentId, string source,
+        int intervalSeconds, DateTimeOffset first, DateTimeOffset last) =>
+        db.Candles.AsNoTracking().Where(value => value.InstrumentId == instrumentId &&
+            value.Source == source && value.IntervalSeconds == intervalSeconds &&
+            value.OpenTimeUtc >= first && value.OpenTimeUtc <= last);
+
+    // Prime the exact lookup used before both historical close writes. No
+    // synthetic candle or trade; a zero-id query compiles the same expression.
+    internal static async Task PrimeCloseReadAsync(TradingDbContext db, CancellationToken token)
+    {
+        _ = await Existing(db, Guid.Empty, "Groww", 60, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch)
+            .Select(value => value.OpenTimeUtc).ToHashSetAsync(token);
+    }
+
     public async Task<int> ImportAsync(Instrument instrument, GrowwHistoricalCandles history,
         DateTimeOffset nowUtc, CancellationToken cancellationToken,
         DateTimeOffset? notBeforeUtc = null, DateTimeOffset? beforeUtc = null,
@@ -47,10 +61,7 @@ public sealed class GrowwHistoricalCandleImporter(TradingDbContext dbContext)
 
         var first = parsed.Min(value => value.OpenTimeUtc);
         var last = parsed.Max(value => value.OpenTimeUtc);
-        var existingQuery = dbContext.Candles.AsNoTracking().Where(value =>
-                value.InstrumentId == instrument.Id && value.Source == history.Source &&
-                value.IntervalSeconds == intervalSeconds && value.OpenTimeUtc >= first &&
-                value.OpenTimeUtc <= last);
+        var existingQuery = Existing(dbContext, instrument.Id, history.Source, intervalSeconds, first, last);
         if (validateExisting)
         {
             var stored = await existingQuery.ToDictionaryAsync(value =>

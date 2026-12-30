@@ -14,6 +14,44 @@ namespace TradingSystem.IntegrationTests;
 public sealed partial class FastPositionProtectionTests
 {
     [DockerFact]
+    public async Task CloseContractPreparationUsesActiveFrontFutureForEachMarket()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await using var scope = f.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var day = new DateOnly(2035, 1, 3);
+        var close = IndexEntrySession.Start(day).AddHours(1);
+        var markets = new[] { TradingMarketCatalog.Nifty, TradingMarketCatalog.Sensex };
+        var id = 0;
+        foreach (var market in markets)
+        {
+            var cash = new Instrument(Guid.NewGuid(),market.Exchange,market.UnderlyingSymbol,
+                InstrumentSegment.Cash,InstrumentType.Index,close);
+            cash.UpdateBrokerMetadata((++id).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                market.Exchange + "-" + market.UnderlyingSymbol,null,null,1,5);
+            db.Instruments.Add(cash);
+            foreach (var (suffix, days) in new[] { ("34DECFUT",-1), ("35FEBFUT",30), ("35JANFUT",0) })
+            {
+                var contract = new Instrument(Guid.NewGuid(),market.Exchange,market.ExecutionUnderlying + suffix,
+                    InstrumentSegment.FuturesAndOptions,InstrumentType.Future,close);
+                contract.UpdateBrokerMetadata((++id).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    market.Exchange + "-" + contract.TradingSymbol, day.AddDays(days),null,20,5);
+                db.Instruments.Add(contract);
+            }
+        }
+        await db.SaveChangesAsync();
+        foreach (var market in markets)
+        {
+            var task = GrowwSensexFuturesMarketDataService.ReadContractsAsync(db,market,close,CancellationToken.None);
+            var pair = await task;
+            Assert.NotNull(pair);
+            Assert.Equal(market.UnderlyingSymbol,pair.Cash.TradingSymbol);
+            Assert.Equal(market.ExecutionUnderlying + "35JANFUT",pair.Future.TradingSymbol);
+            Assert.Same(pair,GrowwSensexFuturesMarketDataService.CloseContracts.Ready(task,market,close));
+        }
+    }
+
+    [DockerFact]
     public Task SensexLateFutureCompletesOnlyTheMissingChartPass() => LateFutureAsync(false);
 
     [DockerFact]
