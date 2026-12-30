@@ -48,7 +48,8 @@ internal static class EntryReferenceRecovery
     // Prior sessions only. Each individual day must be complete on ONE source.
     // A successful HTTP response can still contain a missing day or a minute gap.
     internal static async Task<SortedDictionary<DateOnly, StrategyPriceBar[]>> WeekAsync(
-        GrowwHistoricalCandleRequest request, Read primary, Read? backup, CancellationToken token)
+        GrowwHistoricalCandleRequest request, Read primary, Read? backup, CancellationToken token,
+        IReadOnlyDictionary<DateOnly, decimal>? known = null, Action<DateOnly, decimal>? remember = null)
     {
         var days = new SortedDictionary<DateOnly, StrategyPriceBar[]>();
         async Task Fetch(Read read, string provider, GrowwHistoricalCandleRequest range)
@@ -65,12 +66,19 @@ internal static class EntryReferenceRecovery
                     c.Open, c.High, c.Low, c.Close)).Where(b => b.OpenTimeUtc >= range.StartUtc &&
                         b.OpenTimeUtc < range.EndUtc);
                 NiftyMomentumHistory.Merge(days, bars, request.EndUtc.AddMinutes(1));
+                if (remember != null)
+                    foreach (var (date, complete) in days)
+                        remember(date, complete.Max(b => b.High) - complete.Min(b => b.Low));
             }
             catch (Exception e) when (!token.IsCancellationRequested && NiftyOptionWindow.Recoverable(e))
             {
                 // A partial week is not a usable substitute for a full session.
             }
         }
+        bool Needed(DateTimeOffset day) => day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)
+            && known?.ContainsKey(DateOnly.FromDateTime(day.UtcDateTime)) != true;
+        if (known != null && !Enumerable.Range(0, 7).Select(i => request.StartUtc.AddDays(i))
+                .Any(d => d.AddMinutes(375) <= request.EndUtc && Needed(d))) return days;
         await Fetch(primary, "Groww", request);
         // Upstox fetches one day per request and shares its per-symbol reader
         // with live data. Never queue a week or today's opening date behind it.
@@ -78,7 +86,7 @@ internal static class EntryReferenceRecovery
         {
             for (var day = request.StartUtc; day.AddMinutes(375) <= request.EndUtc; day = day.AddDays(1))
             {
-                if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
+                if (!Needed(day) ||
                     days.ContainsKey(DateOnly.FromDateTime(day.UtcDateTime))) continue;
                 await Fetch(backup, "Upstox", request with { StartUtc = day, EndUtc = day.AddMinutes(375) });
             }

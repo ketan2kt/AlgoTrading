@@ -57,20 +57,26 @@ internal sealed class NiftyClosedMinuteRefresh(int retrySeconds = 15, int firstA
 
     internal void Confirm() { if (current is not null) current.Done = true; }
 
-    // A completed Sensex read can miss the entire 400–750 ms window.
-    // Spend its unused early slot on futures only, never on an error or
-    // another provider. Preserve the normal four-second retry.
+    // Keep the normal pair retry. Futures-only reads require a completed,
+    // same-route publication miss, never an HTTP/DB failure.
+    internal static bool SensexRepairWindow(double ms) => ms is >= 750 and < 2000 or >= 8500 and < 11000;
+
     internal bool RepairSensexFuture(DateTimeOffset now, string source, NativeMinuteTrace? trace)
     {
-        if (source is not ("Groww" or "Upstox") || trace is not { Retry: null } ||
+        if (source is not ("Groww" or "Upstox") || trace == null ||
             trace.Provider != source || trace.EndUtc != minute || CloseAt(now) != minute ||
-            (now - minute).TotalMilliseconds is < 750 or >= 2000 ||
-            !providers.TryGetValue(source, out var attempt) || attempt.Done || attempt.Early || attempt.Count != 1 ||
-            trace.First is not { Failure: null, ProviderMismatch: false, CurrentFuture: false,
-                FutureSavedMs: not null, BeganMs: < 750 } first ||
-            first.RequestedSpot && first.CurrentSpot != true) return false;
+            !providers.TryGetValue(source, out var attempt) || attempt.Done ||
+            (trace.Retry ?? trace.First) is not { Failure: null, ProviderMismatch: false, CurrentFuture: false,
+                FutureSavedMs: not null } last || last.RequestedSpot && last.CurrentSpot != true) return false;
+        var ms = (now - minute).TotalMilliseconds;
+        if (!SensexRepairWindow(ms) || ms < last.FutureSavedMs) return false;
+        if (ms < 2000 && attempt.Count == 1 && !attempt.Near && last.BeganMs < 750 &&
+            (!attempt.Early || trace.Retry != null))
+            attempt.Near = true;
+        else if (ms >= 8500 && attempt.Count == 2 && !attempt.Late && last.BeganMs is >= 4000 and < 8000)
+            attempt.Late = true;
+        else return false;
         current = attempt;
-        attempt.Early = true;
         return true;
     }
 

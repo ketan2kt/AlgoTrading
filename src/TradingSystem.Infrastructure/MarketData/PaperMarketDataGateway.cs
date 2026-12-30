@@ -19,8 +19,9 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
     // Supplemental reads are pinned to the requested provider. A missing
     // premium or cash minute must not switch the chart or management feed.
     internal Task<GrowwHistoricalCandles> ReadNativeHistoryAsync(string source,
-        GrowwHistoricalCandleRequest request, CancellationToken token) =>
-        source == "Upstox" ? backup.GetHistoryAsync(request, token) : primary.GetHistoricalCandlesAsync(request, token);
+        GrowwHistoricalCandleRequest request, CancellationToken token, bool scheduledClose = false) =>
+        source == "Upstox" ? backup.GetHistoryAsync(request, token, scheduledClose: scheduledClose)
+            : primary.GetHistoricalCandlesAsync(request, token);
 
     // The normal history cache can still contain the preceding minute. Only
     // the bounded missing-close repair may explicitly bypass that cached miss.

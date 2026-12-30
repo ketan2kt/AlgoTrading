@@ -241,7 +241,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             {
                 var end = NiftyClosedMinuteRefresh.CloseAt(now);
                 if (market == TradingMarketCatalog.Sensex && fast && !closingBar &&
-                    (now - end).TotalMilliseconds is >= 750 and < 2000)
+                    NiftyClosedMinuteRefresh.SensexRepairWindow((now - end).TotalMilliseconds))
                     futureOnly = gate.RepairSensexFuture(now, provider, timings.Read(market.Code, provider, end));
                 if (!futureOnly && (market != TradingMarketCatalog.Nifty || nifty == null || provider != "Upstox" ||
                     closingBar || !NiftyClosedMinuteRefresh.PairRepairWindow((now - end).TotalMilliseconds) ||
@@ -349,7 +349,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 result = gateway is not PaperMarketDataGateway paper
                     ? await gateway.GetHistoricalCandlesAsync(request, token)
                     : futureOnly ? await paper.ReadFreshNativeHistoryAsync(provider, request, token)
-                    : pinned ? await paper.ReadNativeHistoryAsync(provider, request, token)
+                    : pinned ? await paper.ReadNativeHistoryAsync(provider, request, token,
+                        scheduledClose: market == TradingMarketCatalog.Sensex && segment == "FNO")
                     : await paper.ReadHistoryAsync(request, scheduledClose: true, token);
             }
             catch (Exception error)
@@ -408,7 +409,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                     timings.Failed(market.Code, provider, now, "MissingFuturesInstrument");
                     return false;
                 }
-                var supplement = await Fetch("FNO", future.GrowwSymbol);
+                var supplement = await Fetch("FNO", future.GrowwSymbol, repair: futureOnly);
                 if (supplement.Source != provider || supplement.IntervalInMinutes != 1) return false;
                 supplement = NiftyClosedMinuteRefresh.PublishedFutures(supplement);
                 if (provider == "Upstox" && minutes != null && !Current(supplement))

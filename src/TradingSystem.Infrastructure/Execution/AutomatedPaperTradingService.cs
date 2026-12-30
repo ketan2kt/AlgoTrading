@@ -306,8 +306,12 @@ internal sealed partial class AutomatedPaperTradingService(
 
         var sessionStart = ToUtc(indiaNow.Date, new TimeOnly(9, 15));
         var sessionEnd = ToUtc(indiaNow.Date, new TimeOnly(15, 30));
-        var peerRanges = now>=sessionStart.AddMinutes(-15) && now<=sessionEnd
-            ? scope.ServiceProvider.GetService<PeerTurnSessionRanges>()?.Get(sessionStart) : null;
+        var referenceLoader = now >= sessionStart.AddMinutes(-15) && now <= sessionEnd
+            ? scope.ServiceProvider.GetService<PeerTurnSessionRanges>() : null;
+        var peerRanges = referenceLoader?.Get(sessionStart);
+        if (referenceLoader?.Status(sessionStart) is { } coverage)
+            cycleInputs["peerReference"] = new { coverage.Stage, coverage.NiftyDays, coverage.SensexDays,
+                count = coverage.Shared.Length, ready = peerRanges != null, dates = coverage.Shared };
         var momentumHistory = now >= sessionStart.AddMinutes(-15) && now <= sessionEnd
             ? scope.ServiceProvider.GetService<NiftyMomentumHistory>()?.Get(sessionStart, instrument.Id) : null;
         // Recovery must include unresolved positions opened on an earlier session. Limiting this

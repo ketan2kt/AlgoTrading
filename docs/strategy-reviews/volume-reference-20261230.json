@@ -1,0 +1,21 @@
+{
+  "kind": "strategy",
+  "tradeDecisionsUnchanged": false,
+  "baseline": "57f1262453ca310578124582918752643f8fabdb",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Restore availability of 20 matched prior cash sessions without accepting partial days, and repair missing Sensex futures volume after a confirmed native publication miss. Both can restore previously missed evaluations. No strategy criteria, risk, sizing, execution settings, stops or exits changed.",
+  "tests": [
+    "tests/TradingSystem.UnitTests/NiftyRangeEntryTests.cs",
+    "tests/TradingSystem.UnitTests/IndependentEntryTests.cs",
+    "tests/TradingSystem.ContractTests/NiftyClosedMinuteRefreshTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.ContractTests/NiftyMomentumInputTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Reference.cs"
+  ],
+  "financialStatus": "UNVERIFIED",
+  "limitations": "Measured before release: seven of 21 Sensex closes lacked full scans; eight Nifty decisions waited for the shared reference. No inferred volume, cross-provider stitching, forced trades or retrospective fills. Technical tests do not establish financial performance or broker publication timing."
+}

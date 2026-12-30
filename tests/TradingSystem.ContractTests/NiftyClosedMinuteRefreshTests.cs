@@ -1,10 +1,53 @@
 using TradingSystem.Application.Broker;
+using TradingSystem.Domain.Trading;
 using TradingSystem.Infrastructure.MarketData;
 
 namespace TradingSystem.ContractTests;
 
 public sealed class NiftyClosedMinuteRefreshTests
 {
+    [Fact]
+    public void SensexFutureRetryDoesNotReuseAnEmptyOrZeroVolumeClose()
+    {
+        var close = new DateTimeOffset(2026, 12, 30, 11, 6, 0, TimeSpan.FromMinutes(330)).ToUniversalTime();
+        var contract = new Instrument(Guid.NewGuid(), "BSE", "SENSEX27JANFUT", InstrumentSegment.FuturesAndOptions,
+            InstrumentType.Future, close);
+        var future = UpstoxPaperDataClient.EntryFuture(contract);
+        Assert.True(future);
+        var placeholder = new GrowwHistoricalCandle("2026-12-30T11:05:00", 100, 101, 99, 100, 0, null);
+        bool Retry(params GrowwHistoricalCandle[] rows) => UpstoxPaperDataClient.NeedsMinuteRefresh(
+            close.AddMilliseconds(140), new(rows, null, 1), close.AddMilliseconds(430), close.AddMilliseconds(450),
+            close.AddMilliseconds(105), entryMinute: future, requireVolume: future, scheduledClose: true);
+        Assert.True(Retry());
+        Assert.True(Retry(placeholder));
+        Assert.False(Retry(placeholder with { Volume = 10 }));
+    }
+
+    [Theory]
+    [InlineData("Groww")]
+    [InlineData("Upstox")]
+    public void RepeatedSensexPublicationMissGetsBoundedFreshReadsOnly(string source)
+    {
+        var close = new DateTimeOffset(2026, 12, 30, 11, 6, 0, TimeSpan.FromMinutes(330)).ToUniversalTime();
+        DateTimeOffset At(int ms) => close.AddMilliseconds(ms);
+        var gate = new NiftyClosedMinuteRefresh(4, 50);
+        var miss = new NativeMinuteAttempt(85, 95) { FutureSavedMs = 190, CurrentFuture = false };
+        var retry = miss with { BeganMs = 430, FutureSavedMs = 565 };
+        var trace = new NativeMinuteTrace(source, close, miss, retry);
+        Assert.True(gate.Begin(At(85), source));
+        Assert.True(gate.Begin(At(430), source, true));
+        Assert.False(gate.RepairSensexFuture(At(790), source, trace with { Retry = retry with { Failure = "Timeout" } }));
+        Assert.True(gate.RepairSensexFuture(At(790), source, trace));
+        Assert.False(gate.RepairSensexFuture(At(910), source, trace));
+        Assert.True(gate.Begin(At(4090), source));
+        var late = retry with { BeganMs = 4090, FutureSavedMs = 4220 };
+        Assert.False(gate.RepairSensexFuture(At(8600), source, trace with { Retry = late with { CurrentFuture = true } }));
+        Assert.True(gate.RepairSensexFuture(At(8600), source, trace with { Retry = late }));
+        Assert.False(gate.RepairSensexFuture(At(9600), source, trace with { Retry = late }));
+        gate.Confirm();
+        Assert.False(gate.Begin(At(12000), source, true));
+    }
+
     [Theory]
     [InlineData("Groww", "Upstox")]
     [InlineData("Upstox", "Groww")]

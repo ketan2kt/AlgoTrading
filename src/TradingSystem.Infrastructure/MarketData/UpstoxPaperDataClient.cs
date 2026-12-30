@@ -174,9 +174,8 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
                 var started = clock.GetUtcNow();
                 if (!histories.TryGetValue(cacheKey, out saved) || refreshClose || day == Today &&
                     NeedsMinuteRefresh(saved.At, saved.Data, request.EndUtc, started, saved.Requested,
-                        instrument.Type == InstrumentType.Index ||
-                        instrument.Type == InstrumentType.Future && instrument.Exchange == "NSE",
-                        requireVolume: instrument.Type == InstrumentType.Future && instrument.Exchange == "NSE",
+                        instrument.Type == InstrumentType.Index || EntryFuture(instrument),
+                        requireVolume: EntryFuture(instrument),
                         niftyPair: instrument.Exchange == "NSE", scheduledClose: scheduledClose))
                 {
                     var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -389,6 +388,11 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
             .OrderBy(c => c.SourceTimestamp, StringComparer.Ordinal).ToArray();
         return history with { Candles = closed, ClosingPrice = closed.LastOrDefault()?.Close };
     }
+
+    // A cached BSE placeholder is just as incomplete as a missing NSE minute.
+    internal static bool EntryFuture(Instrument instrument) =>
+        instrument.Type == InstrumentType.Future && (instrument.Exchange == "NSE" ||
+            instrument.Exchange == "BSE" && instrument.TradingSymbol.StartsWith("SENSEX", StringComparison.Ordinal));
 
     internal static bool NeedsMinuteRefresh(DateTimeOffset fetched, GrowwHistoricalCandles history,
         DateTimeOffset requestedEnd, DateTimeOffset now, DateTimeOffset? previousRequest = null,
