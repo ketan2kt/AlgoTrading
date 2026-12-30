@@ -163,8 +163,9 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             .FirstOrDefaultAsync(cancellationToken);
         if (future?.GrowwSymbol is null) return;
 
-        var quote = await gateway.GetQuoteAsync(new(market.Exchange, "FNO", future.TradingSymbol),
-            cancellationToken);
+        var quote = market == TradingMarketCatalog.Sensex && gateway is PaperMarketDataGateway paper
+            ? await paper.ReadSensexSupplementAsync(future.TradingSymbol, cancellationToken)
+            : await gateway.GetQuoteAsync(new(market.Exchange, "FNO", future.TradingSymbol), cancellationToken);
         var received = timeProvider.GetUtcNow();
         var observation = normalizer.Normalize(future.Id, quote, received);
         await scope.ServiceProvider.GetRequiredService<MarketDataProcessor>()

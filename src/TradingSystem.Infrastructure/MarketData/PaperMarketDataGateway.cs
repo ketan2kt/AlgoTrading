@@ -36,7 +36,8 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
 
     internal static IGrowwReadOnlyGateway Resolve(IServiceProvider services) =>
         (IGrowwReadOnlyGateway?)services.GetService<PaperMarketDataGateway>() ?? services.GetRequiredService<IGrowwReadOnlyGateway>();
-    private async Task<T> ReadAsync<T>(string? market, Func<CancellationToken, Task<T>> groww, Func<Task<T>> upstox, CancellationToken token)
+    private async Task<T> ReadAsync<T>(string? market, Func<CancellationToken, Task<T>> groww, Func<Task<T>> upstox,
+        CancellationToken token, bool persistFallback = true)
     {
         await state.EnsureMarketAsync(market, token);
         if (market is null) return await groww(token);
@@ -52,7 +53,7 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
                 e is GrowwApiException or HttpRequestException or TimeoutException or OperationCanceledException or InvalidOperationException)
             {
                 var value = await upstox();
-                await state.UseBackupAsync(market, token);
+                if (persistFallback) await state.UseBackupAsync(market, token);
                 return value;
             }
         }
@@ -65,7 +66,7 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
             var value = await groww(timeout.Token);
-            if (state.IsReady(market, "Groww")) await state.UsePrimaryAsync(market, token);
+            if (persistFallback && state.IsReady(market, "Groww")) await state.UsePrimaryAsync(market, token);
             return value;
         }
     }
@@ -74,6 +75,15 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
         ReadQuoteAsync(request, null, token);
 
     internal Task<GrowwQuote> ReadQuoteAsync(GrowwQuoteRequest request, TimeSpan? entryMaximumAge, CancellationToken token) =>
+        ReadBookAsync(request, entryMaximumAge, persistFallback: true, token);
+
+    // A thin futures book is not an outage of the cash/options stream.
+    // Keep both book checks and failover, but leave routing to the decision feed.
+    internal Task<GrowwQuote> ReadSensexSupplementAsync(string symbol, CancellationToken token) =>
+        ReadBookAsync(new("BSE", "FNO", symbol), null, persistFallback: false, token);
+
+    private Task<GrowwQuote> ReadBookAsync(GrowwQuoteRequest request, TimeSpan? entryMaximumAge,
+        bool persistFallback, CancellationToken token) =>
         ReadAsync(Market(request.TradingSymbol), async primaryToken =>
     {
         var quote = await primary.GetQuoteAsync(request, primaryToken);
@@ -95,7 +105,7 @@ internal sealed class PaperMarketDataGateway(IGrowwReadOnlyGateway primary,
                 throw new InvalidDataException("Backup entry quote is stale.");
         }
         return quote;
-    }, token);
+    }, token, persistFallback);
     public Task<GrowwHistoricalCandles> GetHistoricalCandlesAsync(GrowwHistoricalCandleRequest request, CancellationToken token) =>
         ReadHistoryAsync(request, scheduledClose: false, token);
 

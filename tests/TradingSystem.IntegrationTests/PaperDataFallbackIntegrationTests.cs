@@ -279,6 +279,12 @@ public sealed class PaperDataFallbackIntegrationTests
             Assert.Empty(await db.BrokerAccessTokenSecrets.ToArrayAsync());
         }
         var freshGateway = new PaperMarketDataGateway(primary, client, restarted, clock);
+        const string futureSymbol = "SENSEX26NOV100FUT";
+        primary.MissingDepth = true;
+        Assert.Equal("Upstox", (await freshGateway.ReadSensexSupplementAsync(futureSymbol, default)).Source);
+        Assert.Equal("Groww", restarted.GetSource("SENSEX"));
+        Assert.Equal("Upstox", restarted.GetSource("NIFTY"));
+        primary.MissingDepth = false;
         // Exercise the actual uncached HTTP quote path, then bidirectional failover.
         var uncachedCall = instruments.Single(x => x.Type == InstrumentType.CallOption && x.TradingSymbol.StartsWith("NIFTY", StringComparison.Ordinal));
         var uncachedRequest = new GrowwQuoteRequest("NSE", "FNO", uncachedCall.TradingSymbol);
@@ -307,6 +313,15 @@ public sealed class PaperDataFallbackIntegrationTests
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => freshGateway.GetQuoteAsync(uncachedRequest, cancelled.Token));
+        await restarted.UseBackupAsync("SENSEX", default);
+        restarted.RecordReady("SENSEX", "Groww");
+        primary.Available = true;
+        Assert.Equal("Groww", (await freshGateway.ReadSensexSupplementAsync(futureSymbol, default)).Source);
+        Assert.Equal("Upstox", restarted.GetSource("SENSEX"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            freshGateway.ReadSensexSupplementAsync(futureSymbol, cancelled.Token));
+        await restarted.UsePrimaryAsync("SENSEX", default);
+        primary.Available = false;
         // Routing and failures must not fill, resubmit, close or reset an existing order.
         Assert.Equal(partialEntry, await paperBroker.SubmitAsync(orderRequest, CancellationToken.None));
         var restoredBroker = new PaperBrokerGateway(new PaperBrokerStateStore(), provider.GetRequiredService<IPaperBrokerJournal>(), clock);
