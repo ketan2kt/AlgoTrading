@@ -82,12 +82,15 @@ public sealed partial class UpstoxIndexStreamingTests
     {
         var clock = new Clock { Now = At.AddMilliseconds(255) };
         var feed = new NiftyDecisionFeed(clock);
-        var wait = feed.WaitAsync(default).AsTask();
+        // Inspect the pending channel read itself. AsTask() would also time
+        // an unrelated thread-pool continuation on a busy CI runner.
+        var wait = feed.WaitAsync(default);
         feed.GrowwClosed(cashFirst, At);
         feed.GrowwClosed(!cashFirst, At.AddMinutes(-1));
         Assert.False(wait.IsCompleted);
         feed.GrowwClosed(!cashFirst, At);
-        Assert.True(await wait.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.True(wait.IsCompletedSuccessfully);
+        Assert.True(await wait);
         var normal = TimeSpan.FromSeconds(2);
         Assert.Equal(TimeSpan.FromMilliseconds(525), NiftyClosedMinuteRefresh.AlignQuoteDelay(At.AddMilliseconds(-500), normal));
         Assert.Equal(normal, NiftyClosedMinuteRefresh.AlignQuoteDelay(At, normal));
