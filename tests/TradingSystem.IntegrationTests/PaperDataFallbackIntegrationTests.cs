@@ -594,6 +594,7 @@ public sealed class PaperDataFallbackIntegrationTests
             primary.SensexFutureTimeout = true;
             clock.Now = quiet.AddSeconds(2);
             while (timing.Read("sensex","Groww",quiet)?.First.Failure != "FuturesHistoryTimeout" ||
+                   timing.Read("sensex","Groww",quiet)?.First.CurrentSpot is null ||
                    timing.Read("nifty","Groww",quiet)?.Stage != "HistoryReadyWithinDeadline")
                 await Task.Delay(50, limit.Token);
             Assert.True(timing.Read("sensex","Groww",quiet)?.First.CurrentSpot);

@@ -373,6 +373,10 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             async Task<bool> SensexCashAsync()
             {
                 var repair = index is null;
+                // The futures task can finish while this lookup is suspended.
+                // Mark cash outstanding before the first await, not after the
+                // lookup: otherwise the pair transiently reports ready.
+                if (repair) timings.RequestSpot(market.Code, provider, now);
                 index ??= await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
                     i.Exchange == market.Exchange && i.Type == InstrumentType.Index && i.IsActive &&
                     i.TradingSymbol == market.UnderlyingSymbol, token);
@@ -385,7 +389,6 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 if (!repair || !await db.Candles.AnyAsync(c => c.InstrumentId == index.Id &&
                     c.IntervalSeconds == 60 && c.Source == provider && c.OpenTimeUtc == expected, token))
                 {
-                    timings.RequestSpot(market.Code, provider, now);
                     var cash = await Fetch("CASH", index.GrowwSymbol, repair);
                     if (cash.Source != provider || cash.IntervalInMinutes != 1 ||
                         PaperDataSource.Of(gateway, market.Code) != provider) return false;
@@ -394,6 +397,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                     complete = Current(cash);
                     timings.Record(market.Code, provider, now, spot: true, saved: true, current: complete);
                 }
+                else timings.VerifiedStoredSpot(market.Code, provider, now);
                 if (complete) nifty?.SensexStored(provider, expected.AddMinutes(1));
                 return complete;
             }

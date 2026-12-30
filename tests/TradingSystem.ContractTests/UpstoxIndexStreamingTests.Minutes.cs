@@ -6,6 +6,42 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void GrowwSensexReadyRequiresVerifiedCashEvenWhenFuturesFinishFirst(bool futureFirst, bool stored)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(120) };
+        var times = new NativeMinuteTimings(clock);
+        const string market = "sensex", provider = "Groww";
+        void Future()
+        {
+            times.Record(market,provider,clock.Now,spot:false,saved:false);
+            times.Record(market,provider,clock.Now,spot:false,saved:true,current:true);
+        }
+        void Spot()
+        {
+            if (stored) times.VerifiedStoredSpot(market,provider,clock.Now);
+            else
+            {
+                times.Record(market,provider,clock.Now,spot:true,saved:false);
+                times.Record(market,provider,clock.Now,spot:true,saved:true,current:true);
+            }
+        }
+        times.Begin(market,provider,clock.Now);
+        times.Requested(market,provider,clock.Now);
+        times.RequestSpot(market,provider,clock.Now);
+        if (futureFirst) Future(); else Spot();
+        Assert.NotEqual("HistoryReadyWithinDeadline", times.Read(market,provider,At)!.Stage);
+        if (futureFirst) Spot(); else Future();
+        var saved = times.Read(market,provider,At)!;
+        Assert.Equal("HistoryReadyWithinDeadline", saved.Stage);
+        Assert.True(saved.First.CurrentSpot);
+        Assert.Equal(!stored, saved.First.SpotReturnedMs.HasValue);
+    }
+
+    [Theory]
     [InlineData("Groww", "Upstox")]
     [InlineData("Upstox", "Groww")]
     public async Task SensexCommitWakesOnlyCurrentMinuteAndDoesNotMixContracts(string source, string other)

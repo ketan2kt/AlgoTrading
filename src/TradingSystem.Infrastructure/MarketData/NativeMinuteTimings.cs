@@ -79,6 +79,11 @@ internal sealed class NativeMinuteTimings(TimeProvider clock)
     internal void RequestSpot(string market, string provider, DateTimeOffset began) =>
         Update(market, provider, began, (a, _) => a with { RequestedSpot = true });
 
+    // Existing same-provider cash was verified in the database. No external
+    // request was made, so do not invent a history return or import time.
+    internal void VerifiedStoredSpot(string market, string provider, DateTimeOffset began) =>
+        Update(market, provider, began, (a, _) => a with { RequestedSpot = false, CurrentSpot = true });
+
     internal void Failed(string market, string provider, DateTimeOffset began, string reason) =>
         Update(market, provider, began, (a, at) => a.Failure != null ? a : a with { Failure = reason, FailureMs = at });
 
