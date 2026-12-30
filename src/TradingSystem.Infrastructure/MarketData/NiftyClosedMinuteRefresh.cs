@@ -61,13 +61,19 @@ internal sealed class NiftyClosedMinuteRefresh(int retrySeconds = 15, int firstA
     // same-route publication miss, never an HTTP/DB failure.
     internal static bool SensexRepairWindow(double ms) => ms is >= 750 and < 2000 or >= 8500 and < 11000;
 
-    internal bool RepairSensexFuture(DateTimeOffset now, string source, NativeMinuteTrace? trace)
+    internal bool RepairSensexFuture(DateTimeOffset now, string source, NativeMinuteTrace? trace,
+        bool includeMissingCash = false)
     {
         if (source is not ("Groww" or "Upstox") || trace == null ||
             trace.Provider != source || trace.EndUtc != minute || CloseAt(now) != minute ||
             !providers.TryGetValue(source, out var attempt) || attempt.Done ||
             (trace.Retry ?? trace.First) is not { Failure: null, ProviderMismatch: false, CurrentFuture: false,
-                FutureSavedMs: not null } last || last.RequestedSpot && last.CurrentSpot != true) return false;
+                FutureSavedMs: not null } last) return false;
+        if (includeMissingCash)
+        {
+            if (!last.RequestedSpot || last.CurrentSpot != false || last.SpotSavedMs == null) return false;
+        }
+        else if (last.RequestedSpot && last.CurrentSpot != true) return false;
         var ms = (now - minute).TotalMilliseconds;
         if (!SensexRepairWindow(ms) || ms < last.FutureSavedMs) return false;
         if (ms < 2000 && attempt.Count == 1 && !attempt.Near && last.BeganMs < 750 &&

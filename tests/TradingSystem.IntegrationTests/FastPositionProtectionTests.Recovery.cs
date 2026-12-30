@@ -25,7 +25,12 @@ public sealed partial class FastPositionProtectionTests
     [DockerFact]
     public Task SensexLateFutureCompletesOnlyTheMissingChartPassAfterEmptyRead() => LateFutureAsync(false, earlyNotice: true);
 
-    private static async Task LateFutureAsync(bool streamed, bool notify = true, bool earlyNotice = false)
+    [DockerFact]
+    public Task SensexLateFutureCompletesOnlyTheMissingChartPassAfterValidatedSwitch() =>
+        LateFutureAsync(false, switchProvider: true);
+
+    private static async Task LateFutureAsync(bool streamed, bool notify = true, bool earlyNotice = false,
+        bool switchProvider = false)
     {
         // Outside the packaged recovery forecast so it cannot mask a lost chart wake.
         var day = new DateOnly(2035, 1, 3);
@@ -42,8 +47,8 @@ public sealed partial class FastPositionProtectionTests
             InstrumentType.Future,start);
         future.UpdateBrokerMetadata("2","BSE-SENSEX35JANFUT",day.AddDays(20),null,20,5);
         db.Instruments.AddRange(spot,future);
-        Candle Bar(Guid id, int i) => new(Guid.NewGuid(),id,start.AddMinutes(i),60,
-            80000,80040,79960,80000,id == spot.Id ? 0 : 100,"Groww");
+        Candle Bar(Guid id, int i, string source = "Groww") => new(Guid.NewGuid(),id,start.AddMinutes(i),60,
+            80000,80040,79960,80000,id == spot.Id ? 0 : 100,source);
         for (var i = 0; i < 30; i++)
         {
             if (!streamed || i != 29) db.Candles.Add(Bar(spot.Id,i));
@@ -82,6 +87,28 @@ public sealed partial class FastPositionProtectionTests
             Assert.Equal(calls, f.Lots.ReadCount);
         }
         f.Clock.Now = streamed ? close.AddMilliseconds(518) : close.AddSeconds(3);
+        if (switchProvider)
+        {
+            var routes = f.Services.GetRequiredService<PaperDataSource>();
+            await routes.UseBackupAsync("sensex", limit.Token);
+            feed.SensexFutureStored("Groww", future.Id, close);
+            await Run();
+            Assert.Equal(5, radar.Read("sensex", f.Clock.Now)!.Scanned.Length);
+            for (var i = 0; i < 30; i++) db.Candles.Add(Bar(future.Id, i, "Upstox"));
+            await db.SaveChangesAsync(limit.Token);
+            feed.SensexFutureStored("Upstox", future.Id, close);
+            await Run();
+            Assert.Equal(5, radar.Read("sensex", f.Clock.Now)!.Scanned.Length);
+            for (var i = 0; i < 30; i++) db.Candles.Add(Bar(spot.Id, i, "Upstox"));
+            await db.SaveChangesAsync(limit.Token);
+            f.Clock.Now = close.AddSeconds(8);
+            await Run();
+            Assert.Equal(12, radar.Read("sensex", f.Clock.Now)!.Scanned.Distinct().Count());
+            await Run();
+            Assert.Equal(1, await db.MarketStrategyAudits.CountAsync(a => a.Outcome == "SensexSetupLifecycle"));
+            Assert.False(await db.MarketPaperPositions.AnyAsync());
+            return;
+        }
         if (streamed) db.Candles.Add(Bar(spot.Id,29)); // Same close, native high 80040 vs sampled 80039.
         db.Candles.Add(Bar(future.Id,29));
         await db.SaveChangesAsync();

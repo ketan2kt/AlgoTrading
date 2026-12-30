@@ -41,13 +41,18 @@ internal sealed partial class MultiMarketPaperTradingService(
         // A commit notification accelerates the read, but is not the source
         // of truth. Bound the backup checks on the existing serial cadence.
         public DateTimeOffset NextProbe { get; set; } = Close.AddSeconds(2);
-        public bool Notified { get; set; }
-        public bool Due(DateTimeOffset now, NiftyDecisionFeed? feed)
+        private string? notifiedSource;
+        public bool Notified => notifiedSource != null;
+        public bool Due(DateTimeOffset now, NiftyDecisionFeed? feed, string active)
         {
             if (NiftyClosedMinuteRefresh.CloseAt(now) != Close) return false;
-            var wake = !Notified && feed?.HasSensexFuture(Source, FutureId, Close) == true;
+            // A switch after the price-only scan must not strand the other
+            // routes. Only a committed minute on the new provider can wake it.
+            var committed = feed?.HasSensexFuture(active, FutureId, Close) == true;
+            if (active != Source && !committed) return false;
+            var wake = notifiedSource != active && committed;
             if (!wake && now < NextProbe) return false;
-            Notified |= wake;
+            if (wake) notifiedSource = active;
             NextProbe = now.AddSeconds(now < Close.AddSeconds(5) ? 4 : 10);
             return true;
         }
@@ -246,8 +251,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         var retryCharts = market == TradingMarketCatalog.Sensex && handoff.Retry == null &&
             marketOptions.Value.CandleIntervalSeconds == 60 && partialScan is { } ticket &&
             lastEvaluated.GetValueOrDefault(market.Code) == ticket.Close.AddMinutes(-1) &&
-            PaperDataSource.Of(gateway, market.Code) == ticket.Source &&
-            ticket.Due(timeProvider.GetUtcNow(), decisionFeed)
+            ticket.Due(timeProvider.GetUtcNow(), decisionFeed, PaperDataSource.Of(gateway, market.Code))
             ? ticket : null;
         if (only != null && (retryCharts != only || degradedManagement.ContainsKey(market.Code))) return;
         if (retryCharts == null && market.InstrumentType == InstrumentType.Index &&
@@ -369,7 +373,9 @@ internal sealed partial class MultiMarketPaperTradingService(
             // A persisted provider minute can refine the streamed high/low or
             // close. Recompute from the entire freshly read series; never splice
             // or carry over a setup from the provisional price-only pass.
-            if (retryCharts != null && (retryCharts.Source != candleSource ||
+            if (retryCharts != null && (PaperDataSource.Of(gateway, market.Code) != candleSource ||
+                retryCharts.Source != candleSource &&
+                    decisionFeed?.HasSensexFuture(candleSource, retryCharts.FutureId, close) != true ||
                 retryCharts.IndexId != underlying.Id || retryCharts.FutureId != sensexFutureId ||
                 retryCharts.Close != close || retryCharts.Bar.OpenTimeUtc != latest.OpenTimeUtc ||
                 !latest.IsValid || latest.OpenTimeUtc.AddSeconds(interval) != close)) return;
@@ -381,7 +387,8 @@ internal sealed partial class MultiMarketPaperTradingService(
                 .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
             preparedConfirmation = SensexFutureConfirmationPolicy.Evaluate(priceBars,
                 futureCandles.Select(value => new SensexFutureVolumeBar(value.OpenTimeUtc, value.Volume)).ToArray(), interval);
-            if (retryCharts != null && (!preparedConfirmation.Ready ||
+            if (retryCharts != null && (PaperDataSource.Of(gateway, market.Code) != candleSource ||
+                !preparedConfirmation.Ready ||
                 preparedConfirmation.LatestFutureAtUtc != latest.OpenTimeUtc))
             {
                 return;
@@ -528,7 +535,8 @@ internal sealed partial class MultiMarketPaperTradingService(
                             timeProvider.GetUtcNow(), new { close, candleSource, sensexFutureId, scannedCharts,
                                 cashBar = priceBars[^1], previousCashBar = retryCharts?.Bar,
                                 cashChanged = retryCharts != null && retryCharts.Bar != priceBars[^1],
-                                notified = retryCharts?.Notified, streamMinute = streamGeneration.HasValue,
+                                notified = retryCharts?.Notified, originalSource = retryCharts?.Source,
+                                streamMinute = streamGeneration.HasValue,
                                 preparedConfirmation!.Status, preparedConfirmation.LatestFutureAtUtc }, cancellationToken));
                     }
                     if (!incomplete && retryCharts == null) partialScan = null;

@@ -10,6 +10,7 @@ internal sealed record NativeMinuteAttempt(int BeganMs, int? RequestedMs)
     public int? FutureReturnedMs { get; init; }
     public int? SpotReturnedMs { get; init; }
     public bool? CurrentFuture { get; init; }
+    public string? FuturePublication { get; init; }
     public bool? CurrentSpot { get; init; }
     public int? FutureSavedMs { get; init; }
     public int? SpotSavedMs { get; init; }
@@ -88,12 +89,12 @@ internal sealed class NativeMinuteTimings(TimeProvider clock)
         Update(market, provider, began, (a, at) => a.Failure != null ? a : a with { Failure = reason, FailureMs = at });
 
     internal void Record(string market, string provider, DateTimeOffset began, bool spot,
-        bool saved, bool mismatch = false, bool? current = null) =>
+        bool saved, bool mismatch = false, bool? current = null, string? publication = null) =>
         Update(market, provider, began, (a, at) =>
         {
             if (saved)
                 return spot ? a with { SpotSavedMs = at, CurrentSpot = current }
-                    : a with { FutureSavedMs = at, CurrentFuture = current };
+                    : a with { FutureSavedMs = at, CurrentFuture = current, FuturePublication = publication };
             return spot ? a with { SpotReturnedMs = at, ProviderMismatch = a.ProviderMismatch || mismatch }
                 : a with { FutureReturnedMs = at, ProviderMismatch = a.ProviderMismatch || mismatch };
         });

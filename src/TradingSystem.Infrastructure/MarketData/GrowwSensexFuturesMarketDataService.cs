@@ -211,6 +211,22 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
                 nifty.WakeStandby(close);
             }
+            // The one-second snapshot can precede both the history response
+            // and a feed change. Record the final recovery evidence only for
+            // an outstanding or late publication on this separate clock.
+            if (recorder != null)
+            {
+                var wait = close + SensexMinuteCache.Deadline - timeProvider.GetUtcNow();
+                if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
+                var source = PaperDataSource.Of(gateway, "sensex");
+                var history = timings.Read("sensex", source, close);
+                var latest = history?.Retry ?? history?.First;
+                if (latest?.CurrentFuture != true || latest.FutureSavedMs >= 1000 || history?.OtherProvider != null)
+                    await recorder.RecordAsync("sensex", "latency", "SensexVolume", "PublicationCheck",
+                        $"Sensex volume delivery at {close:O}.", timeProvider.GetUtcNow(),
+                        new { close, source, history, alternate = timings.Read("sensex",
+                            source == "Groww" ? "Upstox" : "Groww", close) }, token);
+            }
         }
     }
 
@@ -237,20 +253,26 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             var missing = first is { Failure: null, ProviderMismatch: false } &&
                 (first.CurrentSpot == false || first.CurrentFuture == false);
             var futureOnly = false;
+            var repairSensexPair = false;
             if (!gate.Begin(now, provider, missing))
             {
                 var end = NiftyClosedMinuteRefresh.CloseAt(now);
                 if (market == TradingMarketCatalog.Sensex && fast && !closingBar &&
                     NiftyClosedMinuteRefresh.SensexRepairWindow((now - end).TotalMilliseconds))
-                    futureOnly = gate.RepairSensexFuture(now, provider, timings.Read(market.Code, provider, end));
-                if (!futureOnly && (market != TradingMarketCatalog.Nifty || nifty == null || provider != "Upstox" ||
+                {
+                    var trace = timings.Read(market.Code, provider, end);
+                    futureOnly = gate.RepairSensexFuture(now, provider, trace);
+                    if (!futureOnly)
+                        repairSensexPair = gate.RepairSensexFuture(now, provider, trace, includeMissingCash: true);
+                }
+                if (!futureOnly && !repairSensexPair && (market != TradingMarketCatalog.Nifty || nifty == null || provider != "Upstox" ||
                     closingBar || !NiftyClosedMinuteRefresh.PairRepairWindow((now - end).TotalMilliseconds) ||
                     nifty.PairDelivered(end, now) ||
                     !gate.RepairPair(now, timings.Read(market.Code, provider, end)))) continue;
             }
             var day = DateOnly.FromDateTime(india.Date);
             var bootstrap = market == TradingMarketCatalog.Nifty && bootstrapped.GetValueOrDefault(provider) != day;
-            var needIndex = !futureOnly && (bootstrap || closingBar || provider == "Upstox");
+            var needIndex = !futureOnly && (bootstrap || closingBar || provider == "Upstox" || repairSensexPair);
             timings.Begin(market.Code, provider, now, needIndex, futureOnly);
             var stage = "InstrumentLookup";
             try
@@ -281,7 +303,8 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 }
                 stage = "HistoryImport";
                 if (await RefreshPairAsync(db, market, future, index, provider, start, now,
-                    scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>(), timeout.Token, bootstrap, futureOnly)
+                    scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>(), timeout.Token, bootstrap,
+                    futureOnly, repairSensexPair)
                     && PaperDataSource.Of(gateway, market.Code) == provider)
                 {
                     gate.Confirm();
@@ -326,7 +349,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     private async Task<bool> RefreshPairAsync(TradingDbContext db, TradingMarketDefinition market,
         Instrument? future, Instrument? index,
         string provider, DateTimeOffset start, DateTimeOffset now, GrowwHistoricalCandleImporter importer,
-        CancellationToken token, bool bootstrap = false, bool futureOnly = false)
+        CancellationToken token, bool bootstrap = false, bool futureOnly = false, bool repairSensexPair = false)
     {
         timings.Requested(market.Code, provider, now);
         var expected = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(-1);
@@ -335,7 +358,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             GrowwHistoricalCandles result;
             try
             {
-                var from = repair ? expected : start;
+                var from = repair || repairSensexPair ? expected : start;
                 if (!repair && bootstrap && segment == "CASH" && index != null)
                 {
                     // The future is already publishing on the original scope.
@@ -348,7 +371,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 var pinned = market == TradingMarketCatalog.Sensex ? segment == "FNO" : repair;
                 result = gateway is not PaperMarketDataGateway paper
                     ? await gateway.GetHistoricalCandlesAsync(request, token)
-                    : futureOnly ? await paper.ReadFreshNativeHistoryAsync(provider, request, token)
+                    : futureOnly || repairSensexPair ? await paper.ReadFreshNativeHistoryAsync(provider, request, token)
                     : pinned ? await paper.ReadNativeHistoryAsync(provider, request, token,
                         scheduledClose: market == TradingMarketCatalog.Sensex && segment == "FNO")
                     : await paper.ReadHistoryAsync(request, scheduledClose: true, token);
@@ -411,14 +434,41 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 }
                 var supplement = await Fetch("FNO", future.GrowwSymbol, repair: futureOnly);
                 if (supplement.Source != provider || supplement.IntervalInMinutes != 1) return false;
+                var published = Current(supplement);
                 supplement = NiftyClosedMinuteRefresh.PublishedFutures(supplement);
-                if (provider == "Upstox" && minutes != null && !Current(supplement))
+                var positive = Current(supplement);
+                if (provider == "Upstox" && minutes != null && !positive)
                     supplement = minutes.SupplyMissingFuture(future.TradingSymbol, expected, supplement);
+                // One bounded alternate endpoint on the first confirmed history
+                // miss. Preserve the original history if the quote is unusable.
+                var publication = positive ? "History" : Current(supplement) ? "Stream" :
+                    published ? "NoPositiveVolume" : "BarAbsent";
+                var end = expected.AddMinutes(1);
+                if (provider == "Upstox" && minuteReader != null && !Current(supplement) &&
+                    timings.Read(market.Code, provider, end) is { Retry: null } &&
+                    timeProvider.GetUtcNow() < end.AddMilliseconds(750))
+                {
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    deadline.CancelAfter(TimeSpan.FromMilliseconds(175));
+                    try
+                    {
+                        if (await minuteReader.ReadSensexFutureCloseAsync(future, end, deadline.Token) is { } bar)
+                        {
+                            supplement = supplement with { Candles = [.. supplement.Candles, bar] };
+                            publication = "ClosedQuote";
+                        }
+                    }
+                    catch (Exception error) when (!token.IsCancellationRequested && Execution.NiftyOptionWindow.Recoverable(error))
+                    {
+                        publication += ":QuoteUnavailable";
+                    }
+                }
                 await using var futureScope = scopeFactory.CreateAsyncScope();
                 await futureScope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>()
                     .ImportAsync(future, supplement, now, token);
                 var fresh = Current(supplement);
-                timings.Record(market.Code, provider, now, spot: false, saved: true, current: fresh);
+                timings.Record(market.Code, provider, now, spot: false, saved: true, current: fresh,
+                    publication: publication);
                 if (fresh) nifty?.SensexFutureStored(provider, future.Id, expected.AddMinutes(1));
                 return fresh;
             }

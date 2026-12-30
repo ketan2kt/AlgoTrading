@@ -1,10 +1,10 @@
 # Current handover — 30 December 2026
 
-**Shared reference sessions and timely Sensex volume.** [57f1262 deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52687207526): 11:05–11:25 IST had 8 Nifty closes waiting on shared history and 7 Sensex closes without all 12 chart scans. A cached BSE futures close could hide missing or zero-volume bars on retry. Bounded same-provider futures reads cover repeated native publication misses. No synthetic volume or bypass of source, timing, entry, stop, exit or risk checks.
+**Sensex volume handoff.** [1ac99cc deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52693587931) demonstrated Nifty's 20 verified dates (1–29 December, both indexes) on all 8 closes at 11:52–11:59 IST. Sensex completed all 12 on only five. At 11:58 the Upstox worker began at +196 ms, requested at +404 ms and both cash and futures remained missing at +504 ms. The scheduled repair could reuse the miss and a second repair previously required cash to have arrived.
 
-Nifty verifies every regular minute for each index on one feed per day and keeps ranges across incomplete history attempts for the same instruments and session only. The median still requires 20 matched prior sessions. Check peerReference.ready, count and dates in cycle evidence. Check SensexSelection + ChartScan by close, not just the price-only pass. A timeout or unreleased positive volume can still leave a gap.
+Handle the lookup boundary, retry both confirmed misses together, and accept an exact positive previous-minute Upstox OHLC snapshot when intraday history lags. If the provider changes after the price-only pass, require the new source's committed contract minute and recalculate with matching cash before qualifying only the outstanding routes. No cross-provider data, assumed volume or change to entry rules, stops, exits or risk.
 
-Checks: Upstox empty and zero-volume cache, both brokers' bounded retries and failure handling, 19-of-20 and retry with only the missing day, late chart pass and rejection evidence. Mock broker and PostgreSQL checks are not proof of live delivery. Verify post-start full minutes in today's session after [release](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml).
+Check Nifty peerReference dates, SensexSelection and ChartScan per close plus IndexDelivery at +1s and SensexVolume for late/changed feeds. Regression cases: 11:58 timing, stale/forming/conflicting/wrong-contract quotes, handoff without current cash, duplicate decisions. No claim of subsecond performance from local tests. Verify live after [release](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml).
 
 ## Shadow execution — Nifty and Sensex
 

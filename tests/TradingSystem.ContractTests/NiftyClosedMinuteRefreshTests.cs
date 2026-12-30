@@ -7,6 +7,59 @@ namespace TradingSystem.ContractTests;
 public sealed class NiftyClosedMinuteRefreshTests
 {
     [Fact]
+    public void Sensex1158BothBarsMissingAfterLongLookupGetsFreshBoundedRepair()
+    {
+        var end = new DateTimeOffset(2026, 12, 30, 11, 58, 0, TimeSpan.FromMinutes(330)).ToUniversalTime();
+        DateTimeOffset At(int ms) => end.AddMilliseconds(ms);
+        bool Read(bool scheduled, bool future, int fetched) =>
+            UpstoxPaperDataClient.NeedsMinuteRefresh(At(fetched), new([],null,1), At(466), At(480),
+                At(196), entryMinute: true, requireVolume: future, scheduledClose: scheduled);
+        foreach (var future in new[] { true, false })
+        {
+            Assert.True(Read(true, future, 404));
+            Assert.False(Read(false, future, 404));
+            Assert.False(Read(true, future, 475));
+        }
+        var gate = new NiftyClosedMinuteRefresh(4, 50);
+        var first = new NativeMinuteAttempt(196,404) { CurrentSpot = false, CurrentFuture = false,
+            RequestedSpot = true, FutureSavedMs = 467, SpotSavedMs = 459 };
+        var retry = first with { BeganMs = 466, RequestedMs = 480, FutureSavedMs = 504, SpotSavedMs = 495 };
+        var trace = new NativeMinuteTrace("Upstox",end,first,retry);
+        Assert.True(gate.Begin(At(196),"Upstox"));
+        Assert.True(gate.Begin(At(466),"Upstox",true));
+        Assert.False(gate.RepairSensexFuture(At(825),"Upstox",trace));
+        foreach (var invalid in new[] { retry with { CurrentSpot = null }, retry with { CurrentFuture = true },
+            retry with { Failure = "Timeout" }, retry with { ProviderMismatch = true }, retry with { SpotSavedMs = null } })
+            Assert.False(gate.RepairSensexFuture(At(825),"Upstox",trace with { Retry = invalid }, true));
+        Assert.True(gate.RepairSensexFuture(At(825),"Upstox",trace,true));
+        Assert.False(gate.RepairSensexFuture(At(1050),"Upstox",trace,true));
+        Assert.True(gate.Begin(At(4200),"Upstox"));
+    }
+
+    [Fact]
+    public void SensexFutureOnlyAcceptsExactPublishedMinuteFromSnapshot()
+    {
+        var end = new DateTimeOffset(2026,12,30,11,58,0,TimeSpan.FromMinutes(330)).ToUniversalTime();
+        var stamp = end.AddMinutes(-1).ToUnixTimeMilliseconds();
+        const string key = "BSE_FO|121";
+        object Row(string id,long ts,int volume) => new { instrument_token = id,
+            prev_ohlc = new { ts, open = 82100, high = 82110, low = 82090, close = 82101, volume },
+            live_ohlc = new { ts = stamp, open = 82000, high = 82100, low = 82000, close = 82050, volume = 50 } };
+        GrowwHistoricalCandle? Parse(object data) => UpstoxPaperDataClient.SensexPrevious(
+            System.Text.Json.JsonSerializer.SerializeToElement(new { status = "success", data }), key, end);
+        var valid = Row(key, stamp, 20);
+        var bar = Parse(new { valid });
+        Assert.Equal("2026-12-30T11:57:00",bar!.SourceTimestamp);
+        Assert.Equal(82101m,bar.Close);
+        Assert.Equal(20,bar.Volume);
+        Assert.Null(Parse(new { valid, duplicate = valid }));
+        Assert.Null(Parse(new { stale = Row(key, stamp-60000, 20) }));
+        Assert.Null(Parse(new { forming = Row(key, stamp+60000, 20) }));
+        Assert.Null(Parse(new { wrong = Row("BSE_FO|122", stamp, 20) }));
+        Assert.Null(Parse(new { empty = Row(key, stamp, 0) }));
+    }
+
+    [Fact]
     public void SensexFutureRetryDoesNotReuseAnEmptyOrZeroVolumeClose()
     {
         var close = new DateTimeOffset(2026, 12, 30, 11, 6, 0, TimeSpan.FromMinutes(330)).ToUniversalTime();

@@ -1,0 +1,16 @@
+{
+  "kind": "strategy",
+  "tradeDecisionsUnchanged": false,
+  "baseline": "1ac99cccfe22d7d3fa4255aec30015dfc1c86ce2",
+  "affected": [
+    "sensex"
+  ],
+  "reason": "Address missing Sensex futures volume when the lookup straddles the early retry boundary or the active feed changes mid-minute. Validate an alternate completed Upstox bar; use a bounded pinned repair for a double miss. Only newly available routes can qualify after a full same-provider re-read. No changes to trading rules, timing requirements, stops, exits, risk controls or position sizing.",
+  "tests": [
+    "tests/TradingSystem.UnitTests/IndependentEntryTests.cs",
+    "tests/TradingSystem.ContractTests/NiftyClosedMinuteRefreshTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ],
+  "financialStatus": "UNVERIFIED",
+  "limitations": "11:58 IST on 1ac99cc had both history legs missing on Upstox at +467 ms and +504 ms; lookup straddled +400 ms. No retrospective fill or inference of volume. Historical diagnostics cannot distinguish a zero-volume minute from an unpublished bar. Technical tests do not establish live outcomes."
+}

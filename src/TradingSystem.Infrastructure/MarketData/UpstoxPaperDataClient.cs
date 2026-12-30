@@ -405,8 +405,12 @@ internal sealed partial class UpstoxPaperDataClient(IHttpClientFactory clients, 
         // exception to the repair window and the ordinary late retry.
         var retryDue = previousRequest is { } prior && prior >= close && prior <= fetched &&
             requestedEnd <= now && requestedEnd - prior >= TimeSpan.FromSeconds(4);
-        var early = entryMinute && NiftyClosedMinuteRefresh.EarlyRepair(fetched, now) &&
-            requestedEnd >= close.AddMilliseconds(400) && requestedEnd <= now;
+        var early = entryMinute && requestedEnd >= close.AddMilliseconds(400) && requestedEnd <= now &&
+            (NiftyClosedMinuteRefresh.EarlyRepair(fetched, now) ||
+             // At 11:58 the worker began at +196 but the DB lookup took it past
+             // +400. Its one scheduled repair must not return that same miss.
+             scheduledClose && !niftyPair && previousRequest is { } began && began <= fetched &&
+             fetched < requestedEnd && NiftyClosedMinuteRefresh.EarlyRepair(began, requestedEnd));
         // A 400ms repair replaces the first request in the cache, but the worker
         // still retries at first + 4s. Don't spend that retry on the cached miss.
         var ms = (requestedEnd - close).TotalMilliseconds;
