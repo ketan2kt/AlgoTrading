@@ -57,6 +57,23 @@ internal sealed class NiftyClosedMinuteRefresh(int retrySeconds = 15, int firstA
 
     internal void Confirm() { if (current is not null) current.Done = true; }
 
+    // A completed Sensex read can miss the entire 400–750 ms window.
+    // Spend its unused early slot on futures only, never on an error or
+    // another provider. Preserve the normal four-second retry.
+    internal bool RepairSensexFuture(DateTimeOffset now, string source, NativeMinuteTrace? trace)
+    {
+        if (source is not ("Groww" or "Upstox") || trace is not { Retry: null } ||
+            trace.Provider != source || trace.EndUtc != minute || CloseAt(now) != minute ||
+            (now - minute).TotalMilliseconds is < 750 or >= 2000 ||
+            !providers.TryGetValue(source, out var attempt) || attempt.Done || attempt.Early || attempt.Count != 1 ||
+            trace.First is not { Failure: null, ProviderMismatch: false, CurrentFuture: false,
+                FutureSavedMs: not null, BeganMs: < 750 } first ||
+            first.RequestedSpot && first.CurrentSpot != true) return false;
+        current = attempt;
+        attempt.Early = true;
+        return true;
+    }
+
     internal static bool PairRepairWindow(double ms) => ms is >= 800 and < 1500 or >= 8500 and < 11000;
 
     // Extra reads are for a verified publication miss only. Never retry an

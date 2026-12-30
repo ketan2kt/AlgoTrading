@@ -107,10 +107,20 @@ public static class NiftyEntryOpportunityPolicy
 
     public static StrategySignal? QualifyIndependent(StrategyEvaluationContext context, StrategySignal signal,
         IReadOnlyList<StrategyPriceBar> session, IReadOnlyList<StrategyPriceBar> previous, DateTimeOffset now)
+        => EvaluateIndependent(context, signal, session, previous, now).Signal;
+
+    public static StrategyEvaluationResult EvaluateIndependent(StrategyEvaluationContext context, StrategySignal signal,
+        IReadOnlyList<StrategyPriceBar> session, IReadOnlyList<StrategyPriceBar> previous, DateTimeOffset now)
     {
-        if (!context.DataTradingPermitted || !context.RegimeTradingPermitted ||
-            signal.MarketDataTimestampUtc != context.ObservedAtUtc || now < context.ObservedAtUtc ||
-            session.Count == 0 || now >= signal.ExpiresAtUtc) return null;
+        StrategyEvaluationResult Reject(string reason) =>
+            new(null, [$"{signal.StrategyId} {(signal.Direction == Direction.Buy ? "CE" : "PE")}: {reason}"]);
+        if (!context.DataTradingPermitted) return Reject("DataTradingNotPermitted");
+        if (!context.RegimeTradingPermitted) return Reject($"RegimeTradingNotPermitted: {context.Regime}");
+        if (signal.MarketDataTimestampUtc != context.ObservedAtUtc)
+            return Reject($"SignalCandleMismatch: {signal.MarketDataTimestampUtc:O} vs {context.ObservedAtUtc:O}");
+        if (now < context.ObservedAtUtc) return Reject($"BeforeClose: {now:O} < {context.ObservedAtUtc:O}");
+        if (session.Count == 0) return Reject("MissingSessionCandles");
+        if (now >= signal.ExpiresAtUtc) return Reject($"SignalExpired: {now:O} >= {signal.ExpiresAtUtc:O}");
         var plan = NiftySignalRecoveryPolicy.ExitPlan(signal.Regime);
         var route = new EntryOpportunityRoute<StrategySignal>(signal, signal.Direction, signal.StrategyId,
             EntryOpportunityPolicy.Playbook(signal.StrategyId), signal.ProposedStopLoss, plan, plan.ExtendTarget)
@@ -122,11 +132,12 @@ public static class NiftyEntryOpportunityPolicy
         };
         var choice = EntryOpportunityPolicy.Select("nifty",session,context.CandleIntervalSeconds,[route],
             s => Assess(context,s,session,previous,now,false,true));
-        return choice.Opportunity is { } intent ? signal with
+        if (choice.Opportunity is not { } intent) return Reject(string.Join(" ", choice.Reasons));
+        return new(signal with
         {
             Opportunity = intent with { ExpiresAtUtc = IndexChartStrategies.Earlier(intent.ExpiresAtUtc,signal.ExpiresAtUtc) },
             SupportingReasons = [..signal.SupportingReasons, ..choice.Reasons]
-        } : null;
+        }, []);
     }
 
     private static EntryOpportunityReadiness Assess(StrategyEvaluationContext context,StrategySignal signal,

@@ -54,8 +54,9 @@ public static class IndexChartStrategies
         scanned = scans.Select(scan => scan.Id).ToArray();
         foreach (var scan in scans)
             if (scan.Result.Signal is { } candidate) picks.Add(candidate);
-        evidence = new(null, scans.SelectMany(x => x.Result.FailedConditions
-            .Select(reason => $"{x.Id}: {reason}")).ToArray())
+        var failures = scans.SelectMany(x => x.Result.FailedConditions
+            .Select(reason => $"{x.Id}: {reason}")).ToList();
+        evidence = new(null, failures)
         {
             SpentOpeningBreak = scans.Select(x => x.Result.SpentOpeningBreak).FirstOrDefault(x => x.HasValue)
         };
@@ -101,10 +102,23 @@ public static class IndexChartStrategies
             var sign = side == Direction.Buy ? 1m : -1m;
             var risk = sign * (current.Close-boundary);
             var distance = sign*(current.Close-level);
-            if (risk <= 0 || distance <= 0 || distance > reach || c.RegimeConfidence < options.MinimumScore ||
-                c.LastEntryFor(id) is { } last && c.ObservedAtUtc-last < TimeSpan.FromMinutes(options.CooldownMinutes) ||
-                options.EnforceDailyTradeLimits && (c.TradesToday >= options.MaximumTradesPerDay ||
-                    c.TradesByStrategyToday.GetValueOrDefault(id) >= options.MaximumTradesPerStrategyPerDay)) return;
+            // The pattern exists. Record its first failed guard, distinct
+            // from a chart which never produced a pattern at all.
+            var rejection = risk <= 0 ? $"InvalidBoundary: risk {risk}" :
+                distance <= 0 ? $"TriggerNotCleared: distance {distance}" :
+                distance > reach ? $"BeyondEntryReach: {distance} > {reach}" :
+                c.RegimeConfidence < options.MinimumScore ? $"Confidence: {c.RegimeConfidence} < {options.MinimumScore}" :
+                c.LastEntryFor(id) is { } last && c.ObservedAtUtc-last < TimeSpan.FromMinutes(options.CooldownMinutes)
+                    ? $"Cooldown: last entry {last:O}, minimum {options.CooldownMinutes} minutes" :
+                options.EnforceDailyTradeLimits && c.TradesToday >= options.MaximumTradesPerDay
+                    ? $"DailyTradeLimit: {options.MaximumTradesPerDay}" :
+                options.EnforceDailyTradeLimits && c.TradesByStrategyToday.GetValueOrDefault(id) >= options.MaximumTradesPerStrategyPerDay
+                    ? $"SetupTradeLimit: {options.MaximumTradesPerStrategyPerDay}" : null;
+            if (rejection != null)
+            {
+                failures.Add($"{id} {(side == Direction.Buy ? "CE" : "PE")}: {rejection}");
+                return;
+            }
             var target = current.Close + sign*risk*options.RewardToRiskRatio;
             picks.Add(new StrategySignal(Guid.NewGuid(),id,Version,c.InstrumentId,side,SignalEntryType.Market,
                 current.Close,boundary,target,options.RewardToRiskRatio,c.RegimeConfidence,c.Regime,

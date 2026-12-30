@@ -13,6 +13,63 @@ namespace TradingSystem.IntegrationTests;
 
 public sealed partial class FastPositionProtectionTests
 {
+    private sealed class RejectedRoutes : ITradingStrategy
+    {
+        public string StrategyId => "audit-test";
+        public string Version => "1";
+        public StrategySignal? Evaluate(StrategyEvaluationContext c) => null;
+        public StrategyEvaluationResult EvaluateDetailed(StrategyEvaluationContext c) => new(null, []);
+        public IReadOnlyList<StrategyScan> Scan(StrategyEvaluationContext c)
+        {
+            StrategyScan Pick(string id, Direction side, int offset) => new(id, new(
+                new(Guid.NewGuid(), id, Version, c.InstrumentId, side, SignalEntryType.Market, c.CurrentPrice,
+                    24990, 25020, 2, .85m, c.Regime, [], [], c.ObservedAtUtc.AddMinutes(offset), c.ObservedAtUtc), []));
+            return [Pick("call-test", Direction.Buy, 0), Pick("put-test", Direction.Sell, -1),
+                new("other-test", new(null, ["Pattern not present."]))];
+        }
+    }
+
+    [DockerFact]
+    public async Task NiftyStoresEachIndependentRejectionBesideDiscoveryFailures()
+    {
+        await using var f = await Fixture.CreateAsync(portfolio: new RejectedRoutes());
+        var end = f.Clock.Now;
+        var index = new Instrument(Guid.NewGuid(),"NSE","NIFTY",InstrumentSegment.Cash,InstrumentType.Index,end);
+        var future = new Instrument(Guid.NewGuid(),"NSE","NIFTY26DECFUT",InstrumentSegment.FuturesAndOptions,
+            InstrumentType.Future,end);
+        future.UpdateBrokerMetadata("8321","NSE-NIFTY26DECFUT",new(2026,12,29),null,65,.05m);
+        await using var scope = f.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        db.Instruments.AddRange(index,future);
+        void Add(Instrument asset, DateTimeOffset at) => db.Candles.Add(new(Guid.NewGuid(),asset.Id,at,
+            60,25000,25005,24995,25000,asset == future ? 500 : 0,"Groww"));
+        Add(index,end.AddDays(-1));
+        for (var at = end.AddMinutes(-48); at < end; at = at.AddMinutes(1))
+        {
+            Add(index,at);
+            Add(future,at);
+        }
+        await db.SaveChangesAsync();
+        await f.Services.GetRequiredService<PaperDataSource>().InitializeAsync(default);
+        var feed = f.Services.GetRequiredService<NiftyDecisionFeed>().For("Groww");
+        f.Clock.Now = end.AddMilliseconds(300);
+        feed.ObserveSpot(f.Clock.Now,f.Clock.Now,25000);
+        var run = typeof(AutomatedPaperTradingService).GetMethod("RunCycleAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await (Task)run.Invoke(f.Nifty, [CancellationToken.None])!;
+        var saved = await db.StrategyEvaluations.SingleAsync(x => x.Outcome == "NoSignal");
+        var audits = await db.MarketStrategyAudits.Where(x => x.Outcome == "DecisionSnapshot:v2" ||
+            x.Outcome == "EntryStage:NoSignal").Select(x => x.ReasonsJson).ToListAsync();
+        Assert.Equal(2, audits.Count);
+        foreach (var json in audits.Append(saved.FailedConditionsJson))
+        {
+            Assert.Contains("call-test CE: SignalExpired", json);
+            Assert.Contains("put-test PE: SignalCandleMismatch", json);
+            Assert.Contains("other-test: Pattern not present.", json);
+        }
+        Assert.False(await db.Signals.AnyAsync());
+    }
+
     private sealed class FailAuditOnce : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
     {
         internal string? Outcome { get; set; }

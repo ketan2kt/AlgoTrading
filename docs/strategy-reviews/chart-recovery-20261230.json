@@ -1,0 +1,19 @@
+{
+  "kind": "strategy",
+  "tradeDecisionsUnchanged": false,
+  "baseline": "46d4de7f137bf436e6b1ba994227ef76a92cf047",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Sensex can now finish previously skipped independent evaluations from the same provider, instruments and closed minute when native cash refines streamed OHLC. Verify committed positive futures volume, allow bounded recovery from lost notifications and slow publication. Keep price-only admission and the dip watcher single-pass. Nifty records admission failures for each independent candidate without changing discovery or ranking. No changes to entry criteria, risk, stops, exits, lot settings or live switches.",
+  "tests": [
+    "tests/TradingSystem.UnitTests/NiftyRangeEntryTests.cs",
+    "tests/TradingSystem.UnitTests/IndependentEntryTests.cs",
+    "tests/TradingSystem.ContractTests/NiftyClosedMinuteRefreshTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs"
+  ],
+  "financialStatus": "UNVERIFIED",
+  "limitations": "Previously missed scans may yield additional eligible opportunities. A same-minute native high correction reproduced the five-of-twelve failure; historical telemetry did not retain both OHLC versions for 10:21. No synthetic volume or late backdating. Technical verification cannot establish operational timing or returns."
+}

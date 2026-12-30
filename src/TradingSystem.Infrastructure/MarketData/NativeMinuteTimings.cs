@@ -57,14 +57,15 @@ internal sealed class NativeMinuteTimings(TimeProvider clock)
     private readonly Lock sync = new();
     private readonly Dictionary<(string Market, string Provider), NativeMinuteTrace> latest = new();
 
-    internal void Begin(string market, string provider, DateTimeOffset began, bool requestSpot = false)
+    internal void Begin(string market, string provider, DateTimeOffset began, bool requestSpot = false,
+        bool futureOnly = false)
     {
         var end = NiftyClosedMinuteRefresh.CloseAt(began);
         lock (sync)
         {
             var key = (market, provider);
             var attempt = new NativeMinuteAttempt((int)(began - end).TotalMilliseconds, null)
-                { RequestedSpot = requestSpot || provider == "Upstox" };
+                { RequestedSpot = !futureOnly && (requestSpot || provider == "Upstox") };
             latest[key] = latest.TryGetValue(key, out var prior) && prior.EndUtc == end
                 ? prior with { Retry = attempt } : new(provider, end, attempt);
         }

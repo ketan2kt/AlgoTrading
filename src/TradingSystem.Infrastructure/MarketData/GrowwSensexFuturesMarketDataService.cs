@@ -236,18 +236,22 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 ? timings.Read(market.Code, provider, NiftyClosedMinuteRefresh.CloseAt(now))?.First : null;
             var missing = first is { Failure: null, ProviderMismatch: false } &&
                 (first.CurrentSpot == false || first.CurrentFuture == false);
+            var futureOnly = false;
             if (!gate.Begin(now, provider, missing))
             {
                 var end = NiftyClosedMinuteRefresh.CloseAt(now);
-                if (market != TradingMarketCatalog.Nifty || nifty == null || provider != "Upstox" ||
+                if (market == TradingMarketCatalog.Sensex && fast && !closingBar &&
+                    (now - end).TotalMilliseconds is >= 750 and < 2000)
+                    futureOnly = gate.RepairSensexFuture(now, provider, timings.Read(market.Code, provider, end));
+                if (!futureOnly && (market != TradingMarketCatalog.Nifty || nifty == null || provider != "Upstox" ||
                     closingBar || !NiftyClosedMinuteRefresh.PairRepairWindow((now - end).TotalMilliseconds) ||
                     nifty.PairDelivered(end, now) ||
-                    !gate.RepairPair(now, timings.Read(market.Code, provider, end))) continue;
+                    !gate.RepairPair(now, timings.Read(market.Code, provider, end)))) continue;
             }
             var day = DateOnly.FromDateTime(india.Date);
             var bootstrap = market == TradingMarketCatalog.Nifty && bootstrapped.GetValueOrDefault(provider) != day;
-            var needIndex = bootstrap || closingBar || provider == "Upstox";
-            timings.Begin(market.Code, provider, now, needIndex);
+            var needIndex = !futureOnly && (bootstrap || closingBar || provider == "Upstox");
+            timings.Begin(market.Code, provider, now, needIndex, futureOnly);
             var stage = "InstrumentLookup";
             try
             {
@@ -277,7 +281,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 }
                 stage = "HistoryImport";
                 if (await RefreshPairAsync(db, market, future, index, provider, start, now,
-                    scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>(), timeout.Token, bootstrap)
+                    scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>(), timeout.Token, bootstrap, futureOnly)
                     && PaperDataSource.Of(gateway, market.Code) == provider)
                 {
                     gate.Confirm();
@@ -322,7 +326,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     private async Task<bool> RefreshPairAsync(TradingDbContext db, TradingMarketDefinition market,
         Instrument? future, Instrument? index,
         string provider, DateTimeOffset start, DateTimeOffset now, GrowwHistoricalCandleImporter importer,
-        CancellationToken token, bool bootstrap = false)
+        CancellationToken token, bool bootstrap = false, bool futureOnly = false)
     {
         timings.Requested(market.Code, provider, now);
         var expected = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(-1);
@@ -344,6 +348,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 var pinned = market == TradingMarketCatalog.Sensex ? segment == "FNO" : repair;
                 result = gateway is not PaperMarketDataGateway paper
                     ? await gateway.GetHistoricalCandlesAsync(request, token)
+                    : futureOnly ? await paper.ReadFreshNativeHistoryAsync(provider, request, token)
                     : pinned ? await paper.ReadNativeHistoryAsync(provider, request, token)
                     : await paper.ReadHistoryAsync(request, scheduledClose: true, token);
             }
@@ -412,6 +417,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 if (fresh) nifty?.SensexFutureStored(provider, future.Id, expected.AddMinutes(1));
                 return fresh;
             }
+            if (futureOnly) return await SensexFutureAsync();
             var saved = await Task.WhenAll(SensexCashAsync(), SensexFutureAsync());
             return saved[0] && saved[1];
         }

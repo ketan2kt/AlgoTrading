@@ -6,6 +6,31 @@ namespace TradingSystem.ContractTests;
 public sealed class NiftyClosedMinuteRefreshTests
 {
     [Theory]
+    [InlineData("Groww", "Upstox")]
+    [InlineData("Upstox", "Groww")]
+    public void SlowSensexPublicationMissCanUseOnlyItsUnusedEarlySlot(string source, string other)
+    {
+        var close = new DateTimeOffset(2026, 12, 30, 10, 20, 0, TimeSpan.FromMinutes(330)).ToUniversalTime();
+        DateTimeOffset At(int ms) => close.AddMilliseconds(ms);
+        var gate = new NiftyClosedMinuteRefresh(4, 50);
+        var miss = new NativeMinuteAttempt(116, 122) { FutureSavedMs = 790, CurrentFuture = false };
+        var trace = new NativeMinuteTrace(source, close, miss);
+        Assert.True(gate.Begin(At(116), source));
+        Assert.False(gate.RepairSensexFuture(At(799), source, trace with { Provider = other }));
+        Assert.False(gate.RepairSensexFuture(At(799), source, trace with { EndUtc = close.AddMinutes(-1) }));
+        foreach (var invalid in new[] { miss with { Failure = "Timeout" }, miss with { CurrentFuture = true },
+            miss with { CurrentFuture = null }, miss with { RequestedSpot = true, CurrentSpot = false },
+            miss with { ProviderMismatch = true }, miss with { FutureSavedMs = null } })
+            Assert.False(gate.RepairSensexFuture(At(799), source, trace with { First = invalid }));
+        Assert.True(gate.RepairSensexFuture(At(800), source, trace));
+        Assert.False(gate.RepairSensexFuture(At(1300), source, trace));
+        Assert.True(gate.Begin(At(4116), source));
+        Assert.True(gate.Begin(At(60116), source));
+        Assert.True(gate.Begin(At(60440), source, true));
+        Assert.False(gate.RepairSensexFuture(At(60990), source, trace with { EndUtc = close.AddMinutes(1) }));
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(false, false)]

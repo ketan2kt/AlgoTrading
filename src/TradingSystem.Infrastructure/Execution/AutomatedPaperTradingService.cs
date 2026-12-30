@@ -822,6 +822,14 @@ internal sealed partial class AutomatedPaperTradingService(
                 $"Nifty {candleDecisionTime:O}: {string.Join(" ", discovered.FailedConditions)}",
                 timeProvider.GetUtcNow(), new { candleDecisionTime, regime = strategyContext.Regime.ToString() }, cancellationToken);
         var strategyEvaluation = discovered;
+        var entryRejections = new List<string>();
+        StrategySignal? Qualify(StrategyEvaluationContext context, StrategySignal candidate)
+        {
+            var result = NiftyEntryOpportunityPolicy.EvaluateIndependent(context, candidate,
+                sessionBars, previousBars, timeProvider.GetUtcNow());
+            entryRejections.AddRange(result.FailedConditions);
+            return result.Signal;
+        }
         var choices = new List<(StrategySignal Signal, Guid? Contract)>();
         void AddSignal(StrategySignal? value, Guid? contract = null)
         {
@@ -833,14 +841,12 @@ internal sealed partial class AutomatedPaperTradingService(
         if (latestCandle.IntervalSeconds == 60)
         {
             foreach (var candidate in charts)
-                AddSignal(NiftyEntryOpportunityPolicy.QualifyIndependent(chartContext, candidate,
-                    sessionBars, previousBars, timeProvider.GetUtcNow()));
+                AddSignal(Qualify(chartContext, candidate));
             // Preserve the spent-opening evidence for the OI barrier when no chart qualified.
             discovered = discovered with { Signal = choices.FirstOrDefault().Signal };
             var early = EarlyContinuationEntryPolicy.EvaluateNifty(strategyContext.RecentCandles, strategyContext.Vwap);
             if (early.Direction != null && EarlyContinuationEntryPolicy.ToSignal(strategyContext, early) is { } continuation)
-                AddSignal(NiftyEntryOpportunityPolicy.QualifyIndependent(strategyContext, continuation, sessionBars,
-                    previousBars, timeProvider.GetUtcNow()));
+                AddSignal(Qualify(strategyContext, continuation));
         }
         else
         {
@@ -872,7 +878,11 @@ internal sealed partial class AutomatedPaperTradingService(
                 {
                     AddSignal(offer.Signal, candidate.Contract);
                 }
-                else cycleInputs["momentumRejected"] = offer.FailedConditions;
+                else
+                {
+                    cycleInputs["momentumRejected"] = offer.FailedConditions;
+                    entryRejections.Add($"{candidate.Signal.StrategyId} {(candidate.Signal.Direction == Direction.Buy ? "CE" : "PE")}: {string.Join(" ",offer.FailedConditions)}");
+                }
             }
         }
         var historyRemaining = TimeSpan.FromMilliseconds(700) - timeProvider.GetElapsedTime(momentumWait);
@@ -888,17 +898,21 @@ internal sealed partial class AutomatedPaperTradingService(
                 NiftyPeerTurnEntryPolicy.Latest(sessionBars,sessionStart,candleDecisionTime,peerRanges.NiftyRange) is {} turn)
             {
                 var peer=await ReadPeerTurnAsync(db,strategyContext,turn,peerRanges,cancellationToken);
-                if (peer is not null && NiftyEntryOpportunityPolicy.QualifyIndependent(strategyContext,peer,sessionBars,
-                    previousBars,timeProvider.GetUtcNow()) is { } peerEntry)
+                if (peer is not null && Qualify(strategyContext, peer) is { } peerEntry)
                 {
                     var activity = peerVolumes?.Read("nifty", peerEntry.StrategyId, sessionBars, peerEntry.Direction);
                     cycleInputs["peerTurnAbsorption"] = activity?.Reason ?? "Incomplete leader volumes";
-                    if (activity is not { Rejected:true }) AddSignal(peerEntry);
+                    if (activity is { Rejected:true } blocked)
+                        entryRejections.Add($"{peerEntry.StrategyId} {(peerEntry.Direction == Direction.Buy ? "CE" : "PE")}: {blocked.Reason}");
+                    else AddSignal(peerEntry);
                 }
             }
         }
-        AddSignal(NiftyEntryOpportunityPolicy.OfferFailedRebound(new(null,[]),
-            strategyContext, sessionBars, previousBars, timeProvider.GetUtcNow()).Signal);
+        var failedRebound = NiftyEntryOpportunityPolicy.OfferFailedRebound(new(null,[]),
+            strategyContext, sessionBars, previousBars, timeProvider.GetUtcNow());
+        if (failedRebound.FailedConditions.Count != 0)
+            entryRejections.Add($"{NiftyFailedReboundPolicy.Id} PE: {string.Join(" ",failedRebound.FailedConditions)}");
+        AddSignal(failedRebound.Signal);
         var forecastEligible =
             strategyContext is { CandleIntervalSeconds: 60, DataTradingPermitted: true, RegimeTradingPermitted: true } &&
             NiftyForecastPolicy.CanEnter(tradeState.TradesToday, tradeState.Additions, tradeState.Forecasts,
@@ -920,7 +934,16 @@ internal sealed partial class AutomatedPaperTradingService(
             .OrderByDescending(x => x.Signal.Confidence).ThenBy(x => x.Signal.StrategyId,StringComparer.Ordinal).ToArray();
         cycleInputs["portfolio"] = portfolio.Select(x => new { x.Signal.StrategyId, x.Signal.Direction }).ToArray();
         if (portfolio.Length != 0)
-            strategyEvaluation = new(portfolio[0].Signal, []);
+            strategyEvaluation = strategyEvaluation with { Signal = portfolio[0].Signal };
+        if (portfolio.Length != 0 || entryRejections.Count != 0)
+            cycleInputs["entryRejections"] = entryRejections;
+        if (entryRejections.Count != 0)
+        {
+            strategyEvaluation = strategyEvaluation with
+            {
+                FailedConditions = [..entryRejections, ..strategyEvaluation.FailedConditions]
+            };
+        }
         var momentumContract = portfolio.FirstOrDefault().Contract;
         var signal = strategyEvaluation.Signal;
         bool RouteChanged() => DataSource != source ||
@@ -1008,10 +1031,20 @@ internal sealed partial class AutomatedPaperTradingService(
             signal = item.Signal;
             momentumContract = item.Contract;
             cycleInputs = new(commonInputs);
-            if (RouteChanged() || handoff.Pending || timeProvider.GetUtcNow() >= candleDecisionTime.AddSeconds(latestCandle.IntervalSeconds))
+            var stopped = RouteChanged() ? "FeedChanged" : handoff.Pending ? "FeedRecheckPending" :
+                timeProvider.GetUtcNow() >= candleDecisionTime.AddSeconds(latestCandle.IntervalSeconds)
+                    ? "DecisionWindowClosed" : tradeState.Additions > 0 && tradeState.TradesToday >= 9
+                    ? "DailyTradeLimitAfterAddition" : null;
+            if (stopped != null)
+            {
+                entryRejections.Add($"Remaining entries from {signal.StrategyId}: {stopped}");
                 break;
-            if (tradeState.Additions > 0 && tradeState.TradesToday >= 9) break;
-            if (timeProvider.GetUtcNow() >= signal.ExpiresAtUtc) continue;
+            }
+            if (timeProvider.GetUtcNow() >= signal.ExpiresAtUtc)
+            {
+                entryRejections.Add($"{signal.StrategyId} {(signal.Direction == Direction.Buy ? "CE" : "PE")}: SignalExpired at {signal.ExpiresAtUtc:O}");
+                continue;
+            }
             multiTimeframeV2 = MultiTimeframeDecisionPolicy.Analyze(sessionBars, signal.Direction,
                 openingRangeHigh, openingRangeLow);
             await ProcessEntryAsync(signal);
@@ -2552,6 +2585,9 @@ internal sealed partial class AutomatedPaperTradingService(
         var recordedStrategyVersion = signal?.StrategyVersion ?? strategy.Version;
         // Keep every decision stage: the unique evaluation row retains only the first stage.
         var auditOutcome = $"EntryStage:{outcome}";
+        if (signal != null && outcome != "PaperPositionOpened" &&
+            cycleInputs.GetValueOrDefault("entryRejections") is List<string> rejected)
+            rejected.Add($"{signal.StrategyId} {(signal.Direction == Direction.Buy ? "CE" : "PE")}: {outcome}. {string.Join(" ", failedConditions)}");
         if (!await db.MarketStrategyAudits.AnyAsync(value => value.Market == "nifty" &&
                 value.CandleTimeUtc == candleTimeUtc && value.Outcome == auditOutcome, cancellationToken))
         {

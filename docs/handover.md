@@ -1,10 +1,10 @@
 # Current handover — 30 December 2026
 
-**Chart coverage — release after CI.** [3a98065 deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52586390153) shipped the independent portfolio and compact Strategies panel. Nifty stopped before scanning during compression. Sensex made price-only decisions while matching futures were still arriving.
+**Sensex missed chart pass and Nifty decision evidence — release after CI.** [46d4de7 deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52681285768) evaluated five Sensex price-only charts at 10:21 IST; Groww futures arrived at +518 ms, but no full scan was recorded. That build did not retain both complete cash bars. A one-point difference in the native vs streamed high reproduced the failure on the original code (5/12).
 
-Nifty's one-minute independent charts now handle compression separately at discovery and admission. Other models keep their regime checks. Sensex cash and futures publish concurrently. A matching contract, provider and close wake the serial lane to qualify the outstanding volume-dependent entries, including while observing a dip. No invented volume. Daily Analysis groups gaps and recoveries by close. No changes to stops, exits, lot configuration, live permissions or risk controls.
+The serial lane now recomputes the missing routes using a validated same-provider, same-instrument, same-close snapshot, not price equality. It retries a missing commit notice and uses an unused early request only on a confirmed futures publication miss. ChartScan records both cash bars, correction and notification state. Check ChartFuturesPending → ChartFuturesRecovered by close; genuinely absent positive volume must not be substituted. Nifty keeps independent CE/PE rejection reasons in cycle inputs, snapshots and NoSignal audits. No changes to thresholds, stops, exits, sizing, switches or risk controls.
 
-Checks include CE/PE through Nifty quote eligibility, data permissions, feed isolation, health counts and isolated PostgreSQL Sensex late volume (5 → 12 scans with no duplicate pass). Not proof of live timing, fills or performance. [Deployment progress](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml). On requested session verification check chartScans/scannedCharts, ChartScan health events, active contracts and execution timing separately.
+Checks: late-volume/stream correction, absent notification, empty read, stale and wrong feeds, no duplicate decision, Nifty rejection persistence, sourcing and timing regressions. Isolated PostgreSQL and mock feeds are not live-session verification. [Release workflow](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml).
 
 ## Shadow execution — Nifty and Sensex
 

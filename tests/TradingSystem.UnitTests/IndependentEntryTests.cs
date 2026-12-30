@@ -91,6 +91,10 @@ public sealed class IndependentEntryTests
             c.CurrentPrice, "", null, 0, new(IntradayMarketStateV2.StructuredRange, null,
                 .85m, 0, 0, 0, 0, 0, 0, []), "", 0, 100, 100, 2, 0, 101, 99, null, null, [], []);
         var n = IndexChartStrategies.Discover(p, c, bars, new());
+        var rejected = IndexChartStrategies.Discover(p, c, bars, new() { MinimumScore = .90m }, out var evidence);
+        Assert.DoesNotContain(rejected, x => x.StrategyId == IndexChartStrategies.Inside);
+        Assert.Contains(evidence.FailedConditions, reason =>
+            reason.StartsWith($"{IndexChartStrategies.Inside} {(put ? "PE" : "CE")}: Confidence:", StringComparison.Ordinal));
         var s = IndexChartStrategies.ForSensex(p, c.InstrumentId, snapshot, bars, new(), [], out var first);
         Assert.Equal(5, first.Length);
         Assert.All(first, id => Assert.True(IndexChartStrategies.PriceOnly(id)));

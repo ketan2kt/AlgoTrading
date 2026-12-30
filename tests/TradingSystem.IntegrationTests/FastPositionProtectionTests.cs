@@ -361,7 +361,8 @@ public sealed partial class FastPositionProtectionTests
             await broker.ProcessNextFillAsync(request.ClientReference,default);
         }
         public static async Task<Fixture> CreateAsync(Func<GrowwQuoteRequest, CancellationToken, Task<GrowwQuote>>? fetch = null,
-            Func<GrowwHistoricalCandleRequest, CancellationToken, Task<GrowwHistoricalCandles>>? history = null)
+            Func<GrowwHistoricalCandleRequest, CancellationToken, Task<GrowwHistoricalCandles>>? history = null,
+            ITradingStrategy? portfolio = null)
         {
             var f = new Fixture();
             var local = Environment.GetEnvironmentVariable("PAPER_BACKUP_TEST_CONNECTION");
@@ -375,7 +376,7 @@ public sealed partial class FastPositionProtectionTests
                 .AddSingleton<MarketRegimeMonitor>()
                 .AddScoped<IMarketRegimePersistence, EfMarketRegimePersistence>()
                 .AddScoped<MarketRegimeService>()
-                .AddSingleton<ITradingStrategy>(IndexStrategyPortfolio.Create(new(), new()))
+                .AddSingleton<ITradingStrategy>(portfolio ?? IndexStrategyPortfolio.Create(new(), new()))
                 .AddSingleton(Options.Create(new PriceActionStrategyOptions()))
                 .AddSingleton<IGrowwReadOnlyGateway>(new NoNetwork(fetch, history))
                 .AddSingleton<ITradingLotConfigurationService>(f.Lots)

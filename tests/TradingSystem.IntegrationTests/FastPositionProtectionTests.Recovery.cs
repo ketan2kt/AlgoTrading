@@ -14,7 +14,18 @@ namespace TradingSystem.IntegrationTests;
 public sealed partial class FastPositionProtectionTests
 {
     [DockerFact]
-    public async Task SensexLateFutureCompletesOnlyTheMissingChartPass()
+    public Task SensexLateFutureCompletesOnlyTheMissingChartPass() => LateFutureAsync(false);
+
+    [DockerFact]
+    public Task SensexLateFutureCompletesOnlyTheMissingChartPassAfterStreamCorrection() => LateFutureAsync(true);
+
+    [DockerFact]
+    public Task SensexLateFutureCompletesOnlyTheMissingChartPassWithoutNotice() => LateFutureAsync(false, notify: false);
+
+    [DockerFact]
+    public Task SensexLateFutureCompletesOnlyTheMissingChartPassAfterEmptyRead() => LateFutureAsync(false, earlyNotice: true);
+
+    private static async Task LateFutureAsync(bool streamed, bool notify = true, bool earlyNotice = false)
     {
         // Outside the packaged recovery forecast so it cannot mask a lost chart wake.
         var day = new DateOnly(2035, 1, 3);
@@ -35,22 +46,47 @@ public sealed partial class FastPositionProtectionTests
             80000,80040,79960,80000,id == spot.Id ? 0 : 100,"Groww");
         for (var i = 0; i < 30; i++)
         {
-            db.Candles.Add(Bar(spot.Id,i));
+            if (!streamed || i != 29) db.Candles.Add(Bar(spot.Id,i));
             if (i != 29) db.Candles.Add(Bar(future.Id,i));
         }
         await db.SaveChangesAsync();
+        if (streamed)
+        {
+            var cash = feed.For("Groww");
+            for (int i = -1; i < 60; i++)
+            {
+                var tick = close.AddMinutes(-1).AddSeconds(i);
+                f.Clock.Now = tick.AddMilliseconds(25);
+                cash.Print(NiftyDecisionFeed.SensexKey, tick, f.Clock.Now,
+                    i == 10 ? 80039m : i == 20 ? 79960m : 80000m, null);
+            }
+            f.Clock.Now = close.AddMilliseconds(92);
+            cash.Pulse();
+        }
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         Task Run() => f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex,limit.Token);
         await Run();
         Assert.Equal(5, radar.Read("sensex",f.Clock.Now)!.Scanned.Length);
         var calls = f.Lots.ReadCount;
         feed.SensexFutureStored("Upstox",future.Id,close);
+        feed.SensexFutureStored("Groww", Guid.NewGuid(), close);
         await Run();
         Assert.Equal(calls,f.Lots.ReadCount);
-        f.Clock.Now = close.AddSeconds(3);
+        if (earlyNotice)
+        {
+            feed.SensexFutureStored("Groww", future.Id, close);
+            await Run();
+            Assert.Equal(5, radar.Read("sensex",f.Clock.Now)!.Scanned.Length);
+            Assert.Equal(++calls, f.Lots.ReadCount);
+            await Run();
+            Assert.Equal(calls, f.Lots.ReadCount);
+        }
+        f.Clock.Now = streamed ? close.AddMilliseconds(518) : close.AddSeconds(3);
+        if (streamed) db.Candles.Add(Bar(spot.Id,29)); // Same close, native high 80040 vs sampled 80039.
         db.Candles.Add(Bar(future.Id,29));
         await db.SaveChangesAsync();
-        feed.SensexFutureStored("Groww",future.Id,close);
+        if (notify) feed.SensexFutureStored("Groww",future.Id,close);
+        if (earlyNotice) f.Clock.Now = close.AddSeconds(5);
         await Run();
         Assert.Equal(12,radar.Read("sensex",f.Clock.Now)!.Scanned.Distinct().Count());
         await Run();

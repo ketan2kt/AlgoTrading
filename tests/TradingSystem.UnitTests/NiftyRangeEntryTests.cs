@@ -113,6 +113,21 @@ public sealed class NiftyRangeEntryTests
         var acceptedRoutes = routes.Select(signal => NiftyEntryOpportunityPolicy.QualifyIndependent(
             context, signal, bars, previous, context.ObservedAtUtc)).OfType<StrategySignal>().ToArray();
         Assert.Contains(acceptedRoutes, signal => signal.Direction == side && signal.Opportunity != null);
+        var trigger = routes.First(s => acceptedRoutes.Any(a => a.SignalId == s.SignalId && a.Direction == side));
+        var id = $"{trigger.StrategyId} {(put ? "PE" : "CE")}: ";
+        StrategyEvaluationResult Check(StrategyEvaluationContext snapshot, DateTimeOffset now) =>
+            NiftyEntryOpportunityPolicy.EvaluateIndependent(snapshot, trigger, bars, previous, now);
+        var passed = Check(context, context.ObservedAtUtc);
+        Assert.Empty(passed.FailedConditions);
+        Assert.Equal(acceptedRoutes.First(s => s.SignalId == trigger.SignalId).Opportunity, passed.Signal!.Opportunity);
+        var denied = NiftyEntryOpportunityPolicy.EvaluateIndependent(context, trigger, bars, [], context.ObservedAtUtc);
+        Assert.Null(denied.Signal);
+        Assert.StartsWith(id, Assert.Single(denied.FailedConditions));
+        Assert.Contains("MarketLocationRejected", denied.FailedConditions[0]);
+        Assert.StartsWith(id + "SignalExpired", Assert.Single(Check(context, trigger.ExpiresAtUtc).FailedConditions));
+        Assert.Equal(id + "DataTradingNotPermitted", Assert.Single(
+            Check(context with { DataTradingPermitted = false }, context.ObservedAtUtc).FailedConditions));
+        Assert.StartsWith(id + "RegimeTradingNotPermitted", Assert.Single(Check(quiet, quiet.ObservedAtUtc).FailedConditions));
         Assert.All(routes, signal => Assert.Null(NiftyEntryOpportunityPolicy.QualifyIndependent(
             context, signal, bars, previous, signal.ExpiresAtUtc)));
         Assert.True(selected.Signal != null, string.Join("; ", selected.FailedConditions));
