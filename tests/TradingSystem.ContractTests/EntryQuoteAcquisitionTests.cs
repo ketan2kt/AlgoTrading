@@ -3,6 +3,13 @@ using TradingSystem.Infrastructure.MarketData;
 
 namespace TradingSystem.ContractTests;
 
+// These assertions measure actual wall time. Run outside other test collections
+// so unrelated cold builds of model inputs cannot starve the book callback.
+// The stalled gateway and competing feed tasks still race in every test.
+[CollectionDefinition(nameof(FeedDeadlineCollection), DisableParallelization = true)]
+public sealed class FeedDeadlineCollection { }
+
+[Collection(nameof(FeedDeadlineCollection))]
 public sealed class EntryQuoteAcquisitionTests
 {
     [Theory]
