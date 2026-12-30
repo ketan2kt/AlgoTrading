@@ -71,8 +71,12 @@ public sealed partial class FastPositionProtectionTests
     public Task SensexLateFutureCompletesOnlyTheMissingChartPassOnWarmVolumeStandby() =>
         LateFutureAsync(false, volumeStandby: true);
 
+    [DockerFact]
+    public Task SensexLateFutureCompletesOnlyTheMissingChartPassWhenBackupBeatsGuard() =>
+        LateFutureAsync(false, volumeStandby: true, beforeGuard: true);
+
     private static async Task LateFutureAsync(bool streamed, bool notify = true, bool earlyNotice = false,
-        bool switchProvider = false, bool volumeStandby = false)
+        bool switchProvider = false, bool volumeStandby = false, bool beforeGuard = false)
     {
         // Outside the packaged recovery forecast so it cannot mask a lost chart wake.
         var day = new DateOnly(2035, 1, 3);
@@ -133,7 +137,7 @@ public sealed partial class FastPositionProtectionTests
         {
             var routes = f.Services.GetRequiredService<PaperDataSource>();
             await routes.InitializeAsync(limit.Token);
-            f.Clock.Now = close.AddMilliseconds(660);
+            f.Clock.Now = close.AddMilliseconds(beforeGuard ? 413 : 660);
             for (var i = 0; i < 30; i++)
             {
                 db.Candles.Add(Bar(spot.Id, i, "Upstox"));
@@ -146,6 +150,19 @@ public sealed partial class FastPositionProtectionTests
             feed.ObserveBar(NiftyDecisionFeed.SensexKey, close.AddMinutes(-1), close, 80000,80040,79960,80000,0);
             feed.ObserveBar(NiftyDecisionFeed.SensexKey, close.AddMinutes(-1), f.Clock.Now, 80000,80040,79960,80000,0);
             routes.RecordReady("SENSEX", "Upstox");
+            if (beforeGuard)
+            {
+                feed.SensexStored("Groww", close);
+                await feed.WaitSensexAsync(limit.Token);
+                await Run();
+                Assert.Equal("Groww", routes.GetSource("sensex"));
+                var wake = feed.WaitSensexAsync(limit.Token).AsTask();
+                feed.WakeStandby(close);
+                Assert.False(wake.IsCompleted);
+                f.Clock.Now = close.AddMilliseconds(450);
+                feed.WakeStandby(close);
+                Assert.True(await wake.WaitAsync(TimeSpan.FromSeconds(2), limit.Token));
+            }
             await Run();
             Assert.Equal("Upstox", routes.GetSource("sensex"));
             Assert.Equal("Groww", routes.GetSource("nifty"));

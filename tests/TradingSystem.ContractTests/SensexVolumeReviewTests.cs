@@ -16,6 +16,60 @@ public sealed class SensexVolumeReviewTests
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
+    [Theory]
+    [InlineData("published", "ClosedQuote", 1)]
+    [InlineData("primary-ready", null, 0)]
+    [InlineData("route-changed", null, 0)]
+    [InlineData("overslept", null, 0)]
+    [InlineData("stream-ready", "Stream", 0)]
+    public async Task StandbyRechecksOwnershipTimeAndStreamBeforeUsingItsOnlyQuote(
+        string scenario, string? expectedProof, int calls)
+    {
+        var clock = new Clock { Now = End.AddMilliseconds(384) };
+        var cache = new SensexMinuteCache(clock);
+        cache.Reset(Symbol);
+        var input = new GrowwHistoricalCandles([Prior], null, 1) { Source = "Upstox" };
+        int count = 0;
+        bool StillNeeded()
+        {
+            if (scenario == "stream-ready")
+            {
+                foreach (var open in new[] { End.AddMinutes(-2), End.AddMinutes(-1) })
+                    foreach (var ms in new[] { 400, 510 })
+                    {
+                        clock.Now = open.AddMinutes(1).AddMilliseconds(ms);
+                        cache.ObserveClosedFuture(Symbol, open, clock.Now, Prior.Open, Prior.High, Prior.Low, Prior.Close, 20);
+                    }
+            }
+            clock.Now = End.AddMilliseconds(scenario == "overslept" ? 765 : 560);
+            return scenario is not ("primary-ready" or "route-changed");
+        }
+        Task<GrowwHistoricalCandle?> Read(CancellationToken token)
+        {
+            count++;
+            return Task.FromResult<GrowwHistoricalCandle?>(clock.Now >= End.AddMilliseconds(550) ? Current : null);
+        }
+        var (rows, proof) = await GrowwSensexFuturesMarketDataService.SupplementStandbyAsync(
+            input, cache, Symbol, End, clock, true, Read, CancellationToken.None, StillNeeded);
+        Assert.Equal(calls, count);
+        Assert.Equal(expectedProof, proof);
+        if (expectedProof == null) Assert.Same(input, rows);
+        else Assert.Equal(Current, rows.Candles[^1]);
+    }
+
+    [Fact]
+    public async Task CancellingBeforeStandbyQuoteDoesNotStartAnHttpRead()
+    {
+        using var stop = new CancellationTokenSource();
+        var clock = new Clock { Now = End.AddMilliseconds(350) };
+        var pending = GrowwSensexFuturesMarketDataService.SupplementStandbyAsync(
+            new GrowwHistoricalCandles([Prior], null, 1) { Source = "Upstox" },
+            new SensexMinuteCache(clock), Symbol, End, clock, true,
+            _ => throw new InvalidOperationException(), stop.Token, () => true);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+    }
+
     [Fact]
     public void Actual1239CloseIsZeroNotTheFollowingTwentyUnits()
     {

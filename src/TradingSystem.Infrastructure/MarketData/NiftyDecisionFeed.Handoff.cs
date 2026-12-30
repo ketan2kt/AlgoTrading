@@ -90,7 +90,22 @@ internal sealed partial class NiftyDecisionFeed
             }
         }
         if (Standby(false, routing.Source, end) != null) ready.Writer.TryWrite(true);
-        if (Standby(true, routing.GetSource("SENSEX"), end) != null) sensexReady.Writer.TryWrite(true);
+        var current = routing.GetSource("SENSEX");
+        if (Standby(true, current, end) != null)
+        {
+            sensexReady.Writer.TryWrite(true);
+            return;
+        }
+        // A verified standby future can commit before the 450 ms guard.
+        // The first wake is then too early, and the ordinary cash check
+        // above stays false when current cash is already present. Re-wake
+        // only on the existing pulses, never switch or select from here.
+        if (now < end.AddMilliseconds(450)) return;
+        var other = current == "Groww" ? "Upstox" : "Groww";
+        (Guid Id, DateTimeOffset Close) saved;
+        lock (sync) saved = sensexFutures.GetValueOrDefault(other);
+        if (saved.Close == end && Standby(true, current, end, saved.Id) != null)
+            sensexReady.Writer.TryWrite(true);
     }
 
     internal async Task<bool> HandoffAsync(bool isSensex, string current, DateTimeOffset end, CancellationToken token,

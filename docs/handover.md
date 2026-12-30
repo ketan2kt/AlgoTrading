@@ -6,6 +6,8 @@ Prepare same-market front contracts immediately before close with normal lookup 
 
 467 contract and 15 isolated PostgreSQL checks passed. Confirmed cb5a548 on the portal at 13:53:39. 13:54 IST first close: Sensex 460 ms (confirmed zero volume), Nifty 1,232 ms. Nifty strategy input stage 432 ms vs 27/32 ms next two minutes. Follow-up primes previous candles, strategy counts and completed signals with no data cached. Check the next first close and all available 12-route positive-volume scans separately. No scheduled polling.
 
+[CI 52712129633](https://github.com/ketan2kt/AlgoTrading/actions/runs/52712129633) on b88508c did not deploy: a recovery ordering test used runner time for a simulated reply. Now inject the competing events within the active read, and separately verify the actual hard timeout on CE and PE. Preserve the 500 ms production cap. At 14:07 the verified standby future was stored +413 ms, ahead of the +450 ms guard; add a wake on the existing pulses when both alternative legs are ready. Keep all handoff checks. Space one Upstox closed quote from its initial history miss, checking the stream and primary again first. No extra calls.
+
 ## Shadow execution — Nifty and Sensex
 
 On committed paper entries, a bounded background reader measures Groww and Upstox independently. Daily Analysis → Shadow execution shows the decision clock, intraday paper latency, read-only positions response and time to a successful read plus fresh offer for the full size. Slippage = (offer − paper price) × units before fees. No orders, token renewal, arming, schema or trading-rule changes. Paired entries are measured per leg. No inferred or backfilled fills.

@@ -48,7 +48,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
                 {
                     (rows, var proof) = await SupplementStandbyAsync(rows, minutes, future.TradingSymbol,
                         end, timeProvider, reads == 1, ct => minuteReader.ReadSensexFutureCloseAsync(future, end, ct),
-                        deadline.Token);
+                        deadline.Token, Needed);
                     supplement = proof ?? supplement;
                     state = CheckSensexStandby(rows, other, end);
                 }
@@ -78,7 +78,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
     internal static async Task<(GrowwHistoricalCandles Rows, string? Proof)> SupplementStandbyAsync(
         GrowwHistoricalCandles rows, SensexMinuteCache cache, string symbol, DateTimeOffset end,
         TimeProvider clock, bool first, Func<CancellationToken, Task<GrowwHistoricalCandle?>> read,
-        CancellationToken token)
+        CancellationToken token, Func<bool>? stillNeeded = null)
     {
         var expected = end.AddMinutes(-1);
         if (CheckSensexStandby(rows, "Upstox", end) != "BarAbsent" ||
@@ -89,6 +89,19 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
         if (!ReferenceEquals(streamed, rows)) return (streamed, "Stream");
         var now = clock.GetUtcNow();
         if (!first || now < end || now >= end.AddMilliseconds(750)) return (rows, null);
+        // On a quick history miss the single prev_ohlc read used to observe
+        // the very same publication gap. Give the exchange a second window
+        // while still leaving up to 175 ms for the quote and time to commit.
+        // A native stream correction can complete the proof without HTTP.
+        var spacing = end.AddMilliseconds(560) - now;
+        if (spacing > TimeSpan.Zero)
+        {
+            await Task.Delay(spacing, clock, token);
+            if (stillNeeded?.Invoke() == false || clock.GetUtcNow() >= end.AddMilliseconds(750))
+                return (rows, null);
+            streamed = cache.SupplyMissingFuture(symbol, expected, rows);
+            if (!ReferenceEquals(streamed, rows)) return (streamed, "Stream");
+        }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(175));
         try

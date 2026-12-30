@@ -146,28 +146,30 @@ public sealed partial class UpstoxIndexStreamingTests
         feed.Bar(binding.Key, start, At.AddSeconds(-2), new(100, 105, 99, 101, 130, 931));
         var panel = feed.Snapshot(open, 16)!;
         var ready = feed.MissingOptions(start, binding.SignedStrike);
-        var result = new TaskCompletionSource<GrowwHistoricalCandle?>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cancel = new CancellationTokenSource();
         var reads = 0;
-        Task Fetch() => feed.RepairAsync(At, binding.SignedStrike, panel, (_, _, _) =>
-        {
-            reads++;
-            return result.Task;
-        }, cancel.Token);
-        var pending = Fetch();
-        await Fetch();
-        Assert.Equal(1, reads);
-        if (scenario == "disconnect") feed.Disconnect();
-        if (scenario == "roll") { feed.Track([]); feed.Track([binding]); }
-        if (scenario == "stale") clock.Now = At.AddSeconds(1);
-        if (scenario == "cancel") cancel.Cancel();
-        if (scenario == "streamFirst")
-            feed.Bar(binding.Key, start, clock.Now, new(100, 105, 99, 104, 160, 932));
         var at = scenario == "wrongMinute" ? At : start;
         var stamp = at.ToOffset(TimeSpan.FromMinutes(330)).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
-        if (scenario == "failed") result.SetException(new HttpRequestException());
-        else result.SetResult(new(stamp, 100, 105, 99, 103, scenario == "zeroVolume" ? 0 : 150, 7000));
-        await pending;
+        GrowwHistoricalCandle row = new(stamp, 100, 105, 99, 103, scenario == "zeroVolume" ? 0 : 150, 7000);
+        // Drive the event order inside the in-flight read. Do not make a
+        // simulated publication at +300 ms race CI thread-pool scheduling.
+        // Exercise the real asynchronous timeout separately below.
+        Task Fetch() => feed.RepairAsync(At, binding.SignedStrike, panel, Read, cancel.Token);
+        async Task<GrowwHistoricalCandle?> Read(SensexContinuationFeed.Binding _, DateTimeOffset end, CancellationToken token)
+        {
+            if (++reads > 1) return null;
+            await Fetch();
+            if (scenario == "disconnect") feed.Disconnect();
+            if (scenario == "roll") { feed.Track([]); feed.Track([binding]); }
+            if (scenario == "stale") clock.Now = At.AddSeconds(1);
+            if (scenario == "cancel") cancel.Cancel();
+            if (scenario == "streamFirst")
+                feed.Bar(binding.Key, start, clock.Now, new(100, 105, 99, 104, 160, 932));
+            if (scenario == "failed") throw new HttpRequestException();
+            return row;
+        }
+        await Fetch();
+        Assert.Equal(1, reads);
         var close = feed.Snapshot(open, 16)!.Prices[binding.SignedStrike][^1];
         if (scenario is "recovered" or "streamFirst")
         {
@@ -181,5 +183,34 @@ public sealed partial class UpstoxIndexStreamingTests
             feed.Bar(binding.Key, start, clock.Now, new(100, 105, 99, 102, 170, 934));
             Assert.Equal(102, feed.Snapshot(open, 16)!.Prices[binding.SignedStrike][^1].Close);
         }
+    }
+
+    [Theory]
+    [InlineData(82200)]
+    [InlineData(-82200)]
+    public async Task StalledSensexReadTimesOutAndDoesNotReplaceAnArrivingStreamBar(int strike)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(300) };
+        var feed = new SensexContinuationFeed(clock);
+        var binding = Strike(strike);
+        feed.Track([binding]);
+        var open = At.AddMinutes(-16);
+        var panel = feed.Snapshot(open, 16)!;
+        var result = new TaskCompletionSource<GrowwHistoricalCandle?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var start = At.AddMinutes(-1);
+        var stamp = start.ToOffset(TimeSpan.FromMinutes(330)).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+        CancellationToken deadline = default;
+        var read = feed.RepairAsync(At, strike, panel, (_, _, token) =>
+        {
+            deadline = token;
+            return result.Task;
+        }, CancellationToken.None);
+        await read.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(deadline.IsCancellationRequested);
+        Assert.False(feed.Snapshot(open, 16)!.Prices[strike][^1].Valid);
+        clock.Now = At.AddMilliseconds(850);
+        feed.Bar(binding.Key, start, clock.Now, new(100, 105, 99, 104, 160, 932));
+        result.SetResult(new(stamp, 100, 105, 99, 103, 150, 7000));
+        Assert.Equal(104, feed.Snapshot(open, 16)!.Prices[strike][^1].Close);
     }
 }
