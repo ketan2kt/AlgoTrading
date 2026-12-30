@@ -30,6 +30,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     UpstoxPaperDataClient? minuteReader = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
+    private readonly SensexVolumeReview volumeReview = new();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -223,11 +224,15 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 var source = PaperDataSource.Of(gateway, "sensex");
                 var history = timings.Read("sensex", source, close);
                 var latest = history?.Retry ?? history?.First;
-                if (latest?.CurrentFuture != true || latest.FutureSavedMs >= 1000 ||
+                var future = minutes?.TrackedFuture(close);
+                var previousMinute = volumeReview.Roll(close, future != null && latest?.CurrentFuture != true &&
+                    standbyResult?.Outcome != "Stored" ? new(future.Id, future.TradingSymbol, close) : null);
+                if (previousMinute != null || latest?.CurrentFuture != true || latest.FutureSavedMs >= 1000 ||
                     history?.OtherProvider != null || standbyResult != null)
                     await recorder.RecordAsync("sensex", "latency", "SensexVolume", "PublicationCheck",
                         $"Sensex volume delivery at {close:O}.", timeProvider.GetUtcNow(),
-                        new { close, source, history, standbyResult, alternate = timings.Read("sensex",
+                        new { close, source, contract = future?.TradingSymbol, previousMinute,
+                            history, standbyResult, alternate = timings.Read("sensex",
                             source == "Groww" ? "Upstox" : "Groww", close) }, token);
             }
         }
@@ -437,6 +442,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 }
                 var supplement = await Fetch("FNO", future.GrowwSymbol, repair: futureOnly);
                 if (supplement.Source != provider || supplement.IntervalInMinutes != 1) return false;
+                volumeReview.Observe(future.Id, provider, expected.AddMinutes(1), supplement);
                 var published = Current(supplement);
                 supplement = NiftyClosedMinuteRefresh.PublishedFutures(supplement);
                 var positive = Current(supplement);

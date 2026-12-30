@@ -7,7 +7,11 @@ namespace TradingSystem.Infrastructure.Diagnostics;
 internal static class DailyEngineHealthReader
 {
     internal sealed record Bucket(string EngineKey, string? Status, string? Phase, string? SqlState,
-        string? ExceptionType, int Count, DateTimeOffset FirstAtUtc, DateTimeOffset LastAtUtc, long? MaxElapsedMs);
+        string? ExceptionType, int Count, DateTimeOffset FirstAtUtc, DateTimeOffset LastAtUtc, long? MaxElapsedMs)
+    {
+        public string? ReviewedClose { get; init; }
+        public string? VolumeStatus { get; init; }
+    }
 
     // Replace the old coverage scan. Group in Postgres so neither full input snapshots
     // nor raw exception messages have to cross the wire. Legacy Nifty errors used
@@ -23,7 +27,9 @@ internal static class DailyEngineHealthReader
               substring(d->>'reason' from '[(]([A-Za-z0-9.]+Exception)')) END AS "ExceptionType",
             count(*)::int AS "Count", min("OccurredAtUtc") AS "FirstAtUtc", max("OccurredAtUtc") AS "LastAtUtc",
             max(CASE WHEN status = 'SlowCycle' AND d #>> '{evidence,elapsedMs}' ~ '^[0-9]{1,12}$'
-                     THEN (d #>> '{evidence,elapsedMs}')::bigint END) AS "MaxElapsedMs"
+                     THEN (d #>> '{evidence,elapsedMs}')::bigint END) AS "MaxElapsedMs",
+            CASE WHEN phase = 'SensexVolume' THEN d #>> '{evidence,previousMinute,Close}' END AS "ReviewedClose",
+            CASE WHEN phase = 'SensexVolume' THEN d #>> '{evidence,previousMinute,Status}' END AS "VolumeStatus"
         FROM (
             SELECT "EventType", "OccurredAtUtc", "DetailsJson" AS d,
                 "DetailsJson"->>'phase' AS phase, "DetailsJson"->>'status' AS status
@@ -32,7 +38,7 @@ internal static class DailyEngineHealthReader
               AND "EventType" LIKE 'EngineEvidence.%'
               AND split_part("EventType", '.', 2) = ANY({{markets}})
         ) AS events
-        GROUP BY 1, 2, 3, 4, 5,
+        GROUP BY 1, 2, 3, 4, 5, 10, 11,
             CASE WHEN phase = 'ChartScan' THEN date_trunc('minute', "OccurredAtUtc") END
         """);
 
@@ -59,6 +65,20 @@ internal static class DailyEngineHealthReader
         foreach (var b in records.Where(b => b.Phase == "ChartScan").OrderBy(b => b.FirstAtUtc))
             if (b.Status is "ChartFuturesPending" or "ChartFuturesRecovered" or "ChartRegimeBlocked" or "ChartInputsIncomplete")
                 chartMinutes[b.FirstAtUtc.AddTicks(-(b.FirstAtUtc.Ticks % TimeSpan.TicksPerMinute))] = b.Status;
+        // Only annotate an actual unresolved scan for this exact close.
+        // A history correction must never undo a successful same-minute recovery.
+        if (market == "sensex")
+            foreach (var b in records.Where(b => b.Phase == "SensexVolume"))
+                if (DateTimeOffset.TryParse(b.ReviewedClose, System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var close) &&
+                    chartMinutes.GetValueOrDefault(close) == "ChartFuturesPending")
+                    chartMinutes[close] = b.VolumeStatus switch
+                    {
+                        "Zero" => "ChartFuturesZeroVolume",
+                        "Positive" => "ChartFuturesLateVolume",
+                        "Disagreement" => "ChartFuturesDisagreement",
+                        _ => "ChartFuturesPending"
+                    };
         foreach (var group in chartMinutes.Where(p => p.Key.ToOffset(TimeSpan.FromHours(5.5)).TimeOfDay >=
                      new TimeSpan(9,31,0)).GroupBy(p => p.Value))
             issues.Add(new("regular", "ChartScan", group.Key, Description(group.Key)!, group.Count(),
@@ -155,6 +175,9 @@ internal static class DailyEngineHealthReader
         "ChartRegimeBlocked" => "Market regime blocked the independent chart scan",
         "ChartInputsIncomplete" => "Chart scan incomplete: check closed minutes and indicators",
         "ChartFuturesPending" => "Same-minute futures VWAP unavailable; full chart scan not confirmed",
+        "ChartFuturesZeroVolume" => "Later futures history reported zero volume; volume strategies could not run",
+        "ChartFuturesLateVolume" => "Positive volume found in later history; full scan not confirmed at the close",
+        "ChartFuturesDisagreement" => "Brokers reported different futures volumes for the same minute",
         "ChartFuturesRecovered" => "Delayed futures recovered: all 12 chart strategies scanned",
         _ => null
     };

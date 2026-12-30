@@ -154,6 +154,42 @@ public sealed partial class FastPositionProtectionTests
     }
 
     [DockerFact]
+    public async Task SensexVolumeReviewAnnotatesOnlyUnrecoveredMinutesInDailyAnalysis()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await using var scope = f.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var close = new DateTimeOffset(2026,12,30,7,9,0,TimeSpan.Zero);
+        var statuses = new[] { "Zero", "Positive", "Unresolved", "Disagreement", "Zero" };
+        for (var i = 0; i < statuses.Length; i++)
+        {
+            var end = close.AddMinutes(i);
+            void Scan(string status, int ms) => db.SystemEvents.Add(new(Guid.NewGuid(), "Information",
+                "EngineEvidence.sensex.regular", "Scan", end.AddMilliseconds(ms),
+                System.Text.Json.JsonSerializer.Serialize(new { phase = "ChartScan", status })));
+            Scan("ChartFuturesPending", 511);
+            if (i == 4) Scan("ChartFuturesRecovered", 634);
+            db.SystemEvents.Add(new(Guid.NewGuid(), "Information", "EngineEvidence.sensex.latency",
+                "Publication check", end.AddSeconds(72), System.Text.Json.JsonSerializer.Serialize(new {
+                    phase = "SensexVolume", status = "PublicationCheck",
+                    evidence = new { previousMinute = new { Close = end, Status = statuses[i] } }
+                })));
+        }
+        await db.SaveChangesAsync();
+        var buckets = await DailyEngineHealthReader.Query(db, close, close.AddMinutes(7), ["sensex"]).ToListAsync();
+        var report = DailyEngineHealthReader.Build("sensex", buckets, [], null);
+        Assert.Equal(5, report.Observations);
+        Assert.Equal(close, report.Issues[0].FirstAtUtc);
+        Assert.Collection(report.Issues,
+            i => Assert.Equal("ChartFuturesZeroVolume", i.Code),
+            i => Assert.Equal("ChartFuturesLateVolume", i.Code),
+            i => Assert.Equal("ChartFuturesPending", i.Code),
+            i => Assert.Equal("ChartFuturesDisagreement", i.Code),
+            i => Assert.Equal("ChartFuturesRecovered", i.Code));
+        Assert.Empty(DailyEngineHealthReader.Build("nifty", buckets, [], null).Issues);
+    }
+
+    [DockerFact]
     public async Task SensexCloseRejectsWrongSourceOrMinuteAndRecoversAfterAStalledRead()
     {
         var now = IndexEntrySession.Start(new DateOnly(2026, 12, 18)).AddMinutes(30).AddSeconds(4);

@@ -5,7 +5,8 @@ namespace TradingSystem.Infrastructure.MarketData;
 
 internal sealed partial class GrowwSensexFuturesMarketDataService
 {
-    private sealed record StandbyVolume(string Provider, string Outcome, int ElapsedMs, int Reads);
+    private sealed record StandbyVolume(string Provider, string Outcome, int ElapsedMs, int Reads,
+        string? Supplement);
 
     // The standby cash feed is already running. When the current provider
     // lacks the minute, check the exact same future without changing the route.
@@ -17,8 +18,9 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
         var active = PaperDataSource.Of(gateway, "sensex");
         var other = active == "Groww" ? "Upstox" : "Groww";
         var reads = 0;
+        string? supplement = null;
         StandbyVolume Result(string outcome) =>
-            new(other, outcome, (int)(timeProvider.GetUtcNow() - end).TotalMilliseconds, reads);
+            new(other, outcome, (int)(timeProvider.GetUtcNow() - end).TotalMilliseconds, reads, supplement);
         bool Needed() => timeProvider.GetUtcNow() < end.AddSeconds(4) &&
             minutes.TrackedFuture(end)?.Id == future.Id && PaperDataSource.Of(gateway, "sensex") == active &&
             !nifty.HasSensexFuture(active, future.Id, end) && !nifty.HasSensexFuture(other, future.Id, end);
@@ -38,9 +40,18 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
                 reads++;
                 var rows = await paper.ReadFreshNativeHistoryAsync(other, new("BSE", "FNO",
                     future.GrowwSymbol!, open, end, "1minute"), deadline.Token);
+                volumeReview.Observe(future.Id, other, end, rows);
                 var state = CheckSensexStandby(rows, other, end);
+                if (state == "BarAbsent" && other == "Upstox" && Needed())
+                {
+                    (rows, var proof) = await SupplementStandbyAsync(rows, minutes, future.TradingSymbol,
+                        end, timeProvider, reads == 1, ct => minuteReader.ReadSensexFutureCloseAsync(future, end, ct),
+                        deadline.Token);
+                    supplement = proof ?? supplement;
+                    state = CheckSensexStandby(rows, other, end);
+                }
                 last = Result(state);
-                if (state == "BarAbsent") continue;
+                if (state is "BarAbsent" or "NoPositiveVolume") continue;
                 if (state != "Confirmed" || !Needed()) return last;
                 await using var scope = scopeFactory.CreateAsyncScope();
                 await scope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>()
@@ -57,6 +68,39 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
         {
             return Result(e is OperationCanceledException or TimeoutException ? "Timeout" : "ReadOrImportFailed");
         }
+    }
+
+    // A standby history miss has the same native proof options as the primary.
+    // Never replace a published bar or mix providers. Keep the second history
+    // attempt available even when the optional quote fails.
+    internal static async Task<(GrowwHistoricalCandles Rows, string? Proof)> SupplementStandbyAsync(
+        GrowwHistoricalCandles rows, SensexMinuteCache cache, string symbol, DateTimeOffset end,
+        TimeProvider clock, bool first, Func<CancellationToken, Task<GrowwHistoricalCandle?>> read,
+        CancellationToken token)
+    {
+        var expected = end.AddMinutes(-1);
+        if (CheckSensexStandby(rows, "Upstox", end) != "BarAbsent" ||
+            !rows.Candles.Any(c => c.Volume > 0 &&
+                GrowwHistoricalCandleImporter.ParseIndiaTimestamp(c.SourceTimestamp) < expected))
+            return (rows, null);
+        var streamed = cache.SupplyMissingFuture(symbol, expected, rows);
+        if (!ReferenceEquals(streamed, rows)) return (streamed, "Stream");
+        var now = clock.GetUtcNow();
+        if (!first || now < end || now >= end.AddMilliseconds(750)) return (rows, null);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(175));
+        try
+        {
+            var bar = await read(deadline.Token);
+            if (!deadline.IsCancellationRequested && clock.GetUtcNow() < end.AddSeconds(1) &&
+                bar is { Volume: > 0 } && GrowwHistoricalCandleImporter.ParseIndiaTimestamp(bar.SourceTimestamp) == expected)
+                return (rows with { Candles = [.. rows.Candles, bar], ClosingPrice = bar.Close }, "ClosedQuote");
+        }
+        catch (Exception error) when (!token.IsCancellationRequested && Execution.NiftyOptionWindow.Recoverable(error))
+        {
+            return (rows, "QuoteUnavailable");
+        }
+        return (rows, "NoClosedQuote");
     }
 
     internal static string CheckSensexStandby(GrowwHistoricalCandles rows, string provider, DateTimeOffset end)
