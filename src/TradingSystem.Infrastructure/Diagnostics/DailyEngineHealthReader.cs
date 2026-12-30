@@ -32,7 +32,8 @@ internal static class DailyEngineHealthReader
               AND "EventType" LIKE 'EngineEvidence.%'
               AND split_part("EventType", '.', 2) = ANY({{markets}})
         ) AS events
-        GROUP BY 1, 2, 3, 4, 5
+        GROUP BY 1, 2, 3, 4, 5,
+            CASE WHEN phase = 'ChartScan' THEN date_trunc('minute', "OccurredAtUtc") END
         """);
 
     internal static DailyEngineHealth Build(string market, IReadOnlyList<Bucket> buckets,
@@ -43,8 +44,29 @@ internal static class DailyEngineHealthReader
         if (!records.Any(b => b.EngineKey == prefix + "regular" && !string.IsNullOrWhiteSpace(b.Status)))
             warning ??= "No regular engine status recorded.";
         var issues = new List<DailyEngineIssue>();
+        // One observation per affected close. A late successful pass supersedes
+        // its wait, not another minute's failure. Include pre-upgrade receipts.
+        var chartMinutes = new Dictionary<DateTimeOffset, string>();
+        foreach (var d in decisions.Where(d => d.Market.Equals(market, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (market == "sensex" && d.Outcome == "DecisionSnapshot:v2" &&
+                d.EvidenceJson.Contains("Sensex price-only context:", StringComparison.Ordinal))
+                chartMinutes.TryAdd(d.CandleTimeUtc.AddMinutes(1), "ChartFuturesPending");
+            if (market == "nifty" && d.Outcome == "NoSignal" && d.Regime == "LowVolatilityCompression" &&
+                d.EvidenceJson.Contains("A complete current session and trading permission are required.", StringComparison.Ordinal))
+                chartMinutes.TryAdd(d.CandleTimeUtc, "ChartRegimeBlocked");
+        }
+        foreach (var b in records.Where(b => b.Phase == "ChartScan").OrderBy(b => b.FirstAtUtc))
+            if (b.Status is "ChartFuturesPending" or "ChartFuturesRecovered" or "ChartRegimeBlocked" or "ChartInputsIncomplete")
+                chartMinutes[b.FirstAtUtc.AddTicks(-(b.FirstAtUtc.Ticks % TimeSpan.TicksPerMinute))] = b.Status;
+        foreach (var group in chartMinutes.Where(p => p.Key.ToOffset(TimeSpan.FromHours(5.5)).TimeOfDay >=
+                     new TimeSpan(9,31,0)).GroupBy(p => p.Value))
+            issues.Add(new("regular", "ChartScan", group.Key, Description(group.Key)!, group.Count(),
+                group.Min(p => p.Key), group.Max(p => p.Key), "Candle close", null));
         foreach (var b in records)
         {
+            if (b.Phase == "ChartScan" && b.Status is "ChartFuturesPending" or "ChartFuturesRecovered" or
+                "ChartRegimeBlocked" or "ChartInputsIncomplete") continue;
             var code = b.Status == "Faulted" ? FaultCode(b) : b.Status;
             if (Description(code) is not { } description) continue;
             issues.Add(new(b.EngineKey[prefix.Length..], b.Phase ?? "Unknown", code!, description,
@@ -130,6 +152,10 @@ internal static class DailyEngineHealthReader
         "OptionQuoteUnavailable" => "Option quote unavailable",
         "InstrumentUnavailable" or "OptionUniverseUnavailable" => "Instrument data unavailable",
         "CandleUnavailable" => "Candle unavailable",
+        "ChartRegimeBlocked" => "Market regime blocked the independent chart scan",
+        "ChartInputsIncomplete" => "Chart scan incomplete: check closed minutes and indicators",
+        "ChartFuturesPending" => "Same-minute futures VWAP unavailable; full chart scan not confirmed",
+        "ChartFuturesRecovered" => "Delayed futures recovered: all 12 chart strategies scanned",
         _ => null
     };
 }

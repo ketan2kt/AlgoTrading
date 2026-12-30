@@ -14,6 +14,15 @@ public static class IndexChartStrategies
     public const string Zone = "trend-zone-retest";
     public const string Failed = "failed-breakout-reversal";
 
+    // Compression describes the minute; it isn't a veto on every independent
+    // Nifty chart. Never grant this exception to the forecast/peer/other lanes.
+    public static StrategyEvaluationContext ChartContext(StrategyEvaluationContext context) =>
+        context is { RelaxedNiftyEntries: true, CandleIntervalSeconds: 60, DataTradingPermitted: true,
+            RegimeTradingPermitted: false, Regime: MarketRegime.LowVolatilityCompression }
+            ? context with { RegimeTradingPermitted = true } : context;
+
+    public static bool PriceOnly(string id) => id is Inside or Sweep or SessionOpen or Zone or Failed;
+
     public static IReadOnlyList<StrategySignal> Discover(ITradingStrategy portfolio,
         StrategyEvaluationContext c, IReadOnlyList<StrategyPriceBar> session, PriceActionStrategyOptions options)
         => Discover(portfolio, c, session, options, out _);
@@ -28,7 +37,10 @@ public static class IndexChartStrategies
         out StrategyEvaluationResult evidence, out string[] scanned)
     {
         scanned = [];
-        evidence = new(null, ["A complete current session and trading permission are required."]);
+        c = ChartContext(c);
+        evidence = new(null, [!c.DataTradingPermitted ? "Chart scan blocked by data quality." :
+            !c.RegimeTradingPermitted ? $"Chart scan blocked by regime: {c.Regime}." :
+            "Chart scan requires 16 consecutive, valid closed minutes."]);
         if (!c.DataTradingPermitted || !c.RegimeTradingPermitted || c.CandleIntervalSeconds != 60 ||
             session.Count < 16 || session[^1].OpenTimeUtc.AddMinutes(1) != c.ObservedAtUtc ||
             session[^1].Close != c.CurrentPrice ||

@@ -370,7 +370,7 @@ public sealed partial class FastPositionProtectionTests
             var connection = new Npgsql.NpgsqlConnectionStringBuilder(local) { Database = "protection_" + Guid.NewGuid().ToString("N") };
             f.Services = new ServiceCollection().AddSingleton<TimeProvider>(f.Clock).AddSingleton(f.Quotes)
                 .AddSingleton<SensexContinuationFeed>().AddSingleton<PeerTurnVolumeCache>()
-                .AddSingleton<PaperDataSource>().AddSingleton<NiftyDecisionFeed>()
+                .AddSingleton<PaperDataSource>().AddSingleton<NiftyDecisionFeed>().AddSingleton<StrategyRadar>()
                 .AddSingleton(new MarketRegimeEngine(new MarketRegimeOptions()))
                 .AddSingleton<MarketRegimeMonitor>()
                 .AddScoped<IMarketRegimePersistence, EfMarketRegimePersistence>()
@@ -388,7 +388,8 @@ public sealed partial class FastPositionProtectionTests
             var options = Options.Create(new AutomatedPaperTradingOptions { Enabled = true });
             f.Markets = new(scopes, new NoNetwork(history: history, route: f.Services.GetRequiredService<PaperDataSource>()),
                 options, Options.Create(new MarketDataOptions()), f.Clock, f.wake, f.Evidence,
-                NullLogger<MultiMarketPaperTradingService>.Instance, f.Quotes);
+                NullLogger<MultiMarketPaperTradingService>.Instance, f.Quotes,
+                f.Services.GetRequiredService<NiftyDecisionFeed>());
             f.broker = new(new(), f.Journal, f.Clock);
             f.Nifty = new(scopes, f.broker, f.broker, new(f.Clock), options, Options.Create(new MarketDataOptions()), f.Clock,
                 f.Evidence, NullLogger<AutomatedPaperTradingService>.Instance, protectionQuotes: f.Quotes,

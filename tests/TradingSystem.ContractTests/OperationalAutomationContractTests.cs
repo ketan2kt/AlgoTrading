@@ -182,6 +182,28 @@ public sealed class OperationalAutomationContractTests
     }
 
     [Fact]
+    public void ChartHealthCountsBlockedMinutesNotRejectedTradesOrDuplicateSnapshots()
+    {
+        DailyTradingDecision Miss(string market, string outcome, string reason) =>
+            new(market, "Audit", Now, outcome, 0, "LowVolatilityCompression", null, null, reason, null);
+        var prior = Miss("NIFTY", "NoSignal", "A complete current session and trading permission are required.");
+        var missing = Miss("SENSEX", "DecisionSnapshot:v2", "Sensex price-only context: AwaitingSameMinute;");
+        DailyTradingDecision[] decisions = [prior, prior, missing, missing,
+            missing with { CandleTimeUtc = Now.AddMinutes(1) }, Miss("NIFTY", "NoSignal", "No breakout")];
+        var n = Assert.Single(DailyEngineHealthReader.Build("nifty", [], decisions, null).Issues);
+        Assert.Equal("ChartRegimeBlocked", n.Code);
+        Assert.Equal(1, n.Count);
+        var s = DailyEngineHealthReader.Build("sensex", [
+            new("EngineEvidence.sensex.regular", "ChartFuturesRecovered", "ChartScan", null, null,
+                1, Now.AddSeconds(61), Now.AddSeconds(61), null)
+        ], decisions, null);
+        Assert.Equal("Attention", s.Status);
+        Assert.Equal(2, s.Observations);
+        Assert.Equal("ChartFuturesRecovered", s.Issues[0].Code);
+        Assert.Equal("ChartFuturesPending", s.Issues[1].Code);
+    }
+
+    [Fact]
     public void IncompleteEvidenceIsNotAHealthyDayAndStrategyRejectionsAreNotFailures()
     {
         var noEvidence = DailyEngineHealthReader.Build("nifty", [], [], null);

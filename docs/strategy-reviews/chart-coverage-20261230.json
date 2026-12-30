@@ -1,0 +1,19 @@
+{
+  "kind": "strategy",
+  "tradeDecisionsUnchanged": false,
+  "baseline": "3a98065a2f0fd957b1068e2d4ceefede47d6c5ab",
+  "affected": [
+    "nifty",
+    "sensex"
+  ],
+  "reason": "Allow the independent one-minute Nifty chart portfolio to evaluate low-volatility compression without changing the permission of other models. Read Sensex futures alongside cash, notify after import and resume only the missed VWAP-dependent chart routes on that same source, contract and close. Report chart participation gaps and recoveries in Daily Analysis. Retain normal admission, open-contract uniqueness, sizing, stops, exits and broker switches.",
+  "tests": [
+    "tests/TradingSystem.UnitTests/IndependentEntryTests.cs",
+    "tests/TradingSystem.UnitTests/NiftyRangeEntryTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.Minutes.cs",
+    "tests/TradingSystem.ContractTests/OperationalAutomationContractTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ],
+  "financialStatus": "UNVERIFIED",
+  "limitations": "Additional independent setups can now qualify. Missing or invalid volume is not imputed. Technical checks do not establish trade count, future returns, real-market latency or broker fills."
+}

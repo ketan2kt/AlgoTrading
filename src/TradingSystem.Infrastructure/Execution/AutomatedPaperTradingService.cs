@@ -813,6 +813,14 @@ internal sealed partial class AutomatedPaperTradingService(
         var priceOptions = scope.ServiceProvider.GetRequiredService<IOptions<PriceActionStrategyOptions>>().Value;
         var charts = IndexChartStrategies.Discover(strategy, strategyContext, sessionBars, priceOptions,
             out var discovered, out var scannedCharts);
+        var chartContext = IndexChartStrategies.ChartContext(strategyContext);
+        cycleInputs["chartScans"] = scannedCharts;
+        cycleInputs["chartRegime"] = strategyContext.Regime.ToString();
+        if (latestCandle.IntervalSeconds == 60 && sessionBars.Length >= 16 && scannedCharts.Length == 0)
+            await evidenceRecorder.RecordAsync("nifty", "regular", "ChartScan",
+                !chartContext.RegimeTradingPermitted ? "ChartRegimeBlocked" : "ChartInputsIncomplete",
+                $"Nifty {candleDecisionTime:O}: {string.Join(" ", discovered.FailedConditions)}",
+                timeProvider.GetUtcNow(), new { candleDecisionTime, regime = strategyContext.Regime.ToString() }, cancellationToken);
         var strategyEvaluation = discovered;
         var choices = new List<(StrategySignal Signal, Guid? Contract)>();
         void AddSignal(StrategySignal? value, Guid? contract = null)
@@ -825,7 +833,7 @@ internal sealed partial class AutomatedPaperTradingService(
         if (latestCandle.IntervalSeconds == 60)
         {
             foreach (var candidate in charts)
-                AddSignal(NiftyEntryOpportunityPolicy.QualifyIndependent(strategyContext, candidate,
+                AddSignal(NiftyEntryOpportunityPolicy.QualifyIndependent(chartContext, candidate,
                     sessionBars, previousBars, timeProvider.GetUtcNow()));
             // Preserve the spent-opening evidence for the OI barrier when no chart qualified.
             discovered = discovered with { Signal = choices.FirstOrDefault().Signal };

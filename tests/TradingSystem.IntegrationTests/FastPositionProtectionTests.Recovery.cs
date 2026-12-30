@@ -4,6 +4,7 @@ using TradingSystem.Application.Broker;
 using TradingSystem.Application.Execution;
 using TradingSystem.Application.Execution.SensexContinuation;
 using TradingSystem.Domain.Trading;
+using TradingSystem.Infrastructure.Diagnostics;
 using TradingSystem.Infrastructure.Execution;
 using TradingSystem.Infrastructure.MarketData;
 using TradingSystem.Infrastructure.Persistence;
@@ -12,6 +13,53 @@ namespace TradingSystem.IntegrationTests;
 
 public sealed partial class FastPositionProtectionTests
 {
+    [DockerFact]
+    public async Task SensexLateFutureCompletesOnlyTheMissingChartPass()
+    {
+        // Outside the packaged recovery forecast so it cannot mask a lost chart wake.
+        var day = new DateOnly(2035, 1, 3);
+        var start = IndexEntrySession.Start(day);
+        var close = start.AddMinutes(30);
+        await using var f = await Fixture.CreateAsync();
+        f.Clock.Now = close.AddMilliseconds(120);
+        var feed = f.Services.GetRequiredService<NiftyDecisionFeed>();
+        var radar = f.Services.GetRequiredService<StrategyRadar>();
+        await using var scope = f.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var spot = new Instrument(Guid.NewGuid(),"BSE","SENSEX",InstrumentSegment.Cash,InstrumentType.Index,start);
+        var future = new Instrument(Guid.NewGuid(),"BSE","SENSEX35JANFUT",InstrumentSegment.FuturesAndOptions,
+            InstrumentType.Future,start);
+        future.UpdateBrokerMetadata("2","BSE-SENSEX35JANFUT",day.AddDays(20),null,20,5);
+        db.Instruments.AddRange(spot,future);
+        Candle Bar(Guid id, int i) => new(Guid.NewGuid(),id,start.AddMinutes(i),60,
+            80000,80040,79960,80000,id == spot.Id ? 0 : 100,"Groww");
+        for (var i = 0; i < 30; i++)
+        {
+            db.Candles.Add(Bar(spot.Id,i));
+            if (i != 29) db.Candles.Add(Bar(future.Id,i));
+        }
+        await db.SaveChangesAsync();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        Task Run() => f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex,limit.Token);
+        await Run();
+        Assert.Equal(5, radar.Read("sensex",f.Clock.Now)!.Scanned.Length);
+        var calls = f.Lots.ReadCount;
+        feed.SensexFutureStored("Upstox",future.Id,close);
+        await Run();
+        Assert.Equal(calls,f.Lots.ReadCount);
+        f.Clock.Now = close.AddSeconds(3);
+        db.Candles.Add(Bar(future.Id,29));
+        await db.SaveChangesAsync();
+        feed.SensexFutureStored("Groww",future.Id,close);
+        await Run();
+        Assert.Equal(12,radar.Read("sensex",f.Clock.Now)!.Scanned.Distinct().Count());
+        await Run();
+        Assert.Equal(calls+1,f.Lots.ReadCount);
+        Assert.Equal(1,await db.MarketStrategyAudits.CountAsync(a => a.Outcome == "SensexSetupLifecycle"));
+        Assert.Empty(await DailyEngineHealthReader.Query(db, start, close.AddMinutes(1), ["sensex"]).ToListAsync());
+        Assert.False(await db.MarketPaperPositions.AnyAsync());
+    }
+
     [DockerFact]
     public async Task SensexCloseRejectsWrongSourceOrMinuteAndRecoversAfterAStalledRead()
     {

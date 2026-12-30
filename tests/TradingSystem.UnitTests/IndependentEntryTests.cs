@@ -37,6 +37,25 @@ public sealed class IndependentEntryTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LowVolatilityIsNotAChartVetoButUnhealthyInputsStillAre(bool put)
+    {
+        var bars = InsideBar(put);
+        var c = Context(bars) with { Regime = MarketRegime.LowVolatilityCompression,
+            RegimeTradingPermitted = false, RelaxedNiftyEntries = true };
+        var p = IndexStrategyPortfolio.Create(new(), new());
+        var signals = IndexChartStrategies.Discover(p, c, bars, new(), out _, out var scanned);
+        Assert.Equal(13, scanned.Distinct().Count());
+        Assert.Contains(signals, s => s.StrategyId == IndexChartStrategies.Inside &&
+            s.Direction == (put ? Direction.Sell : Direction.Buy));
+        Assert.False(c.RegimeTradingPermitted);
+        Assert.Empty(IndexChartStrategies.Discover(p, c with { DataTradingPermitted = false }, bars, new()));
+        Assert.Empty(IndexChartStrategies.Discover(p, c with { Regime = MarketRegime.Uncertain }, bars, new()));
+        Assert.Empty(IndexChartStrategies.Discover(p, c with { RelaxedNiftyEntries = false }, bars, new()));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void DisagreementAndOtherStrategiesCooldownDoNotVetoIndependentSignals(bool nifty)
@@ -72,7 +91,13 @@ public sealed class IndependentEntryTests
             c.CurrentPrice, "", null, 0, new(IntradayMarketStateV2.StructuredRange, null,
                 .85m, 0, 0, 0, 0, 0, 0, []), "", 0, 100, 100, 2, 0, 101, 99, null, null, [], []);
         var n = IndexChartStrategies.Discover(p, c, bars, new());
-        var s = IndexChartStrategies.ForSensex(p, c.InstrumentId, snapshot, bars, new(), []);
+        var s = IndexChartStrategies.ForSensex(p, c.InstrumentId, snapshot, bars, new(), [], out var first);
+        Assert.Equal(5, first.Length);
+        Assert.All(first, id => Assert.True(IndexChartStrategies.PriceOnly(id)));
+        IndexChartStrategies.ForSensex(p, c.InstrumentId, snapshot with { Vwap = 100, RelativeVolume = 1 },
+            bars, new(), [], out var recovered);
+        Assert.Equal(12, recovered.Distinct().Count());
+        Assert.Equal(7, recovered.Count(id => !IndexChartStrategies.PriceOnly(id)));
         var admitted = IndexChartStrategies.QualifySensex(s, bars, c.ObservedAtUtc,
             _ => new(true, "ready", []));
         Assert.Contains(admitted, a => a.Candidate.Strategy == IndexChartStrategies.Inside &&

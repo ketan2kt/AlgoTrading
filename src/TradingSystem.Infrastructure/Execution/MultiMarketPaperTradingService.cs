@@ -33,6 +33,11 @@ internal sealed partial class MultiMarketPaperTradingService(
     private readonly ConcurrentDictionary<string, DateTimeOffset> lastEvaluated = new(StringComparer.OrdinalIgnoreCase);
     private readonly CandleClaimRecovery sensexCandleRecovery = new();
     private DateTimeOffset? lastStaleSensexCandle;
+    // One serial retry ticket, not a new entry worker. A futures commit can
+    // arrive before, during or after the initial price-only calculation.
+    private sealed record PartialChartScan(string Source, Guid IndexId, Guid FutureId,
+        DateTimeOffset Close, StrategyPriceBar Bar);
+    private PartialChartScan? partialScan;
     private readonly ConcurrentDictionary<Guid, decimal> favourablePriceByPosition = new();
     private readonly ConcurrentDictionary<string, bool> degradedManagement = new();
     private readonly ConcurrentDictionary<string, EngineCycleTiming> entryTimings = new(StringComparer.OrdinalIgnoreCase);
@@ -217,13 +222,20 @@ internal sealed partial class MultiMarketPaperTradingService(
     }
 
     private async Task EvaluateMarketAsync(TradingMarketDefinition market, EntryFeedRecheck<SensexRecheck> handoff,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, PartialChartScan? only = null)
     {
         entryTimings.GetOrAdd(market.Code, static _ => new EngineCycleTiming(TimeProvider.System))
             .Enter("ConfigurationAndInstrument");
         // This is the entry-only loop. Position protection and retries on a
         // missing quote/future still run on their original cadence.
-        if (market.InstrumentType == InstrumentType.Index &&
+        var retryCharts = market == TradingMarketCatalog.Sensex && handoff.Retry == null &&
+            marketOptions.Value.CandleIntervalSeconds == 60 && partialScan is { } ticket &&
+            lastEvaluated.GetValueOrDefault(market.Code) == ticket.Close.AddMinutes(-1) &&
+            PaperDataSource.Of(gateway, market.Code) == ticket.Source &&
+            decisionFeed?.HasSensexFuture(ticket.Source, ticket.FutureId, ticket.Close) == true
+            ? ticket : null;
+        if (only != null && (retryCharts != only || degradedManagement.ContainsKey(market.Code))) return;
+        if (retryCharts == null && market.InstrumentType == InstrumentType.Index &&
             lastEvaluated.TryGetValue(market.Code, out var evaluated) &&
             MarketEvaluationCadence.AwaitNextClose(evaluated,
                 marketOptions.Value.CandleIntervalSeconds, timeProvider.GetUtcNow()))
@@ -319,7 +331,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         }
         var latest = candles[^1];
         if (!handoff.Accepts(latest.OpenTimeUtc.AddSeconds(interval))) return;
-        if (lastEvaluated.GetValueOrDefault(market.Code) == latest.OpenTimeUtc)
+        if (retryCharts == null && lastEvaluated.GetValueOrDefault(market.Code) == latest.OpenTimeUtc)
         {
             await evidenceRecorder.RecordAsync(market.Code, "regular", "CompletedCandles", "WaitingForNextCandle",
                 "This completed candle was already evaluated.", now,
@@ -329,6 +341,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         var priceBars = candles.Select(x =>
             new StrategyPriceBar(x.OpenTimeUtc, x.Open, x.High, x.Low, x.Close)).ToArray();
         SensexFutureConfirmation? preparedConfirmation = null;
+        Guid? sensexFutureId = null;
         if (market == TradingMarketCatalog.Sensex)
         {
             entryTimings[market.Code].Enter("SensexLevelContext");
@@ -337,6 +350,10 @@ internal sealed partial class MultiMarketPaperTradingService(
                     value.ExpiryDate >= today && value.IsActive)
                 .OrderBy(value => value.ExpiryDate).ThenBy(value => value.TradingSymbol)
                 .FirstOrDefaultAsync(cancellationToken);
+            sensexFutureId = future?.Id;
+            if (retryCharts != null && (retryCharts.Source != candleSource ||
+                retryCharts.IndexId != underlying.Id || retryCharts.FutureId != sensexFutureId ||
+                retryCharts.Close != close || retryCharts.Bar != priceBars[^1])) return;
             var futureCandles = future is null ? [] : await db.Candles.AsNoTracking()
                 .Where(value => value.InstrumentId == future.Id && value.IntervalSeconds == interval &&
                     value.Source == candleSource && value.OpenTimeUtc >= sessionStartUtc &&
@@ -345,6 +362,12 @@ internal sealed partial class MultiMarketPaperTradingService(
                 .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
             preparedConfirmation = SensexFutureConfirmationPolicy.Evaluate(priceBars,
                 futureCandles.Select(value => new SensexFutureVolumeBar(value.OpenTimeUtc, value.Volume)).ToArray(), interval);
+            if (retryCharts != null && (!preparedConfirmation.Ready ||
+                preparedConfirmation.LatestFutureAtUtc != latest.OpenTimeUtc))
+            {
+                partialScan = null;
+                return;
+            }
             if (!SensexFutureConfirmationPolicy.IsCurrentDecisionCandle(latest.OpenTimeUtc, interval, timeProvider.GetUtcNow()))
             {
                 if (lastStaleSensexCandle != latest.OpenTimeUtc)
@@ -368,7 +391,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             closedDetails, cancellationToken));
         var hadClaim = lastEvaluated.TryGetValue(market.Code, out var previousClaim);
         lastEvaluated[market.Code] = latest.OpenTimeUtc;
-        if (market == TradingMarketCatalog.Sensex && handoff.Retry == null)
+        if (market == TradingMarketCatalog.Sensex && handoff.Retry == null && retryCharts == null)
         {
             var savedSession = recoverySession;
             var savedContract = confirmedContract;
@@ -389,7 +412,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         var lifecycle = market == TradingMarketCatalog.Sensex
             ? SensexSetupLifecyclePolicy.Evaluate(priceBars)
             : null;
-        if (lifecycle is not null)
+        if (lifecycle is not null && retryCharts == null)
         {
             db.MarketStrategyAudits.Add(new(Guid.NewGuid(), market.Code, underlying.Id,
                 latest.OpenTimeUtc, "SensexSetupLifecycle", .50m,
@@ -472,51 +495,80 @@ internal sealed partial class MultiMarketPaperTradingService(
                         scope.ServiceProvider.GetRequiredService<IOptions<PriceActionStrategyOptions>>().Value,
                         prior.Select(p => (p.Strategy, p.OpenedAtUtc)).ToArray(), out scannedCharts)
                     : [];
-                (selection, recovery) = await SelectRecoveryAsync(db, scope.ServiceProvider, priceBars, today,
-                    latest.Source, marketStateV2!.Confidence, cancellationToken, streamGeneration,
-                    handoff.Retry?.Watch?.BeforeSignal, handoff.Retry?.Watch == null);
-                if (inputTiming?.RouteChanged == true && handoff.Request(close, new(null, null)))
+                var waitingForInputs = false;
+                if (handoff.Retry?.Watch == null && priceBars.Length >= 16)
                 {
-                    lastEvaluated.TryRemove(market.Code, out _);
-                    return;
+                    var incomplete = decisionSnapshotV2!.Vwap <= 0m;
+                    if (incomplete && sensexFutureId is { } id)
+                        partialScan = new(candleSource, underlying.Id, id, close, priceBars[^1]);
+                    if (incomplete || scannedCharts.Length < 12 || partialScan?.Close == close)
+                    {
+                        var status = incomplete ? "ChartFuturesPending" :
+                            scannedCharts.Length < 12 ? "ChartInputsIncomplete" : "ChartFuturesRecovered";
+                        await evidence.WriteAsync(() => evidenceRecorder.RecordAsync(market.Code, "regular",
+                            "ChartScan", status, $"Sensex {close:O}: {scannedCharts.Length}/12 chart strategies scanned.",
+                            timeProvider.GetUtcNow(), new { close, candleSource, sensexFutureId, scannedCharts,
+                                preparedConfirmation!.Status, preparedConfirmation.LatestFutureAtUtc }, cancellationToken));
+                    }
+                    if (!incomplete && retryCharts == null) partialScan = null;
                 }
-                var waitingForInputs = inputTiming?.WaitingForInputs == true && handoff.Retry?.Watch == null &&
-                    timeProvider.GetUtcNow() < close.AddMinutes(1);
-                if (waitingForInputs)
-                    lastEvaluated.TryRemove(market.Code, out _);
-                if (handoff.Retry?.Watch?.BeforeSignal != null)
-                    recovery = recovery?.Early;
-                if (handoff.Retry?.Watch is { } previous && (recovery == null ||
-                    !ReferenceEquals(previous.OriginalBinding, recovery.OriginalBinding) ||
-                    previous.OriginalPlan != recovery.OriginalPlan ||
-                    !ReferenceEquals(previous.Binding, recovery.Binding) ||
-                    previous.Panel.Generation != recovery.Panel.Generation || previous.Plan != recovery.Plan))
+                if (retryCharts != null)
                 {
-                    if (previous.BeforeSignal == null) recoveryEngine?.Cancel();
-                    await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryExpired",
-                        decision.Confidence, ["The new feed did not validate the same contract and entry plan."], cancellationToken);
-                    return;
+                    // Only qualify the newly available routes. Don't reset a dip
+                    // watch or submit another price-only setup from this candle.
+                    selection = new(new(null, 0m, SensexLevelEntryPolicy.Scan,
+                        ["Futures arrived after the index close."]), false, false, null, null);
                 }
-                var selectedAt = timeProvider.GetUtcNow();
-                var selectedReason = $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}";
-                var selectedDetails = new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
-                        streamMinute = streamGeneration.HasValue, source = candleSource, streamReference, inputTiming,
-                        feedRecheck = handoff.Retry != null };
-                await evidence.WriteAsync(() => evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection",
-                    waitingForInputs ? "AwaitingInputs" : "SelectionCompleted",
-                    selectedReason, selectedAt, selectedDetails, cancellationToken));
+                else
+                {
+                    (selection, recovery) = await SelectRecoveryAsync(db, scope.ServiceProvider, priceBars, today,
+                        latest.Source, marketStateV2!.Confidence, cancellationToken, streamGeneration,
+                        handoff.Retry?.Watch?.BeforeSignal, handoff.Retry?.Watch == null);
+                    if (inputTiming?.RouteChanged == true && handoff.Request(close, new(null, null)))
+                    {
+                        lastEvaluated.TryRemove(market.Code, out _);
+                        return;
+                    }
+                    waitingForInputs = inputTiming?.WaitingForInputs == true && handoff.Retry?.Watch == null &&
+                        timeProvider.GetUtcNow() < close.AddMinutes(1);
+                    if (waitingForInputs)
+                        lastEvaluated.TryRemove(market.Code, out _);
+                    if (handoff.Retry?.Watch?.BeforeSignal != null)
+                        recovery = recovery?.Early;
+                    if (handoff.Retry?.Watch is { } previous && (recovery == null ||
+                        !ReferenceEquals(previous.OriginalBinding, recovery.OriginalBinding) ||
+                        previous.OriginalPlan != recovery.OriginalPlan ||
+                        !ReferenceEquals(previous.Binding, recovery.Binding) ||
+                        previous.Panel.Generation != recovery.Panel.Generation || previous.Plan != recovery.Plan))
+                    {
+                        if (previous.BeforeSignal == null) recoveryEngine?.Cancel();
+                        await AddAuditAsync(db, market, underlying.Id, latest.OpenTimeUtc, "RecoveryExpired",
+                            decision.Confidence, ["The new feed did not validate the same contract and entry plan."], cancellationToken);
+                        return;
+                    }
+                    var selectedAt = timeProvider.GetUtcNow();
+                    var selectedReason = $"Selection for {latest.OpenTimeUtc:O}: {(selection.Candidate.Reasons.Count > 0 ? selection.Candidate.Reasons[0] : null)}";
+                    var selectedDetails = new { latest.OpenTimeUtc, closeToSignalMs = (long)(selectedAt - latest.OpenTimeUtc.AddMinutes(1)).TotalMilliseconds,
+                            streamMinute = streamGeneration.HasValue, source = candleSource, scannedCharts, streamReference, inputTiming,
+                            feedRecheck = handoff.Retry != null };
+                    await evidence.WriteAsync(() => evidenceRecorder.RecordAsync(market.Code, "regular", "SensexSelection",
+                        waitingForInputs ? "AwaitingInputs" : "SelectionCompleted",
+                        selectedReason, selectedAt, selectedDetails, cancellationToken));
+                }
                 if (waitingForInputs && charts.Count == 0)
                 {
                     scope.ServiceProvider.GetService<StrategyRadar>()?.Record(market.Code, close, scannedCharts, charts, []);
                     return;
                 }
-                if (selection.Candidate.Direction != null || charts.Count > 0)
+                var eligibleCharts = retryCharts == null ? charts :
+                    charts.Where(s => !IndexChartStrategies.PriceOnly(s.StrategyId)).ToArray();
+                if (selection.Candidate.Direction != null || eligibleCharts.Count > 0)
                     opportunityPrevious = await PreviousSessionsAsync();
-                if (charts.Count > 0)
+                if (eligibleCharts.Count > 0)
                 {
                     var previousBars = opportunityPrevious.Select(c =>
                         new StrategyPriceBar(c.OpenTimeUtc, c.Open, c.High, c.Low, c.Close)).ToArray();
-                    independent = IndexChartStrategies.QualifySensex(charts, priceBars, timeProvider.GetUtcNow(),
+                    independent = IndexChartStrategies.QualifySensex(eligibleCharts, priceBars, timeProvider.GetUtcNow(),
                         s => SensexEntryOpportunityReadiness.Assess(s, priceBars, previousBars,
                             lifecycle!, sensexReference, interval, now));
                 }
@@ -525,6 +577,11 @@ internal sealed partial class MultiMarketPaperTradingService(
                         scannedCharts, charts, independent.Where(x => x.Candidate.Direction.HasValue && x.Opportunity != null)
                             .Select(x => (x.Candidate.Strategy, x.Candidate.Direction!.Value, x.Opportunity!.ExpiresAtUtc)));
                 if (waitingForInputs && independent.Count == 0) return;
+                if (retryCharts != null)
+                {
+                    partialScan = null;
+                    if (independent.Count == 0) return;
+                }
             }
             else
             {
@@ -544,10 +601,38 @@ internal sealed partial class MultiMarketPaperTradingService(
                 if (item.Opportunity is { } intent && timeProvider.GetUtcNow() < intent.ExpiresAtUtc)
                     await ProcessEntryAsync(item, null);
             }
-            if (selection.Candidate.Direction != null || independent.Count == 0)
+            if (retryCharts == null && (selection.Candidate.Direction != null || independent.Count == 0))
                 await ProcessEntryAsync(selection, recovery);
         }
         else await ProcessEntryAsync(null, null);
+
+        async Task JoinWatchAsync(Task watch, Task premium)
+        {
+            var both = Task.WhenAll(watch, premium);
+            // The watch reads quotes only. While it is waiting the same serial
+            // lane can finish the seven outstanding routes in a fresh scope.
+            // A chart-only attempt cannot start or replace a dip watch. Both
+            // admissions re-check the actual position before committing.
+            if (retryCharts == null && decisionFeed != null && partialScan is { } pending &&
+                pending.Close == close && pending.Source == latest.Source && !watch.IsCompleted)
+            {
+                var arrived = decisionFeed.SensexFutureCommit(pending.Source, pending.FutureId, close);
+                if (await Task.WhenAny(watch, arrived) == arrived && await arrived && !watch.IsCompleted)
+                {
+                    try
+                    {
+                        await EvaluateMarketAsync(market, new(timeProvider), cancellationToken, pending);
+                    }
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        await evidenceRecorder.RecordAsync(market.Code, "regular", "ChartScan", "Faulted",
+                            "Delayed chart calculation failed during option observation.", timeProvider.GetUtcNow(),
+                            TradingEngineEvidenceRecorder.FailureEvidence(ex), cancellationToken);
+                    }
+                }
+            }
+            await both;
+        }
 
         async Task ProcessEntryAsync(SensexEntrySelection? selection, RecoveryWatch? recovery)
         {
@@ -574,6 +659,8 @@ internal sealed partial class MultiMarketPaperTradingService(
             }
             if (decision.Direction is null)
             {
+                if (market == TradingMarketCatalog.Sensex && partialScan?.Close == close)
+                    return; // A price-only pass is not a terminal NoSignal on restart.
                 await AuditIfDueAsync(db, market, underlying.Id, latest.OpenTimeUtc, decision,
                     cancellationToken);
                 return;
@@ -895,7 +982,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                 entryTimings[market.Code].Enter("OptionDipSignal");
                 var trace = new SensexContinuationFeed.WatchTrace();
                 var signalTask = recovery.WatchSignalAsync(trace, cancellationToken);
-                await Task.WhenAll(signalTask, premiumTask);
+                await JoinWatchAsync(signalTask, premiumTask);
                 entryTimings[market.Code].RecordScheduledWait(trace.ScheduledWait);
                 entryTimings[market.Code].Enter("OptionDipAudit");
                 var detail = trace.Describe(recovery.Plan, recovery.Engine);
@@ -940,7 +1027,7 @@ internal sealed partial class MultiMarketPaperTradingService(
                     // Both checks must finish under the original quote deadline.
                     var watchTask = recovery.Feed.WatchAsync(recovery.Panel, recovery.Binding,
                         recovery.Engine, recovery.Plan, cancellationToken, trace);
-                    await Task.WhenAll(watchTask, premiumTask);
+                    await JoinWatchAsync(watchTask, premiumTask);
                     recoveryFill = await watchTask;
                 }
                 await premiumTask;

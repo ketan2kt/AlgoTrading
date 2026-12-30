@@ -6,6 +6,37 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     [Theory]
+    [InlineData("Groww", "Upstox")]
+    [InlineData("Upstox", "Groww")]
+    public async Task SensexCommitWakesOnlyCurrentMinuteAndDoesNotMixContracts(string source, string other)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(400) };
+        var feed = new NiftyDecisionFeed(clock);
+        var id = Guid.NewGuid();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var wake = feed.WaitSensexAsync(deadline.Token);
+        var duringWatch = feed.SensexFutureCommit(source, id, At);
+        feed.SensexFutureStored(source, id, At.AddMinutes(-1));
+        Assert.False(wake.IsCompleted);
+        Assert.False(duringWatch.IsCompleted);
+        feed.SensexFutureStored(source, id, At);
+        Assert.True(await wake);
+        Assert.True(await duringWatch.WaitAsync(deadline.Token));
+        Assert.True(await feed.SensexFutureCommit(source, id, At).WaitAsync(deadline.Token));
+        Assert.True(feed.HasSensexFuture(source, id, At));
+        Assert.False(feed.HasSensexFuture(other, id, At));
+        Assert.False(feed.HasSensexFuture(source, Guid.NewGuid(), At));
+        var next = feed.WaitSensexAsync(deadline.Token);
+        feed.SensexFutureStored(source, id, At);
+        Assert.False(next.IsCompleted);
+        clock.Now = At.AddMinutes(1);
+        Assert.False(feed.HasSensexFuture(source, id, At));
+        Assert.False(await feed.SensexFutureCommit(source, id, At).WaitAsync(deadline.Token));
+        feed.SensexFutureStored(source, id, clock.Now);
+        Assert.True(await next);
+    }
+
+    [Theory]
     [InlineData("fresh",true)]
     [InlineData("conflict",false)]
     [InlineData("stale",false)]

@@ -231,11 +231,11 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             if (!MinuteDue(market, india, out var closingBar)) continue;
             var start = new DateTimeOffset(india.Date + market.SessionStart.ToTimeSpan(), india.Offset).ToUniversalTime();
             var provider = PaperDataSource.Of(gateway, market.Code);
-            var first = fast && (provider == "Upstox" || provider == "Groww" && market == TradingMarketCatalog.Nifty) &&
+            var first = fast && provider is ("Upstox" or "Groww") &&
                 NiftyClosedMinuteRefresh.EarlyRepair(NiftyClosedMinuteRefresh.CloseAt(now), now)
                 ? timings.Read(market.Code, provider, NiftyClosedMinuteRefresh.CloseAt(now))?.First : null;
             var missing = first is { Failure: null, ProviderMismatch: false } &&
-                (first.CurrentSpot == false || market == TradingMarketCatalog.Nifty && first.CurrentFuture == false);
+                (first.CurrentSpot == false || first.CurrentFuture == false);
             if (!gate.Begin(now, provider, missing))
             {
                 var end = NiftyClosedMinuteRefresh.CloseAt(now);
@@ -363,44 +363,57 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             GrowwHistoricalCandleImporter.ParseIndiaTimestamp(x.SourceTimestamp) == expected);
         if (market == TradingMarketCatalog.Sensex)
         {
-            // Save fresh cash first, within the same bounded cycle. Groww normally
-            // closes it on a quote; only repair the last minute if it is absent.
-            var repair = index is null;
-            index ??= await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
-                i.Exchange == market.Exchange && i.Type == InstrumentType.Index && i.IsActive &&
-                i.TradingSymbol == market.UnderlyingSymbol, token);
-            if (index?.GrowwSymbol is null)
+            // Start both native reads together; publish each leg independently.
+            // A futures timeout never holds up cash and neither task shares an EF context.
+            async Task<bool> SensexCashAsync()
             {
-                timings.Failed(market.Code, provider, now, "MissingIndexInstrument");
-                return false;
-            }
-            var complete = true;
-            if (!repair || !await db.Candles.AnyAsync(c => c.InstrumentId == index.Id &&
-                c.IntervalSeconds == 60 && c.Source == provider && c.OpenTimeUtc == expected, token))
-            {
-                timings.RequestSpot(market.Code, provider, now);
-                var cash = await Fetch("CASH", index.GrowwSymbol, repair);
-                if (cash.Source != provider || cash.IntervalInMinutes != 1 ||
-                    PaperDataSource.Of(gateway, market.Code) != provider) return false;
-                await importer.ImportAsync(index, cash, now, token,
-                    repair ? expected : null, repair ? expected.AddMinutes(1) : null);
-                complete = Current(cash);
-                timings.Record(market.Code, provider, now, spot: true, saved: true, current: complete);
-            }
-            if (complete) nifty?.SensexStored(provider, expected.AddMinutes(1));
-            if (future?.GrowwSymbol is null)
-            {
-                timings.Failed(market.Code, provider, now, "MissingFuturesInstrument");
+                var repair = index is null;
+                index ??= await db.Instruments.AsNoTracking().SingleOrDefaultAsync(i =>
+                    i.Exchange == market.Exchange && i.Type == InstrumentType.Index && i.IsActive &&
+                    i.TradingSymbol == market.UnderlyingSymbol, token);
+                if (index?.GrowwSymbol is null)
+                {
+                    timings.Failed(market.Code, provider, now, "MissingIndexInstrument");
+                    return false;
+                }
+                var complete = true;
+                if (!repair || !await db.Candles.AnyAsync(c => c.InstrumentId == index.Id &&
+                    c.IntervalSeconds == 60 && c.Source == provider && c.OpenTimeUtc == expected, token))
+                {
+                    timings.RequestSpot(market.Code, provider, now);
+                    var cash = await Fetch("CASH", index.GrowwSymbol, repair);
+                    if (cash.Source != provider || cash.IntervalInMinutes != 1 ||
+                        PaperDataSource.Of(gateway, market.Code) != provider) return false;
+                    await importer.ImportAsync(index, cash, now, token,
+                        repair ? expected : null, repair ? expected.AddMinutes(1) : null);
+                    complete = Current(cash);
+                    timings.Record(market.Code, provider, now, spot: true, saved: true, current: complete);
+                }
+                if (complete) nifty?.SensexStored(provider, expected.AddMinutes(1));
                 return complete;
             }
-            var supplement = await Fetch("FNO", future.GrowwSymbol);
-            if (supplement.Source != provider || supplement.IntervalInMinutes != 1) return false;
-            if (complete && provider == "Upstox" && minutes != null && !Current(supplement))
-                supplement = minutes.SupplyMissingFuture(future.TradingSymbol, expected, supplement);
-            await importer.ImportAsync(future, supplement, now, token);
-            var fresh = Current(supplement);
-            timings.Record(market.Code, provider, now, spot: false, saved: true, current: fresh);
-            return complete && fresh;
+            async Task<bool> SensexFutureAsync()
+            {
+                if (future?.GrowwSymbol is null)
+                {
+                    timings.Failed(market.Code, provider, now, "MissingFuturesInstrument");
+                    return false;
+                }
+                var supplement = await Fetch("FNO", future.GrowwSymbol);
+                if (supplement.Source != provider || supplement.IntervalInMinutes != 1) return false;
+                supplement = NiftyClosedMinuteRefresh.PublishedFutures(supplement);
+                if (provider == "Upstox" && minutes != null && !Current(supplement))
+                    supplement = minutes.SupplyMissingFuture(future.TradingSymbol, expected, supplement);
+                await using var futureScope = scopeFactory.CreateAsyncScope();
+                await futureScope.ServiceProvider.GetRequiredService<GrowwHistoricalCandleImporter>()
+                    .ImportAsync(future, supplement, now, token);
+                var fresh = Current(supplement);
+                timings.Record(market.Code, provider, now, spot: false, saved: true, current: fresh);
+                if (fresh) nifty?.SensexFutureStored(provider, future.Id, expected.AddMinutes(1));
+                return fresh;
+            }
+            var saved = await Task.WhenAll(SensexCashAsync(), SensexFutureAsync());
+            return saved[0] && saved[1];
         }
         if (future?.GrowwSymbol is null) return false;
         async Task<bool> PublishCashAsync(Instrument cash)

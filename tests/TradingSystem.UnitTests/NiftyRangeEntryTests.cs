@@ -104,6 +104,12 @@ public sealed class NiftyRangeEntryTests
             start.AddDays(-1).AddMinutes(i),25200m,25290m,25110m,25200m)).ToArray();
         var selected = NiftyEntryOpportunityPolicy.Evaluate(context, discovered, bars, previous, confirmedAlternatives: alternatives);
         var routes = IndexChartStrategies.Discover(portfolio, context, bars, new());
+        var quiet = context with { RegimeTradingPermitted = false, RegimeBias = null,
+            Regime = MarketRegime.LowVolatilityCompression };
+        var quietRoutes = IndexChartStrategies.Discover(portfolio, quiet, bars, new());
+        Assert.Contains(quietRoutes, s => s.Direction == side &&
+            NiftyEntryOpportunityPolicy.QualifyIndependent(IndexChartStrategies.ChartContext(quiet),
+                s, bars, previous, quiet.ObservedAtUtc)?.Opportunity != null);
         var acceptedRoutes = routes.Select(signal => NiftyEntryOpportunityPolicy.QualifyIndependent(
             context, signal, bars, previous, context.ObservedAtUtc)).OfType<StrategySignal>().ToArray();
         Assert.Contains(acceptedRoutes, signal => signal.Direction == side && signal.Opportunity != null);

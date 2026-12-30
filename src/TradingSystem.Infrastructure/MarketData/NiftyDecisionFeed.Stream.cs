@@ -60,6 +60,54 @@ internal sealed partial class NiftyDecisionFeed
     internal ValueTask<bool> WaitSensexAsync(CancellationToken token) => sensexReady.Reader.ReadAsync(token);
     internal void WakeSensex() => sensexReady.Writer.TryWrite(true);
 
+    // Commit notification only. The consumer must re-read the same dated
+    // contract and minute from the DB, never this provider's last known volume.
+    private readonly Dictionary<string, (Guid Id, DateTimeOffset Close)> sensexFutures = new();
+    private (string Source, Guid Id, DateTimeOffset Close, TaskCompletionSource<bool> Ready)? watchedFuture;
+
+    // A dip watch already owns the entry lane. Notify it separately without
+    // consuming the normal close channel or starting another entry writer.
+    internal Task<bool> SensexFutureCommit(string source, Guid id, DateTimeOffset end)
+    {
+        lock (sync)
+        {
+            if (end != NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow())) return Task.FromResult(false);
+            if (sensexFutures.GetValueOrDefault(source) == (id, end)) return Task.FromResult(true);
+            if (watchedFuture is { } prior)
+            {
+                if (prior.Source == source && prior.Id == id && prior.Close == end) return prior.Ready.Task;
+                prior.Ready.TrySetResult(false);
+            }
+            var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            watchedFuture = (source, id, end, ready);
+            return ready.Task;
+        }
+    }
+
+    internal void SensexFutureStored(string source, Guid id, DateTimeOffset end)
+    {
+        lock (sync)
+        {
+            if (source is not ("Groww" or "Upstox") || id == Guid.Empty ||
+                end != NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow()) ||
+                sensexFutures.GetValueOrDefault(source) == (id, end)) return;
+            sensexFutures[source] = (id, end);
+            if (watchedFuture is { } pending && pending.Source == source &&
+                pending.Id == id && pending.Close == end)
+            {
+                watchedFuture = null;
+                pending.Ready.TrySetResult(true);
+            }
+            WakeSensex();
+        }
+    }
+
+    internal bool HasSensexFuture(string source, Guid id, DateTimeOffset end)
+    {
+        lock (sync) return end == NiftyClosedMinuteRefresh.CloseAt(clock.GetUtcNow()) &&
+            sensexFutures.GetValueOrDefault(source) == (id, end);
+    }
+
     internal void ResetSensex()
     {
         lock (sync)
