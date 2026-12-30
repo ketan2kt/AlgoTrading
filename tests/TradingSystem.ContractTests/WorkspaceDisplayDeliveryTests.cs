@@ -8,6 +8,10 @@ using TradingSystem.Infrastructure.MarketData;
 
 namespace TradingSystem.ContractTests;
 
+// Uses the real two-second HTTP cancellation deadline, including while the
+// test is releasing ten concurrent readers. Keep the production deadline and
+// the overlap; don't compete with unrelated suites for the runner's threads.
+[Collection(nameof(FeedDeadlineTestsGroup))]
 public sealed class WorkspaceDisplayDeliveryTests
 {
     [Theory]
