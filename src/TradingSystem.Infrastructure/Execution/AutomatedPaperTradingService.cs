@@ -554,12 +554,8 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         var sessionDate = DateOnly.FromDateTime(indiaNow.Date);
         cycleTiming.Enter("FuturesConfirmation");
-        var confirmationFuture = await db.Instruments.AsNoTracking().Where(value =>
-                value.Exchange == "NSE" && value.Type == InstrumentType.Future &&
-                value.TradingSymbol.StartsWith("NIFTY") && value.IsActive &&
-                value.ExpiryDate >= sessionDate)
-            .OrderBy(value => value.ExpiryDate).ThenBy(value => value.TradingSymbol)
-            .FirstOrDefaultAsync(cancellationToken);
+        var confirmationFuture = await IndexCloseReads.FrontAsync(db, TradingMarketCatalog.Nifty,
+            sessionDate, cancellationToken);
         if (confirmationFuture is null)
         {
             state.Record("ConfirmationUnavailable", false,
@@ -574,12 +570,8 @@ internal sealed partial class AutomatedPaperTradingService(
         // with an older spot snapshot (or a different provider after failover).
         var source = selectedSource;
         var latestClosedOpen=now.AddSeconds(-marketOptions.Value.CandleIntervalSeconds);
-        var rows = await db.Candles.AsNoTracking().Where(value =>
-                (value.InstrumentId == instrument.Id || value.InstrumentId == confirmationFuture.Id) &&
-                value.Source == source &&
-                value.IntervalSeconds == marketOptions.Value.CandleIntervalSeconds &&
-                value.OpenTimeUtc >= sessionStart && value.OpenTimeUtc < sessionEnd && value.OpenTimeUtc<=latestClosedOpen)
-            .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
+        var rows = await IndexCloseReads.NiftyAsync(db, instrument.Id, confirmationFuture.Id, source,
+            marketOptions.Value.CandleIntervalSeconds, sessionStart, sessionEnd, latestClosedOpen, cancellationToken);
         var candles = rows.Where(c => c.InstrumentId == instrument.Id).ToList();
         var confirmationCandles = rows.Where(c => c.InstrumentId == confirmationFuture.Id).ToList();
         long? streamVersion = null;

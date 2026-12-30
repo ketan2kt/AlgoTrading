@@ -1,0 +1,10 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "First 14:48 post-restart history work started late on the single worker and Sensex first futures context and Nifty controls were cold. Prepare cash and front contract independently of late history and queue both clocks ahead of quote startup. Keep the ordinary and final bar history budget and bound overlap into the next close. Prime parameterized read shapes only. The live queries still read current active unexpired contracts, fully closed bars for exactly one source, the same time windows and the same sort/limits. Retain fallback reads on prefetch miss. Narrow master synchronization while preserving all competing keys. No strategy, lot, routing, position, stop, exit or risk rule changes.",
+  "tests": [
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.ContractTests/CloseContractsTests.cs",
+    "tests/TradingSystem.ContractTests/GrowwReadOnlyContractTests.cs"
+  ]
+}

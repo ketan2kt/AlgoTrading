@@ -7,6 +7,24 @@ namespace TradingSystem.ContractTests;
 public sealed class CloseContractsTests
 {
     [Theory]
+    [InlineData(0, 8000)]
+    [InlineData(52000, 8000)]
+    [InlineData(53800, 6200)]
+    [InlineData(59100, 900)]
+    [InlineData(59999, 1)]
+    public void RestartCannotReserveNextMinuteForOldHistory(int elapsed, int expected)
+    {
+        var minute = new DateTimeOffset(2026, 12, 30, 6, 0, 0, TimeSpan.Zero);
+        var now = minute.AddMilliseconds(elapsed);
+        Assert.Equal(TimeSpan.FromMilliseconds(expected),
+            GrowwSensexFuturesMarketDataService.HistoryBudget(now, true, false));
+        Assert.Equal(TimeSpan.FromSeconds(8), GrowwSensexFuturesMarketDataService.HistoryBudget(now, true, true));
+        Assert.Equal(TimeSpan.FromSeconds(8), GrowwSensexFuturesMarketDataService.HistoryBudget(now, false, false));
+        Assert.Equal(minute.AddSeconds(52), GrowwSensexFuturesMarketDataService.PreparationAt(minute.AddMinutes(1), true));
+        Assert.Equal(minute.AddSeconds(59), GrowwSensexFuturesMarketDataService.PreparationAt(minute.AddMinutes(1), false));
+    }
+
+    [Theory]
     [InlineData("sensex")]
     [InlineData("nifty")]
     public void PrefetchDoesNotHoldOrCrossMinutesAndMarkets(string code)

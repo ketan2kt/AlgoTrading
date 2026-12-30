@@ -35,12 +35,15 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!options.Value.Enabled) return;
-        await Task.WhenAll(RunQuotesAsync(stoppingToken),
+        // Queue the two independent clocks before any synchronous cold EF
+        // setup in the quote loop can consume the publication window.
+        await Task.WhenAll(
+            Task.Run(() => RunMarketClockAsync(TradingMarketCatalog.Nifty, stoppingToken), stoppingToken),
+            Task.Run(() => RunMarketClockAsync(TradingMarketCatalog.Sensex, stoppingToken), stoppingToken),
             RunCloseClockAsync(stoppingToken),
             RunFutureProofAsync(stoppingToken),
             RunStandbyFutureAsync(stoppingToken),
-            RunMinutesAsync(TradingMarketCatalog.Nifty, stoppingToken),
-            RunMinutesAsync(TradingMarketCatalog.Sensex, stoppingToken));
+            RunQuotesAsync(stoppingToken));
     }
 
     // On startup, join the current publication window if it is still open.
@@ -241,13 +244,11 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
 
     // Neither a slow quote request nor another index should consume the 12s decision window.
     // The timer only checks the in-memory gate; no per-second database or broker polling.
-    private async Task RunMinutesAsync(TradingMarketDefinition market, CancellationToken token)
+    private async Task RunMinutesAsync(TradingMarketDefinition market, ContractSlot slot, CancellationToken token)
     {
         var fast = nifty != null;
         var gate = new NiftyClosedMinuteRefresh(retrySeconds: 4, firstAttemptMs: fast ? 50 : 1000);
         var bootstrapped = new Dictionary<string, DateOnly>(StringComparer.Ordinal);
-        Task<CloseContracts?>? contracts = null;
-        DateTimeOffset prepared = default;
         // The shorter tick inspects memory only. Only verified publication
         // misses can consume additional attempts, never HTTP failures.
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(fast ? 100 : 1000), timeProvider);
@@ -255,16 +256,6 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
         {
             var now = timeProvider.GetUtcNow();
             var india = TimeZoneInfo.ConvertTime(now, IndiaTimeZone);
-            if (fast && india.Second == 59)
-            {
-                var next = NiftyClosedMinuteRefresh.CloseAt(now).AddMinutes(1);
-                if (next > prepared && contracts is not { IsCompleted: false } &&
-                    MinuteDue(market, TimeZoneInfo.ConvertTime(next, IndiaTimeZone), out _))
-                {
-                    prepared = next;
-                    contracts = PrepareContractsAsync(market, next, token);
-                }
-            }
             if (!MinuteDue(market, india, out var closingBar)) continue;
             var start = new DateTimeOffset(india.Date + market.SessionStart.ToTimeSpan(), india.Offset).ToUniversalTime();
             var provider = PaperDataSource.Of(gateway, market.Code);
@@ -299,15 +290,13 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                // Allow the gateway's 5s primary timeout to fall through to the verified backup.
-                timeout.CancelAfter(TimeSpan.FromSeconds(8));
+                // Don't let an old bootstrap or route retry own the next close.
+                // Keep the entire normal primary + backup budget otherwise.
+                timeout.CancelAfter(HistoryBudget(now, fast, closingBar));
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
-                var pair = CloseContracts.Ready(contracts, market, now);
-                var future = pair?.Future ?? await db.Instruments.AsNoTracking().Where(i => i.Exchange == market.Exchange &&
-                    i.Type == InstrumentType.Future && i.TradingSymbol.StartsWith(market.ExecutionUnderlying) &&
-                    i.ExpiryDate >= day && i.IsActive).OrderBy(i => i.ExpiryDate).ThenBy(i => i.TradingSymbol)
-                    .FirstOrDefaultAsync(timeout.Token);
+                var pair = CloseContracts.Ready(Volatile.Read(ref slot.Pending), market, now);
+                var future = pair?.Future ?? await IndexCloseReads.FrontAsync(db, market, day, timeout.Token);
                 if (market == TradingMarketCatalog.Sensex) minutes?.Track(future);
                 if (market == TradingMarketCatalog.Nifty) nifty?.Track(future);
                 if (future?.GrowwSymbol is null && market != TradingMarketCatalog.Sensex)

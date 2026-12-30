@@ -30,8 +30,10 @@ internal sealed class GrowwInstrumentSynchronizer(
         }
 
         var exchanges = supported.Select(value => value.Record.Exchange).Distinct().ToArray();
+        var symbols = supported.Select(value => value.Record.TradingSymbol).Distinct().ToArray();
         var existing = await dbContext.Instruments
-            .Where(instrument => exchanges.Contains(instrument.Exchange))
+            .Where(instrument => exchanges.Contains(instrument.Exchange) &&
+                symbols.Contains(instrument.TradingSymbol))
             .ToListAsync(cancellationToken);
         var lookup = existing.ToDictionary(
             instrument => (instrument.Exchange, instrument.TradingSymbol, instrument.Type,
@@ -119,10 +121,20 @@ internal sealed class GrowwInstrumentSynchronizer(
         SelectSupportedUniqueRecords(downloaded).Where(IsRequiredNiftyInstrument).ToArray();
 
     internal static IReadOnlyList<GrowwInstrumentRecord> SelectRequiredTradingRecords(
-        IReadOnlyList<GrowwInstrumentRecord> downloaded) =>
-        SelectSupportedUniqueRecords(downloaded).Where(record =>
+        IReadOnlyList<GrowwInstrumentRecord> downloaded)
+    {
+        static bool Required(GrowwInstrumentRecord record) =>
             IsRequiredNiftyInstrument(record) || IsRequiredSensexInstrument(record) ||
-            IsRequiredNaturalGasInstrument(record)).ToArray();
+            IsRequiredNaturalGasInstrument(record);
+
+        // Never map/group an entire exchange on the cold path. Include ALL
+        // competing rows for each relevant symbol so the existing token
+        // tie-break still precedes the final eligibility check.
+        var symbols = downloaded.Where(Required).Select(r => (r.Exchange, r.TradingSymbol)).ToHashSet();
+        return SelectSupportedUniqueRecords(downloaded
+            .Where(r => symbols.Contains((r.Exchange, r.TradingSymbol))).ToArray())
+            .Where(Required).ToArray();
+    }
 
     private static bool IsRequiredNiftyInstrument(GrowwInstrumentRecord record)
     {

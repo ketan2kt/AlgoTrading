@@ -382,11 +382,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         if (market == TradingMarketCatalog.Sensex)
         {
             entryTimings[market.Code].Enter("SensexLevelContext");
-            var future = await db.Instruments.AsNoTracking().Where(value => value.Exchange == "BSE" &&
-                    value.Type == InstrumentType.Future && value.TradingSymbol.StartsWith("SENSEX") &&
-                    value.ExpiryDate >= today && value.IsActive)
-                .OrderBy(value => value.ExpiryDate).ThenBy(value => value.TradingSymbol)
-                .FirstOrDefaultAsync(cancellationToken);
+            var future = await IndexCloseReads.FrontAsync(db, market, today, cancellationToken);
             sensexFutureId = future?.Id;
             // A persisted provider minute can refine the streamed high/low or
             // close. Recompute from the entire freshly read series; never splice
@@ -397,12 +393,8 @@ internal sealed partial class MultiMarketPaperTradingService(
                 retryCharts.IndexId != underlying.Id || retryCharts.FutureId != sensexFutureId ||
                 retryCharts.Close != close || retryCharts.Bar.OpenTimeUtc != latest.OpenTimeUtc ||
                 !latest.IsValid || latest.OpenTimeUtc.AddSeconds(interval) != close)) return;
-            var futureCandles = future is null ? [] : await db.Candles.AsNoTracking()
-                .Where(value => value.InstrumentId == future.Id && value.IntervalSeconds == interval &&
-                    value.Source == candleSource && value.OpenTimeUtc >= sessionStartUtc &&
-                    value.OpenTimeUtc <= latest.OpenTimeUtc)
-                .OrderByDescending(value => value.OpenTimeUtc).Take(40)
-                .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
+            var futureCandles = future is null ? [] : await IndexCloseReads.SensexFutureAsync(
+                db, future.Id, candleSource, interval, sessionStartUtc, latest.OpenTimeUtc, cancellationToken);
             preparedConfirmation = SensexFutureConfirmationPolicy.Evaluate(priceBars,
                 futureCandles.Select(value => new SensexFutureVolumeBar(value.OpenTimeUtc, value.Volume)).ToArray(), interval);
             if (retryCharts != null && (PaperDataSource.Of(gateway, market.Code) != candleSource ||

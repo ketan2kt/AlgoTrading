@@ -515,6 +515,17 @@ public sealed class GrowwReadOnlyContractTests
     }
 
     [Fact]
+    public void NarrowMasterLookupPreservesCompetingTokensAndEligibility()
+    {
+        var ce = new GrowwInstrumentRecord("BSE", "2", "EXAMPLE", "BSE-EXAMPLE", "CE", "FNO",
+            null, "SENSEX", "2026-08-27", 80000m, 20, 0.05m, true, true);
+        var records = new[] { ce, ce with { ExchangeToken = "1", UnderlyingSymbol = "OTHER" },
+            Instrument("1", "NIFTY", null, "IDX"), Instrument("2", "NIFTY", null, "IDX") };
+        var selected = GrowwInstrumentSynchronizer.SelectRequiredTradingRecords(records);
+        Assert.Equal(records[2], Assert.Single(selected));
+    }
+
+    [Fact]
     public void InstrumentSynchronizationIncludesSensexAndNaturalGasMiniUsingOfficialIdentifiers()
     {
         var records = new[]

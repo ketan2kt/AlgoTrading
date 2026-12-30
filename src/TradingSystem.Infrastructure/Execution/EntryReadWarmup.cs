@@ -29,6 +29,7 @@ internal sealed partial class EntryReadWarmup(IServiceScopeFactory scopes, ILogg
         {
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            await IndexCloseReads.PrimeAsync(db, budget.Token);
             await EfPaperLifecycleAuditStore.PrimeReadsAsync(db, budget.Token);
             await GrowwHistoricalCandleImporter.PrimeCloseReadAsync(db, budget.Token);
             await NiftyDecisionReads.PrimeAsync(db, budget.Token);

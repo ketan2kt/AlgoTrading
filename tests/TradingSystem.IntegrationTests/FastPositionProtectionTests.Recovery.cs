@@ -21,6 +21,8 @@ public sealed partial class FastPositionProtectionTests
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var day = new DateOnly(2035, 1, 3);
         var close = IndexEntrySession.Start(day).AddHours(1);
+        await IndexCloseReads.PrimeAsync(db, CancellationToken.None);
+        Assert.Empty(db.ChangeTracker.Entries());
         var markets = new[] { TradingMarketCatalog.Nifty, TradingMarketCatalog.Sensex };
         var id = 0;
         foreach (var market in markets)
@@ -48,6 +50,33 @@ public sealed partial class FastPositionProtectionTests
             Assert.Equal(market.UnderlyingSymbol,pair.Cash.TradingSymbol);
             Assert.Equal(market.ExecutionUnderlying + "35JANFUT",pair.Future.TradingSymbol);
             Assert.Same(pair,GrowwSensexFuturesMarketDataService.CloseContracts.Ready(task,market,close));
+            Assert.Equal(pair.Future.Id, (await IndexCloseReads.FrontAsync(db, market, day, CancellationToken.None))?.Id);
+            var rolled = await IndexCloseReads.FrontAsync(db, market, day.AddDays(1), CancellationToken.None);
+            Assert.Equal(market.ExecutionUnderlying + "35FEBFUT", rolled?.TradingSymbol);
+
+            var latest = close.AddMinutes(-1);
+            foreach (var source in new[] { "Groww", "Upstox" })
+            foreach (var instrument in new[] { pair.Cash, pair.Future })
+            foreach (var at in new[] { latest, close })
+                db.Candles.Add(new Candle(Guid.NewGuid(), instrument.Id, at, 60, 150, 160, 140, 155, 20, source));
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            foreach (var source in new[] { "Groww", "Upstox" })
+            {
+                var rows = market == TradingMarketCatalog.Nifty
+                    ? await IndexCloseReads.NiftyAsync(db, pair.Cash.Id, pair.Future.Id, source, 60,
+                        IndexEntrySession.Start(day), close.AddMinutes(10), latest, CancellationToken.None)
+                    : await IndexCloseReads.SensexFutureAsync(db, pair.Future.Id, source, 60,
+                        IndexEntrySession.Start(day), latest, CancellationToken.None);
+                Assert.Equal(market == TradingMarketCatalog.Nifty ? 2 : 1, rows.Count);
+                Assert.Contains(rows, row => row.InstrumentId == pair.Future.Id);
+                Assert.All(rows, row =>
+                {
+                    Assert.Equal(source, row.Source);
+                    Assert.Equal(latest, row.OpenTimeUtc);
+                });
+                Assert.Empty(db.ChangeTracker.Entries());
+            }
         }
     }
 

@@ -20,13 +20,16 @@ internal static class GrowwInstrumentCsvParser
             throw new GrowwApiException("Groww instrument master is empty.", "MALFORMED_RESPONSE");
         }
 
-        var rows = ReadRows(csv);
-        if (rows.Count < 2)
+        using var rows = ReadRows(csv).GetEnumerator();
+        if (!rows.MoveNext())
         {
             throw new GrowwApiException("Groww instrument master has no data rows.", "MALFORMED_RESPONSE");
         }
 
-        var header = rows[0]
+        var names = rows.Current;
+        if (!rows.MoveNext())
+            throw new GrowwApiException("Groww instrument master has no data rows.", "MALFORMED_RESPONSE");
+        var header = names
             .Select((name, index) => (Name: name.Trim(), Index: index))
             .ToDictionary(value => value.Name, value => value.Index, StringComparer.OrdinalIgnoreCase);
         var missing = RequiredColumns.Where(column => !header.ContainsKey(column)).ToArray();
@@ -37,10 +40,10 @@ internal static class GrowwInstrumentCsvParser
                 "MALFORMED_RESPONSE");
         }
 
-        var result = new List<GrowwInstrumentRecord>(rows.Count - 1);
-        for (var rowIndex = 1; rowIndex < rows.Count; rowIndex++)
+        var result = new List<GrowwInstrumentRecord>();
+        do
         {
-            var row = rows[rowIndex];
+            var row = rows.Current;
             if (row.All(string.IsNullOrWhiteSpace))
             {
                 continue;
@@ -72,14 +75,13 @@ internal static class GrowwInstrumentCsvParser
                 _ = exception;
                 continue;
             }
-        }
+        } while (rows.MoveNext());
 
         return result;
     }
 
-    private static List<string[]> ReadRows(string csv)
+    private static IEnumerable<string[]> ReadRows(string csv)
     {
-        var rows = new List<string[]>();
         var row = new List<string>();
         var field = new StringBuilder();
         var quoted = false;
@@ -113,7 +115,7 @@ internal static class GrowwInstrumentCsvParser
 
                 row.Add(field.ToString());
                 field.Clear();
-                rows.Add(row.ToArray());
+                yield return row.ToArray();
                 row.Clear();
             }
             else
@@ -130,10 +132,8 @@ internal static class GrowwInstrumentCsvParser
         if (field.Length > 0 || row.Count > 0)
         {
             row.Add(field.ToString());
-            rows.Add(row.ToArray());
+            yield return row.ToArray();
         }
-
-        return rows;
     }
 
     private static string Required(string[] row, IReadOnlyDictionary<string, int> header, string name)
