@@ -187,6 +187,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
             nifty.For("Groww").Pulse();
             optionFeed?.Prime(close, token);
             optionFeed?.CheckQuietStrikes(close, token);
+            var standby = ReadSensexStandbyAsync(close, token);
             // A proof started at 650 ms leaves only 70 ms of the comparison
             // window for three reads. Try as soon as the 210 ms spacing
             // allows, without waking the routing lane more often.
@@ -211,6 +212,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, timeProvider, token);
                 nifty.WakeStandby(close);
             }
+            var standbyResult = await standby;
             // The one-second snapshot can precede both the history response
             // and a feed change. Record the final recovery evidence only for
             // an outstanding or late publication on this separate clock.
@@ -221,10 +223,11 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 var source = PaperDataSource.Of(gateway, "sensex");
                 var history = timings.Read("sensex", source, close);
                 var latest = history?.Retry ?? history?.First;
-                if (latest?.CurrentFuture != true || latest.FutureSavedMs >= 1000 || history?.OtherProvider != null)
+                if (latest?.CurrentFuture != true || latest.FutureSavedMs >= 1000 ||
+                    history?.OtherProvider != null || standbyResult != null)
                     await recorder.RecordAsync("sensex", "latency", "SensexVolume", "PublicationCheck",
                         $"Sensex volume delivery at {close:O}.", timeProvider.GetUtcNow(),
-                        new { close, source, history, alternate = timings.Read("sensex",
+                        new { close, source, history, standbyResult, alternate = timings.Read("sensex",
                             source == "Groww" ? "Upstox" : "Groww", close) }, token);
             }
         }

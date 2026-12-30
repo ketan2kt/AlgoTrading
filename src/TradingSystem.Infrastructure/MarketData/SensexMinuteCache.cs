@@ -20,6 +20,18 @@ internal sealed class SensexMinuteCache(TimeProvider clock)
         lock (gate) instrument = future;
     }
 
+    internal Instrument? TrackedFuture(DateTimeOffset end)
+    {
+        lock (gate)
+        {
+            var date = DateOnly.FromDateTime(end.ToOffset(India).Date);
+            return instrument is { IsActive: true, Exchange: "BSE", Type: InstrumentType.Future,
+                GrowwSymbol: not null, ExpiryDate: { } expiry } && expiry >= date &&
+                instrument.TradingSymbol == "SENSEX" + expiry.ToString("yyMMM", CultureInfo.InvariantCulture)
+                    .ToUpperInvariant() + "FUT" ? instrument : null;
+        }
+    }
+
     internal (string Key, string Symbol)? Subscription(UpstoxPaperDataClient catalog)
     {
         Instrument? future;

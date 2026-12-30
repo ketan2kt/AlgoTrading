@@ -29,8 +29,12 @@ public sealed partial class FastPositionProtectionTests
     public Task SensexLateFutureCompletesOnlyTheMissingChartPassAfterValidatedSwitch() =>
         LateFutureAsync(false, switchProvider: true);
 
+    [DockerFact]
+    public Task SensexLateFutureCompletesOnlyTheMissingChartPassOnWarmVolumeStandby() =>
+        LateFutureAsync(false, volumeStandby: true);
+
     private static async Task LateFutureAsync(bool streamed, bool notify = true, bool earlyNotice = false,
-        bool switchProvider = false)
+        bool switchProvider = false, bool volumeStandby = false)
     {
         // Outside the packaged recovery forecast so it cannot mask a lost chart wake.
         var day = new DateOnly(2035, 1, 3);
@@ -87,6 +91,32 @@ public sealed partial class FastPositionProtectionTests
             Assert.Equal(calls, f.Lots.ReadCount);
         }
         f.Clock.Now = streamed ? close.AddMilliseconds(518) : close.AddSeconds(3);
+        if (volumeStandby)
+        {
+            var routes = f.Services.GetRequiredService<PaperDataSource>();
+            await routes.InitializeAsync(limit.Token);
+            f.Clock.Now = close.AddMilliseconds(660);
+            for (var i = 0; i < 30; i++)
+            {
+                db.Candles.Add(Bar(spot.Id, i, "Upstox"));
+                db.Candles.Add(Bar(future.Id, i, "Upstox"));
+            }
+            await db.SaveChangesAsync(limit.Token);
+            feed.SensexFutureStored("Upstox", future.Id, close);
+            await Run();
+            Assert.Equal("Groww", routes.GetSource("sensex"));
+            feed.ObserveBar(NiftyDecisionFeed.SensexKey, close.AddMinutes(-1), close, 80000,80040,79960,80000,0);
+            feed.ObserveBar(NiftyDecisionFeed.SensexKey, close.AddMinutes(-1), f.Clock.Now, 80000,80040,79960,80000,0);
+            routes.RecordReady("SENSEX", "Upstox");
+            await Run();
+            Assert.Equal("Upstox", routes.GetSource("sensex"));
+            Assert.Equal("Groww", routes.GetSource("nifty"));
+            Assert.Equal(12, radar.Read("sensex", f.Clock.Now)!.Scanned.Distinct().Count());
+            await Run();
+            Assert.Equal(1, await db.MarketStrategyAudits.CountAsync(a => a.Outcome == "SensexSetupLifecycle"));
+            Assert.False(await db.MarketPaperPositions.AnyAsync());
+            return;
+        }
         if (switchProvider)
         {
             var routes = f.Services.GetRequiredService<PaperDataSource>();

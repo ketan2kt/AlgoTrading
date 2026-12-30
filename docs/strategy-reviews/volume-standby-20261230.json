@@ -1,0 +1,17 @@
+{
+  "kind": "strategy",
+  "tradeDecisionsUnchanged": false,
+  "baseline": "1308408fc1c1d11e150371ab1ed87a6134caf397",
+  "affected": [
+    "sensex"
+  ],
+  "reason": "Read the same dated future on a missing Sensex volume close via the standby data feed. Permit only the unfinished chart pass to request a handoff with a current alternative cash close, matching committed future, ready provider, no open regular position or unresolved live exposure, within the existing four-second window. No broker-order routing, trading criteria, stops, sizing, risk settings or exits changed.",
+  "tests": [
+    "tests/TradingSystem.UnitTests/IndependentEntryTests.cs",
+    "tests/TradingSystem.ContractTests/NiftyClosedMinuteRefreshTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.BoundaryProof.cs"
+  ],
+  "financialStatus": "UNVERIFIED",
+  "limitations": "On 1308408 the 12:15 close had no positive volume on Upstox; 12:17 and 12:18 had absent Groww futures bars. The other feed did not yet have its own matching futures read. Both can lack volume. No synthetic data, historical fill or financial claim."
+}

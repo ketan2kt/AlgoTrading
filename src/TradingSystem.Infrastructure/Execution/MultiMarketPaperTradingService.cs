@@ -42,6 +42,7 @@ internal sealed partial class MultiMarketPaperTradingService(
         // of truth. Bound the backup checks on the existing serial cadence.
         public DateTimeOffset NextProbe { get; set; } = Close.AddSeconds(2);
         private string? notifiedSource;
+        private bool standbyChecked;
         public bool Notified => notifiedSource != null;
         public bool Due(DateTimeOffset now, NiftyDecisionFeed? feed, string active)
         {
@@ -50,6 +51,11 @@ internal sealed partial class MultiMarketPaperTradingService(
             // routes. Only a committed minute on the new provider can wake it.
             var committed = feed?.HasSensexFuture(active, FutureId, Close) == true;
             if (active != Source && !committed) return false;
+            if (!committed && !standbyChecked && feed?.Standby(true, active, Close, FutureId) != null)
+            {
+                standbyChecked = true;
+                return true;
+            }
             var wake = notifiedSource != active && committed;
             if (!wake && now < NextProbe) return false;
             if (wake) notifiedSource = active;
@@ -304,6 +310,18 @@ internal sealed partial class MultiMarketPaperTradingService(
         // the preferred source between the index and futures database reads.
         var candleSource = PaperDataSource.Of(gateway, market.Code);
         var close = NiftyClosedMinuteRefresh.CloseAt(now);
+        if (only == null && retryCharts != null && retryCharts.Close == close && decisionFeed != null &&
+            decisionFeed.Standby(true, candleSource, close, retryCharts.FutureId) != null &&
+            !await db.MarketPaperPositions.AsNoTracking().AnyAsync(p => p.Market == market.Code &&
+                p.Status == "Active", cancellationToken) &&
+            !await db.LiveExecutionIntents.AsNoTracking().AnyAsync(p =>
+                (p.Market == "sensex" || p.Market == "SENSEX") &&
+                (p.Status != "Closed" && p.Status != "Rejected" || p.ExternalReconciliationPending), cancellationToken) &&
+            await decisionFeed.HandoffAsync(true, candleSource, close, cancellationToken, retryCharts.FutureId))
+        {
+            candleSource = PaperDataSource.Of(gateway, market.Code);
+            now = timeProvider.GetUtcNow();
+        }
         if (market == TradingMarketCatalog.Sensex && interval == 60 && handoff.Retry == null &&
             !lastEvaluated.ContainsKey(market.Code) && recoverySession == null &&
             await CompletedEntryMinute.NoSignal(db.MarketStrategyAudits, market.Code, underlying.Id,

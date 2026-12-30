@@ -1,10 +1,10 @@
 # Current handover — 30 December 2026
 
-**Sensex volume handoff.** [1ac99cc deployment](https://github.com/ketan2kt/AlgoTrading/actions/runs/52693587931) demonstrated Nifty's 20 verified dates (1–29 December, both indexes) on all 8 closes at 11:52–11:59 IST. Sensex completed all 12 on only five. At 11:58 the Upstox worker began at +196 ms, requested at +404 ms and both cash and futures remained missing at +504 ms. The scheduled repair could reuse the miss and a second repair previously required cash to have arrived.
+**Sensex standby volume.** [1ac99cc](https://github.com/ketan2kt/AlgoTrading/actions/runs/52693587931) recovered all 20 prior shared reference dates (1–29 Dec, verified through 14 consecutive Nifty closes). [1308408](https://github.com/ketan2kt/AlgoTrading/actions/runs/52696800338) handles missing pairs, lookup straddles, an alternate completed quote and re-reading on a route change. Its diagnostics showed no positive volume at 12:15 on Upstox and absent Groww bars at 12:17 and 12:18 IST.
 
-Handle the lookup boundary, retry both confirmed misses together, and accept an exact positive previous-minute Upstox OHLC snapshot when intraday history lags. If the provider changes after the price-only pass, require the new source's committed contract minute and recalculate with matching cash before qualifying only the outstanding routes. No cross-provider data, assumed volume or change to entry rules, stops, exits or risk.
+A missing Sensex future can now warm the standby's own dated history. Only a ready alternate with a confirmed cash close and saved matching future may recover the unfinished chart pass, with no open paper position or unresolved live trade and inside the existing handoff window. No mixing, inferred volume or risk/strategy changes. Futures can have no trades; do not assume publication or admit zero volume.
 
-Check Nifty peerReference dates, SensexSelection and ChartScan per close plus IndexDelivery at +1s and SensexVolume for late/changed feeds. Regression cases: 11:58 timing, stale/forming/conflicting/wrong-contract quotes, handoff without current cash, duplicate decisions. No claim of subsecond performance from local tests. Verify live after [release](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml).
+Checks: confirmation vs absent, conflicting, cold, stale and zero data; warm standby and same-provider refresh through PostgreSQL including Nifty routing isolation. Monitor peerReference, ChartScan and SensexVolume (history and standbyResult) after the [release](https://github.com/ketan2kt/AlgoTrading/actions/workflows/azure-deploy.yml). Separate real observations from mock data.
 
 ## Shadow execution — Nifty and Sensex
 

@@ -8,6 +8,30 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     [Fact]
+    public void SensexVolumeRecoveryRequiresVerifiedPairAndStillMissingActiveVolume()
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(550) };
+        using var route = new PaperDataSource(null!, clock);
+        var feed = new NiftyDecisionFeed(clock, route);
+        var id = Guid.NewGuid();
+        string? Other() => feed.Standby(true, "Groww", At, id);
+        feed.SensexFutureStored("Upstox", id, At);
+        Assert.Null(Other());
+        feed.ObserveBar(NiftyDecisionFeed.SensexKey, At.AddMinutes(-1), At, 102,105,99,103,0);
+        feed.ObserveBar(NiftyDecisionFeed.SensexKey, At.AddMinutes(-1), clock.Now, 102,105,99,103,0);
+        Assert.Null(Other());
+        route.RecordReady("SENSEX", "Upstox");
+        Assert.Null(feed.Standby(true,"Groww",At,Guid.NewGuid()));
+        Assert.Null(feed.Standby(false,"Groww",At,id));
+        Assert.Equal("Upstox", Other());
+        clock.Now = At.AddSeconds(4);
+        Assert.Null(Other());
+        clock.Now = At.AddMilliseconds(850);
+        feed.SensexFutureStored("Groww", id, At);
+        Assert.Null(Other());
+    }
+
+    [Fact]
     public void AHealthyQuoteCannotUndoACandleHandoffOrCountTheSameMinuteTwice()
     {
         var proof = new NiftyDecisionFeed.ReturnProof();

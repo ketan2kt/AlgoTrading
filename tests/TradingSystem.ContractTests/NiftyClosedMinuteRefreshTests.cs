@@ -6,6 +6,25 @@ namespace TradingSystem.ContractTests;
 
 public sealed class NiftyClosedMinuteRefreshTests
 {
+    [Theory]
+    [InlineData("Groww")]
+    [InlineData("Upstox")]
+    public void SensexStandbySeparatesUnpublishedBarsFromZeroVolume(string source)
+    {
+        var end = new DateTimeOffset(2026,12,30,12,17,0,TimeSpan.FromMinutes(330)).ToUniversalTime();
+        var row = new GrowwHistoricalCandle("2026-12-30T12:16:00",100,110,90,105,20,null);
+        var prior = row with { SourceTimestamp = "2026-12-30T12:15:00" };
+        string Check(params GrowwHistoricalCandle[] bars) =>
+            GrowwSensexFuturesMarketDataService.CheckSensexStandby(new(bars, null, 1) { Source = source }, source, end);
+        Assert.Equal("BarAbsent", Check(prior));
+        Assert.Equal("NoPositiveVolume", Check(prior, row with { Volume = 0 }));
+        Assert.Equal("MissingBaseline", Check(row));
+        Assert.Equal("ConflictingBars", Check(prior, row, row with { Volume = 60 }));
+        Assert.Equal("Confirmed", Check(prior,row));
+        Assert.Equal("WrongSourceOrInterval", GrowwSensexFuturesMarketDataService.CheckSensexStandby(
+            new([prior,row],null,1) { Source = source }, source == "Groww" ? "Upstox" : "Groww", end));
+    }
+
     [Fact]
     public void Sensex1158BothBarsMissingAfterLongLookupGetsFreshBoundedRepair()
     {

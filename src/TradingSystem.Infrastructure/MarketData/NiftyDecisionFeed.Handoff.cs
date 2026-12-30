@@ -48,13 +48,23 @@ internal sealed partial class NiftyDecisionFeed
 
     // Do not switch on a lone price, for an already delivered minute, or on
     // a cold route. The entry lane rechecks before persisting the route.
-    internal string? Standby(bool isSensex, string current, DateTimeOffset end)
+    internal string? Standby(bool isSensex, string current, DateTimeOffset end, Guid? missingFuture = null)
     {
         var now = clock.GetUtcNow();
         var market = isSensex ? "SENSEX" : "NIFTY";
         var other = current == "Groww" ? "Upstox" : "Groww";
         if (routing == null || now < end.AddMilliseconds(200) || now >= end.AddSeconds(4) ||
             routing.GetSource(market) != current || !routing.IsReady(market, other)) return null;
+        if (missingFuture is { } contract)
+        {
+            // Only for an unfinished Sensex pass. A cash close alone or an
+            // isolated futures print cannot move an already working route.
+            if (!isSensex || contract == Guid.Empty || now < end.AddMilliseconds(450) ||
+                !For(other).HasStreamClose(true, end, now)) return null;
+            lock (sync)
+                return sensexHandoff < end && sensexFutures.GetValueOrDefault(other) == (contract, end) &&
+                    sensexFutures.GetValueOrDefault(current) != (contract, end) ? other : null;
+        }
         lock (sync)
         {
             if (isSensex ? sensexHandoff >= end || sensexStored == end && sensexStoredSource == current :
@@ -83,12 +93,13 @@ internal sealed partial class NiftyDecisionFeed
         if (Standby(true, routing.GetSource("SENSEX"), end) != null) sensexReady.Writer.TryWrite(true);
     }
 
-    internal async Task<bool> HandoffAsync(bool isSensex, string current, DateTimeOffset end, CancellationToken token)
+    internal async Task<bool> HandoffAsync(bool isSensex, string current, DateTimeOffset end, CancellationToken token,
+        Guid? missingFuture = null)
     {
-        if (routing == null || Standby(isSensex, current, end) is not { } other) return false;
+        if (routing == null || Standby(isSensex, current, end, missingFuture) is not { } other) return false;
         var market = isSensex ? "SENSEX" : "NIFTY";
         var changed = await routing.HandoffAsync(market, other,
-            () => Standby(isSensex, current, end) == other, token);
+            () => Standby(isSensex, current, end, missingFuture) == other, token);
         if (changed)
         {
             lock (sync)
