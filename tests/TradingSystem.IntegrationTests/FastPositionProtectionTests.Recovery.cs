@@ -104,8 +104,12 @@ public sealed partial class FastPositionProtectionTests
     public Task SensexLateFutureCompletesOnlyTheMissingChartPassWhenBackupBeatsGuard() =>
         LateFutureAsync(false, volumeStandby: true, beforeGuard: true);
 
+    [DockerFact]
+    public Task SensexBoundedInputRechecksHistoryWithoutConsumingTheMinute() =>
+        LateFutureAsync(false, stallPrior: true);
+
     private static async Task LateFutureAsync(bool streamed, bool notify = true, bool earlyNotice = false,
-        bool switchProvider = false, bool volumeStandby = false, bool beforeGuard = false)
+        bool switchProvider = false, bool volumeStandby = false, bool beforeGuard = false, bool stallPrior = false)
     {
         // Outside the packaged recovery forecast so it cannot mask a lost chart wake.
         var day = new DateOnly(2035, 1, 3);
@@ -145,7 +149,22 @@ public sealed partial class FastPositionProtectionTests
         }
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         Task Run() => f.Markets.RunMarketAsync(TradingMarketCatalog.Sensex,limit.Token);
-        await Run();
+        try
+        {
+            if (stallPrior)
+            {
+                f.Stall.Table = "market_paper_positions";
+                var first = Run();
+                await f.Stall.Began.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var failure = await Assert.ThrowsAsync<EntryReadDeadline.Unavailable>(
+                    () => first.WaitAsync(TimeSpan.FromSeconds(4)));
+                Assert.Contains("prior entries", failure.Message);
+                Assert.Null(radar.Read("sensex", f.Clock.Now));
+                Assert.Empty(f.Journal.Records);
+            }
+            await Run();
+        }
+        finally { f.Stall.Release.TrySetResult(); }
         Assert.Equal(6, radar.Read("sensex",f.Clock.Now)!.Scanned.Length);
         var calls = f.Lots.ReadCount;
         feed.SensexFutureStored("Upstox",future.Id,close);

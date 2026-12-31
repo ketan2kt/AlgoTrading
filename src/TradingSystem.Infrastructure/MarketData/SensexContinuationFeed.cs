@@ -35,6 +35,9 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock, ISensex
         // scoring pass, not every subscribed strike or a previous retry.
         internal int[] ReadStrikes => available.Order().ToArray();
         internal int[] UnavailableStrikes => missing.Concat(absent).Order().ToArray();
+        internal Dictionary<int,int> HistoryShortfalls() => available
+            .Select(k => (Key: k, Valid: panel.Prices[k].TakeLast(10).Count(p => p.Valid)))
+            .Where(x => x.Valid < 9).ToDictionary(x => x.Key, x => x.Valid);
         internal IReadOnlySet<int> Missing => missing;
         public bool TryGetValue(int key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out Premium[] value)
         {
@@ -77,6 +80,7 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock, ISensex
         internal DateTimeOffset LatestTrade;
         internal DateTimeOffset NextBookRead;
         internal DateTimeOffset NextHistoryRead;
+        internal DateTimeOffset DeferOptionalHistoryUntil;
         internal readonly Dictionary<DateTimeOffset, DateTimeOffset> Publications = [];
         internal GrowwQuote? CurrentBook;
         internal LastMinute? Tail;

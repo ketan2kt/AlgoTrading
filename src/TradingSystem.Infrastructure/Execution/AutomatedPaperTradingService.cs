@@ -41,6 +41,7 @@ internal sealed partial class AutomatedPaperTradingService(
     private DateTimeOffset? lastEvaluatedCandleUtc;
     private readonly CandleClaimRecovery candleRecovery = new();
     private readonly NiftyPendingInputs pendingInputs = new();
+    private readonly EntryReadDeadline inputReads = new(scopeFactory);
     private readonly EngineCycleTiming cycleTiming = new(TimeProvider.System);
     private Dictionary<string, object?> cycleInputs = [];
     private readonly Dictionary<Guid, decimal> favourablePriceBySignal = [];
@@ -193,10 +194,15 @@ internal sealed partial class AutomatedPaperTradingService(
             at < Signal.ExpiresAtUtc && (Signal.Opportunity == null || at <= Signal.Opportunity.ExpiresAtUtc);
     }
 
-    private Task RunCycleAsync(CancellationToken cancellationToken)
+    private async Task RunCycleAsync(CancellationToken cancellationToken)
     {
         var handoff = new EntryFeedRecheck<NiftyRecheck>(timeProvider);
-        return handoff.RunAsync(() => EvaluateCycleAsync(handoff, cancellationToken));
+        try { await handoff.RunAsync(() => EvaluateCycleAsync(handoff, cancellationToken)); }
+        catch (EntryReadDeadline.Unavailable failure)
+        {
+            if (cycleTiming.Current == "InstrumentAndControls") cycleInputs["instrumentAndControlsTimeout"] = true;
+            state.Record("DataStale", false, failure.Message + " Retrying on the next wake.");
+        }
     }
 
     private sealed record CycleSettings(Guid Id, string? Stop, string? LossOverride);
@@ -204,10 +210,7 @@ internal sealed partial class AutomatedPaperTradingService(
     private static async Task<CycleSettings?> ReadCycleSettingsAsync(TradingDbContext db,
         LiveNiftyOptions live, CancellationToken token)
     {
-        // One fresh, read-only statement. Bound pool waits and provider retries too;
-        // the next serial wake can retry without moving the decision cursor.
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        // The caller bounds connection acquisition, execution and cancellation.
         var settings = db.ApplicationSettings.AsNoTracking().Where(s => s.Mode == TradingMode.Paper);
         return await db.Instruments.AsNoTracking().Where(value =>
             value.Exchange == live.Exchange && value.TradingSymbol == live.TradingSymbol &&
@@ -215,7 +218,7 @@ internal sealed partial class AutomatedPaperTradingService(
             .Select(value => new CycleSettings(value.Id,
                 settings.Where(s => s.Key == "EmergencyKillSwitch").Select(s => s.ValueJson).FirstOrDefault(),
                 settings.Where(s => s.Key == EfPaperDailyLossOverrideService.Key).Select(s => s.ValueJson).FirstOrDefault()))
-            .SingleOrDefaultAsync(deadline.Token);
+            .SingleOrDefaultAsync(token);
     }
 
     // Retry only the side-effect-free configuration read, in a fresh scope.
@@ -280,14 +283,8 @@ internal sealed partial class AutomatedPaperTradingService(
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var live = scope.ServiceProvider.GetRequiredService<IOptions<LiveNiftyOptions>>().Value;
         cycleTiming.Enter("InstrumentAndControls");
-        CycleSettings? instrument;
-        try { instrument = await ReadCycleSettingsAsync(db, live, cancellationToken); }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            cycleInputs["instrumentAndControlsTimeout"] = true;
-            state.Record("DataStale", false, "Nifty instrument and controls read timed out; retrying on next wake.");
-            return;
-        }
+        var instrument = await inputReads.ReadAsync("Nifty instrument and controls",
+            (input, ct) => ReadCycleSettingsAsync(input, live, ct), cancellationToken);
         if (instrument is null)
         {
             state.Record("Blocked", false, "Nifty instrument is not synchronised.");
@@ -554,8 +551,9 @@ internal sealed partial class AutomatedPaperTradingService(
         }
         var sessionDate = DateOnly.FromDateTime(indiaNow.Date);
         cycleTiming.Enter("FuturesConfirmation");
-        var confirmationFuture = await IndexCloseReads.FrontAsync(db, TradingMarketCatalog.Nifty,
-            sessionDate, cancellationToken);
+        var confirmationFuture = await inputReads.ReadAsync("Nifty futures contract",
+            (input, ct) => IndexCloseReads.FrontAsync(input, TradingMarketCatalog.Nifty, sessionDate, ct),
+            cancellationToken);
         if (confirmationFuture is null)
         {
             state.Record("ConfirmationUnavailable", false,
@@ -570,8 +568,10 @@ internal sealed partial class AutomatedPaperTradingService(
         // with an older spot snapshot (or a different provider after failover).
         var source = selectedSource;
         var latestClosedOpen=now.AddSeconds(-marketOptions.Value.CandleIntervalSeconds);
-        var rows = await IndexCloseReads.NiftyAsync(db, instrument.Id, confirmationFuture.Id, source,
-            marketOptions.Value.CandleIntervalSeconds, sessionStart, sessionEnd, latestClosedOpen, cancellationToken);
+        var intervalSeconds = marketOptions.Value.CandleIntervalSeconds;
+        var rows = await inputReads.ReadAsync("Nifty cash and futures candles",
+            (input, ct) => IndexCloseReads.NiftyAsync(input, instrument.Id, confirmationFuture.Id, source,
+                intervalSeconds, sessionStart, sessionEnd, latestClosedOpen, ct), cancellationToken);
         var candles = rows.Where(c => c.InstrumentId == instrument.Id).ToList();
         var confirmationCandles = rows.Where(c => c.InstrumentId == confirmationFuture.Id).ToList();
         long? streamVersion = null;

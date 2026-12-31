@@ -339,6 +339,29 @@ public sealed partial class FastPositionProtectionTests
             history?.Invoke(request, token) ?? throw new InvalidOperationException("No network in this fixture.");
         public Task<GrowwOptionChain> GetOptionChainAsync(GrowwOptionChainRequest request, CancellationToken token) => throw new NotSupportedException();
     }
+    // Simulate a provider that ignores cancellation until after the next
+    // serial entry wake. Only the first matching read is ever held.
+    private sealed class StalledInput : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public string? Table;
+        public readonly TaskCompletionSource Began = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>>
+            ReaderExecutingAsync(System.Data.Common.DbCommand command,
+                Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+                Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
+                CancellationToken cancellationToken = default)
+        {
+            if (Table != null && command.CommandText.Contains(Table, StringComparison.Ordinal) && Began.TrySetResult())
+            {
+                await Release.Task.WaitAsync(TimeSpan.FromSeconds(15), CancellationToken.None);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            return result;
+        }
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         public Clock Clock { get; } = new();
@@ -351,6 +374,7 @@ public sealed partial class FastPositionProtectionTests
         public LiveExecutionWakeSignal Wake => wake;
         public AutomatedPaperTradingService Nifty { get; private set; } = null!;
         public FailAuditOnce Fault { get; } = new();
+        public StalledInput Stall { get; } = new();
         private PostgreSqlContainer? container;
         private readonly string root = Directory.CreateTempSubdirectory("fast-protection-").FullName;
         private PaperBrokerGateway broker = null!;
@@ -382,7 +406,7 @@ public sealed partial class FastPositionProtectionTests
                 .AddSingleton<ITradingLotConfigurationService>(f.Lots)
                 .AddSingleton(Options.Create(new LiveNiftyOptions()))
                 .AddSingleton<IAuditWriter, Audit>().AddDbContext<TradingDbContext>(x =>
-                    x.UseNpgsql(connection.ConnectionString).AddInterceptors(f.Fault)).BuildServiceProvider();
+                    x.UseNpgsql(connection.ConnectionString).AddInterceptors(f.Fault, f.Stall)).BuildServiceProvider();
             var scopes = f.Services.GetRequiredService<IServiceScopeFactory>();
             f.Evidence = new(scopes, f.Clock, NullLogger<TradingEngineEvidenceRecorder>.Instance, new AnalysisEvidenceSpool(f.root));
             f.wake = new();

@@ -1,0 +1,11 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "Bound stalled entry reads using independent scopes for Nifty and Sensex. Discard late results and leave fresh retries eligible. Recheck the existing Sensex nine-of-ten valid option closes before deferring optional history and retain the per-minute read cap. This restores input availability; the same fresh inputs use the same trading rules, timings, stops, exits, sizing and risk checks. No strategy is added or removed.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/EntryReadDeadlineTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.EntryInputRepair.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ]
+}

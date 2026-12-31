@@ -33,6 +33,7 @@ internal sealed partial class MultiMarketPaperTradingService
         public SensexContinuationFeed.CloseReport? OptionBatch { get; set; }
         public int[]? ReadStrikes { get; set; }
         public int[]? UnavailableStrikes { get; set; }
+        public Dictionary<int,int>? HistoryShortfalls { get; set; }
         public bool RouteChanged { get; set; }
         public bool WaitingForInputs { get; set; }
     }
@@ -154,7 +155,7 @@ internal sealed partial class MultiMarketPaperTradingService
     }
 
     private async Task<(SensexEntrySelection Selection, RecoveryWatch? Watch)> SelectRecoveryAsync(
-        TradingDbContext db, IServiceProvider services, StrategyPriceBar[] bars, DateOnly day, string source,
+        IServiceProvider services, StrategyPriceBar[] bars, DateOnly day, string source,
         decimal confidence, CancellationToken token, long? streamGeneration = null,
         SensexContinuationEngine? beforeSignal = null, bool canYield = true,
         Func<Task, Task>? joinPendingCharts = null)
@@ -184,7 +185,8 @@ internal sealed partial class MultiMarketPaperTradingService
         }
         var leaders = services.GetRequiredService<PeerTurnVolumeCache>();
         var peer = PaperDataSource.Of(gateway, "nifty");
-        var nifty = await FindUnderlyingAsync(db, TradingMarketCatalog.Nifty, day, token);
+        var nifty = await sensexReads.ReadAsync("Sensex reference instrument",
+            (input, ct) => FindUnderlyingAsync(input, TradingMarketCatalog.Nifty, day, ct), token);
         if (nifty is null) return Skip("Nifty reference index unavailable.");
         var earliest = end.AddMinutes(-16);
         var closes = new double[r];
@@ -204,9 +206,10 @@ internal sealed partial class MultiMarketPaperTradingService
             }
             if (closes[^1] <= 0 && timeProvider.GetUtcNow() >= nextQuery)
             {
-                var rows = await db.Candles.AsNoTracking().Where(c => c.InstrumentId == nifty.Id &&
-                    c.IntervalSeconds == 60 && c.Source == peer && c.OpenTimeUtc >= earliest && c.OpenTimeUtc < end)
-                    .Select(c => new { c.OpenTimeUtc, c.Close }).ToArrayAsync(token);
+                var rows = await sensexReads.ReadAsync("Sensex reference closes",
+                    (input, ct) => input.Candles.AsNoTracking().Where(c => c.InstrumentId == nifty.Id &&
+                        c.IntervalSeconds == 60 && c.Source == peer && c.OpenTimeUtc >= earliest && c.OpenTimeUtc < end)
+                        .Select(c => new { c.OpenTimeUtc, c.Close }).ToArrayAsync(ct), token);
                 foreach (var row in rows) closes[(int)(row.OpenTimeUtc - open).TotalMinutes] = (double)row.Close;
                 nextQuery = timeProvider.GetUtcNow().AddMilliseconds(300);
             }
@@ -354,9 +357,10 @@ internal sealed partial class MultiMarketPaperTradingService
             plan = ScoreMinute();
         }
         if (plan is null && canYield && confirmation == null && history is { Enabled: true } &&
-            chain.ReadStrikes.Any(k => panel.Prices[k].TakeLast(10).Count(p => p.Valid) < 9) &&
+            chain.HistoryShortfalls() is { Count: > 0 } shortfalls &&
             timeProvider.GetUtcNow() < end.AddMinutes(1))
         {
+            inputTiming.HistoryShortfalls = shortfalls;
             // A cold contract can have its final close before its lookback.
             // Retain the pre-minute state; never revisit a real decision or
             // use a recovered history row as an opening print.

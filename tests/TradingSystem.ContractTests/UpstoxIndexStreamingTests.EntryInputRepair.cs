@@ -17,6 +17,56 @@ public sealed partial class UpstoxIndexStreamingTests
     [InlineData(-1,5)]
     [InlineData(1,10)]
     [InlineData(-1,10)]
+    public void HistoryBackoffReopensWhenClosedLookbackBecomesInsufficient(int side, int lots)
+    {
+        var time = new Clock { Now = At.AddSeconds(3) };
+        var feed = new SensexContinuationFeed(time);
+        var open = At.AddMinutes(-20);
+        var option = new Instrument(Guid.NewGuid(), "BSE", $"SENSEX80000{side}",
+            InstrumentSegment.FuturesAndOptions, side > 0 ? InstrumentType.CallOption : InstrumentType.PutOption, open);
+        option.UpdateBrokerMetadata("123", "BSE-" + option.TradingSymbol, new(2026,12,10), 80000, 20, 5);
+        var binding = new SensexContinuationFeed.Binding("BSE_FO|123", option, side * 80000);
+        feed.Track([binding]);
+        GrowwHistoricalCandle Row(int ago) => new(At.AddMinutes(-ago).ToOffset(TimeSpan.FromMinutes(330))
+            .ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), 100,105,96,101,20*lots,501);
+        void Close(int minute) => feed.Bar(binding.Key, At.AddMinutes(minute - 1), At.AddMinutes(minute),
+            new(100,106,95,103,20*lots,100));
+
+        var seed = Assert.Single(feed.MissingHistory(open, At));
+        Assert.True(feed.Reserve(seed));
+        Close(0);
+        var rows = Enumerable.Range(2,9).Where(i => i != 3).Select(Row).ToArray();
+        Assert.Equal(8, feed.Restore(seed,open,rows));
+        time.Now = At.AddMinutes(1).AddSeconds(3);
+        Close(1);
+        Assert.Empty(feed.MissingHistory(open, At.AddMinutes(1))); // Still 9 of 10.
+
+        // The newest close exists, but another gap has rolled into the last ten.
+        time.Now = At.AddMinutes(3).AddSeconds(3);
+        Close(3);
+        var end = At.AddMinutes(3);
+        var observed = new SensexContinuationFeed.ObservedChain(feed.Snapshot(open,23)!);
+        Assert.Empty(observed.HistoryShortfalls());
+        Assert.True(observed.TryGetValue(binding.SignedStrike, out _));
+        Assert.Equal(8, observed.HistoryShortfalls()[binding.SignedStrike]);
+        var repair = Assert.Single(feed.MissingHistory(open, end));
+        Assert.True(feed.Reserve(repair));
+        Assert.False(feed.Reserve(repair));
+        Assert.Empty(feed.MissingHistory(open, end));
+        Assert.Equal(1, feed.Restore(repair,open,[Row(-1), Row(-2)]));
+        var chain = feed.Snapshot(open,23)!.Prices[binding.SignedStrike];
+        Assert.Equal(9, chain[^10..].Count(p => p.Valid));
+        Assert.Equal(103, chain[^1].Close);
+        time.Now = At.AddMinutes(4).AddSeconds(3);
+        Close(4);
+        Assert.Empty(feed.MissingHistory(open, At.AddMinutes(4)));
+    }
+
+    [Theory]
+    [InlineData(1,5)]
+    [InlineData(-1,5)]
+    [InlineData(1,10)]
+    [InlineData(-1,10)]
     public void ColdStripRestoresOnlyPriorVerifiedCandles(int side, int lots)
     {
         var time = new Clock { Now = At.AddSeconds(3) };

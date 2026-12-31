@@ -30,7 +30,12 @@ public sealed partial class FastPositionProtectionTests
     }
 
     [DockerFact]
-    public async Task NiftyStoresEachIndependentRejectionBesideDiscoveryFailures()
+    public Task NiftyStoresEachIndependentRejectionBesideDiscoveryFailures() => VerifyNiftyInputsAsync(false);
+
+    [DockerFact]
+    public Task NiftyBoundedInputRechecksFreshControlsWithoutWaitingForLateRead() => VerifyNiftyInputsAsync(true);
+
+    private static async Task VerifyNiftyInputsAsync(bool stallControls)
     {
         await using var f = await Fixture.CreateAsync(portfolio: new RejectedRoutes());
         var end = f.Clock.Now;
@@ -56,7 +61,21 @@ public sealed partial class FastPositionProtectionTests
         feed.ObserveSpot(f.Clock.Now,f.Clock.Now,25000);
         var run = typeof(AutomatedPaperTradingService).GetMethod("RunCycleAsync",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
-        await (Task)run.Invoke(f.Nifty, [CancellationToken.None])!;
+        Task Cycle() => (Task)run.Invoke(f.Nifty, [CancellationToken.None])!;
+        try
+        {
+            if (stallControls)
+            {
+                f.Stall.Table = "application_settings";
+                var first = Cycle();
+                await f.Stall.Began.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await first.WaitAsync(TimeSpan.FromSeconds(4));
+                Assert.Empty(await db.StrategyEvaluations.ToArrayAsync());
+                Assert.Empty(f.Journal.Records);
+            }
+            await Cycle();
+        }
+        finally { f.Stall.Release.TrySetResult(); }
         var saved = await db.StrategyEvaluations.SingleAsync(x => x.Outcome == "NoSignal");
         var audits = await db.MarketStrategyAudits.Where(x => x.Outcome == "DecisionSnapshot:v2" ||
             x.Outcome == "EntryStage:NoSignal").Select(x => x.ReasonsJson).ToListAsync();
