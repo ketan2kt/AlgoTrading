@@ -20,12 +20,15 @@ public sealed class MarketOptionPositionPolicyTests
     public void BreakEvenProtectionUsesTheActualExchangeCharges(string exchange)
     {
         var plan = ProfessionalExitPolicy.For(ProfessionalTradeRegime.Transition);
+        // At this size, early locking would not leave twice the cost floor.
         var charges = PaperTradingCostModel.CalculateOptionCharges([
-            new(PaperOptionTransactionSide.Buy, 800m, 20),
-            new(PaperOptionTransactionSide.Sell, 800m, 20)], exchange).Total;
+            new(PaperOptionTransactionSide.Buy, 800m, 5),
+            new(PaperOptionTransactionSide.Sell, 800m, 5)], exchange).Total;
         var expected = PaperProtectiveStopPolicy.ProtectNetProfit(Direction.Buy,
-            800m, 800m, 20, charges);
+            800m, 800m, 5, charges);
         Assert.Equal(expected, MarketOptionPositionPolicy.ProtectedStop(Direction.Buy,
+            800m, 80m, 840m, 720m, 5, plan, exchange));
+        Assert.Equal(820m, MarketOptionPositionPolicy.ProtectedStop(Direction.Buy,
             800m, 80m, 840m, 720m, 20, plan, exchange));
     }
 
@@ -102,7 +105,7 @@ public sealed class MarketOptionPositionPolicyTests
     }
 
     [Fact]
-    public void ExtractedProtectionMatchesOriginalCostAndTrailingFormula()
+    public void OnlyEarlyLockWindowChangesOriginalCostAndTrailingFormula()
     {
         var plan = ProfessionalExitPolicy.For(ProfessionalTradeRegime.Directional);
         foreach (var peak in new[] { 100m, 104m, 108m, 120m, 150m })
@@ -118,7 +121,7 @@ public sealed class MarketOptionPositionPolicyTests
                 original = PaperProtectiveStopPolicy.ProtectNetProfit(Direction.Buy, 100m,
                     original, 150, costs);
             }
-            Assert.Equal(Math.Max(95m, original), MarketOptionPositionPolicy.ProtectedStop(
+            Assert.Equal(peak == 104m ? 102m : Math.Max(95m, original), MarketOptionPositionPolicy.ProtectedStop(
                 Direction.Buy, 100m, 10m, peak, 95m, 150, plan));
         }
     }

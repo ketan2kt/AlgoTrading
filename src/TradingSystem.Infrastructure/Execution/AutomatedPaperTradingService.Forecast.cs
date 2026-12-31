@@ -53,7 +53,7 @@ internal sealed partial class AutomatedPaperTradingService
                 context.InstrumentId, pick.Side, SignalEntryType.Market, context.CurrentPrice, context.CurrentPrice - delta,
                 context.CurrentPrice + 2 * delta, 2m, context.RegimeConfidence, context.Regime,
                 [$"Nifty {pick.Source} · {strike} · {expiry:yyyy-MM-dd}"],
-                ["Premium stop or session cutoff."], fill, deadline);
+                ["Protected premium stop or session cutoff."], fill, deadline);
             return new(signal, pick.Side == Direction.Buy ? ce : pe);
         }
         catch (Exception e) when (!stopping.IsCancellationRequested && NiftyOptionWindow.Recoverable(e))

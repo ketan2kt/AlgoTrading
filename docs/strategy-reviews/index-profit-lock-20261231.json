@@ -1,0 +1,15 @@
+{
+  "kind": "strategy",
+  "reason": "Apply common premium protection to Nifty OI and forecast positions without enabling target exits, partials or add-ons. For both indexes, protect half the initial favourable premium move at 0.25R when it clears the fee buffer; preserve tighter stops and the normal stronger locks. Do not remove or change entry paths.",
+  "affected": ["nifty", "sensex"],
+  "tests": [
+    "tests/TradingSystem.UnitTests/IntradayProfitProtectionTests.cs",
+    "tests/TradingSystem.UnitTests/HistoricalNiftyPositionPolicyTests.cs",
+    "tests/TradingSystem.UnitTests/PaperProtectiveStopPolicyTests.cs",
+    "tests/TradingSystem.UnitTests/MarketOptionPositionPolicyTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.EarlyProfit.cs"
+  ],
+  "baseline": "bf04dcb18fed5f25ba5372f49e66490ee6df86e6",
+  "financialStatus": "UNVERIFIED",
+  "limitations": "Stop calculations for recorded premium peaks are not historical fills or a complete alternate book. A profit stop can gap, cut a later winner short, or free a slot earlier. Technical tests and historical entry-path retention do not establish profitability."
+}

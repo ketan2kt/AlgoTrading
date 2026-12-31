@@ -25,7 +25,7 @@ public sealed class HistoricalMarketOptionPositionPolicy(
     private HistoricalReplayFrame? invalidationFrame;
     private (DateTimeOffset Entry, Direction? Direction, HistoricalReplayQuote? Underlying) invalidationPosition;
     private UnderlyingTrendInvalidationResult? invalidationResult;
-    public string CodeVersion => entryPolicy.CodeVersion + "/market-option-exit-v12/" + DifferentiatedRunnerPolicy.Version;
+    public string CodeVersion => entryPolicy.CodeVersion + "/market-option-exit-v13/" + DifferentiatedRunnerPolicy.Version;
     public bool ProductionPolicyParityVerified => entryPolicy.ProductionPolicyParityVerified && settings.CandleIntervalSeconds is 60 or 300;
     public string? ObservedInputClockVersion => entryPolicy.ObservedInputClockVersion;
     public string ConfigurationManifest => entryPolicy.ConfigurationManifest + "|marketExit=" +
@@ -50,7 +50,7 @@ public sealed class HistoricalMarketOptionPositionPolicy(
             var stop = MarketOptionPositionPolicy.ProtectedStop(Direction.Buy,
                 position.EntryPrice, Risk(position), Favourable(position, price),
                 position.StopPrice, position.Quantity, plan, market == "sensex" ? "BSE" : "NSE",
-                RunnerEligible(frame, position));
+                RunnerEligible(frame, position), contracts.Single(x => x.TradingSymbol == position.Symbol).TickSize);
             var reversal = Reversal(frame, position, price, stop);
             if (reversal.Stop > position.StopPrice)
                 updates.Add(new(position.Symbol, frame.Market.AvailableAtUtc, reversal.Stop));

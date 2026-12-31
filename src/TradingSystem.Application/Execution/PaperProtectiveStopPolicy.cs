@@ -5,6 +5,27 @@ namespace TradingSystem.Application.Execution;
 public static class PaperProtectiveStopPolicy
 {
     public const decimal NiftyMinimumPeakGainLockFraction = .70m;
+    public const decimal EarlyLockTriggerR = .25m;
+
+    // For long intraday options only. Before the normal lock, retain half
+    // the move only if that leaves at least another round trip of headroom
+    // above the fee floor. Never move a stop down or round into the peak.
+    public static decimal ProtectEarlyGain(decimal entry, decimal initialRisk,
+        decimal favourable, decimal prior, int costQuantity, int protectionQuantity,
+        string exchangeCode, decimal tickSize)
+    {
+        var gain = favourable - entry;
+        if (initialRisk <= 0 || gain < initialRisk * EarlyLockTriggerR) return prior;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tickSize);
+        var candidate = decimal.Floor((entry + gain / 2m) / tickSize) * tickSize;
+        if (candidate <= Math.Max(prior, entry) || candidate >= favourable) return prior;
+        var charges = PaperTradingCostModel.CalculateOptionCharges([
+            new(PaperOptionTransactionSide.Buy, entry, costQuantity),
+            new(PaperOptionTransactionSide.Sell, candidate, costQuantity)
+        ], exchangeCode).Total;
+        var floor = ProtectNetProfit(Direction.Buy, entry, entry, protectionQuantity, charges, tickSize);
+        return candidate - entry >= 2m * (floor - entry) ? candidate : prior;
+    }
 
     // Report the protection actually established, not simply whether a stop is
     // above entry: an above-entry stop may only cover transaction costs.
@@ -31,22 +52,25 @@ public static class PaperProtectiveStopPolicy
         decimal initialStop, decimal favourable, ProfessionalExitPlan plan,
         bool breakEvenEnabled, bool trailingEnabled, int costQuantity,
         int protectionQuantity, string exchangeCode, bool differentiatedRunner = false,
-        decimal minimumPeakGainLockFraction = 0m)
+        decimal minimumPeakGainLockFraction = 0m, decimal tickSize = .05m)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(costQuantity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(protectionQuantity);
-        var stop = initialStop;
-        if (breakEvenEnabled || trailingEnabled)
-            stop = Calculate(direction, entry, initialStop, favourable,
-                breakEvenEnabled ? plan.BreakEvenTriggerR : decimal.MaxValue,
-                trailingEnabled ? plan.TrailDistanceR : decimal.MaxValue,
-                plan.ProfitLockTriggerR, plan.ProfitLockR, differentiatedRunner, minimumPeakGainLockFraction);
+        if (!breakEvenEnabled && !trailingEnabled) return initialStop;
+        var stop = Calculate(direction, entry, initialStop, favourable,
+            breakEvenEnabled ? plan.BreakEvenTriggerR : decimal.MaxValue,
+            trailingEnabled ? plan.TrailDistanceR : decimal.MaxValue,
+            plan.ProfitLockTriggerR, plan.ProfitLockR, differentiatedRunner, minimumPeakGainLockFraction);
         var risk = Math.Abs(entry - initialStop);
         if (risk <= 0m) throw new ArgumentOutOfRangeException(nameof(initialStop));
         var favourableMove = direction == Direction.Buy ? favourable - entry :
             entry - favourable;
-        if (favourableMove < risk * plan.BreakEvenTriggerR) return stop;
+        if (trailingEnabled && direction == Direction.Buy && favourableMove < risk * plan.ProfitLockTriggerR)
+            stop = ProtectEarlyGain(entry, risk, favourable, stop, costQuantity, protectionQuantity,
+                exchangeCode, tickSize);
+        if (favourableMove < risk * plan.BreakEvenTriggerR ||
+            !breakEvenEnabled && favourableMove < risk * plan.ProfitLockTriggerR) return stop;
         var charges = PaperTradingCostModel.CalculateOptionCharges([
             new(direction == Direction.Buy ? PaperOptionTransactionSide.Buy :
                 PaperOptionTransactionSide.Sell, entry, costQuantity),
@@ -55,7 +79,7 @@ public static class PaperProtectiveStopPolicy
                 costQuantity)
         ], exchangeCode).Total;
         return ProtectNetProfit(direction, entry, stop, protectionQuantity,
-            charges);
+            charges, tickSize);
     }
 
     public static decimal ProtectNetProfit(Direction direction, decimal entry,
@@ -100,25 +124,27 @@ public static class PaperProtectiveStopPolicy
             throw new ArgumentOutOfRangeException(nameof(minimumPeakGainLockFraction));
         decimal LockFraction(decimal peakR) => Math.Max(minimumPeakGainLockFraction,
             differentiatedRunner ? DifferentiatedRunnerPolicy.PeakGainLockFraction : PeakProfitLockFraction(peakR));
+        var breakEven = breakEvenTriggerR != decimal.MaxValue;
+        var trail = !differentiatedRunner && breakEven && trailingDistanceR != decimal.MaxValue;
         if (direction == Direction.Buy)
         {
             var result = initialStop;
-            if (highWater >= entry + risk * breakEvenTriggerR) result = Math.Max(result, entry);
+            if (breakEven && highWater >= entry + risk * breakEvenTriggerR) result = Math.Max(result, entry);
             if (profitLockTriggerR != decimal.MaxValue &&
                 highWater >= entry + risk * profitLockTriggerR)
                 result = Math.Max(result, entry + Math.Max(risk * profitLockR,
                     (highWater - entry) * LockFraction((highWater - entry) / risk)));
-            if (!differentiatedRunner && highWater >= entry + risk * (breakEvenTriggerR + trailingDistanceR))
+            if (trail && highWater >= entry + risk * (breakEvenTriggerR + trailingDistanceR))
                 result = Math.Max(result, highWater - risk * trailingDistanceR);
             return result;
         }
         var resultForShort = initialStop;
-        if (highWater <= entry - risk * breakEvenTriggerR) resultForShort = Math.Min(resultForShort, entry);
+        if (breakEven && highWater <= entry - risk * breakEvenTriggerR) resultForShort = Math.Min(resultForShort, entry);
         if (profitLockTriggerR != decimal.MaxValue &&
             highWater <= entry - risk * profitLockTriggerR)
             resultForShort = Math.Min(resultForShort, entry - Math.Max(risk * profitLockR,
                 (entry - highWater) * LockFraction((entry - highWater) / risk)));
-        if (!differentiatedRunner && highWater <= entry - risk * (breakEvenTriggerR + trailingDistanceR))
+        if (trail && highWater <= entry - risk * (breakEvenTriggerR + trailingDistanceR))
             resultForShort = Math.Min(resultForShort, highWater + risk * trailingDistanceR);
         return resultForShort;
     }

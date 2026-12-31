@@ -460,20 +460,23 @@ public sealed partial class FastPositionProtectionTests
             db.Instruments.Add(option); db.MarketPaperPositions.Add(position); await db.SaveChangesAsync();
             return (position, option);
         }
-        public async Task<(Signal, Instrument)> AddNiftyAsync()
+        public async Task<(Signal, Instrument)> AddNiftyAsync(string strategy = "nifty",
+            decimal entry = 100m, decimal stop = 90m, decimal target = 120m, decimal? prior = 103m)
         {
             var underlying = new Instrument(Guid.NewGuid(), "NSE", "NIFTY", InstrumentSegment.Cash, InstrumentType.Index, Clock.Now);
             var option = new Instrument(Guid.NewGuid(), "NSE", "NIFTY26DEC26000CE", InstrumentSegment.FuturesAndOptions, InstrumentType.CallOption, Clock.Now);
             option.UpdateBrokerMetadata("2", option.TradingSymbol, new(2026, 12, 29), 26000, 65, .05m);
-            var signal = new Signal(Guid.NewGuid(), Guid.NewGuid(), underlying.Id, Direction.Buy, 100, 90, 120, .8m,
-                Clock.Now.AddMinutes(-10), Clock.Now.AddMinutes(-9), "nifty:v1:fixture", "{}");
+            var signal = new Signal(Guid.NewGuid(), Guid.NewGuid(), underlying.Id, Direction.Buy, entry, stop, target, .8m,
+                Clock.Now.AddMinutes(-10), Clock.Now.AddMinutes(-9), $"{strategy}:v1:fixture", "{}");
             await using (var scope = Services.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>(); db.Instruments.AddRange(underlying, option); db.Signals.Add(signal);
-                db.MarketStrategyAudits.Add(new(Guid.NewGuid(), "nifty", underlying.Id, Clock.Now.AddSeconds(-5), $"LiveProtectionDesired:{signal.Id:N}", 0,
-                    "{\"effectiveStop\":103,\"remainingQuantity\":650}")); await db.SaveChangesAsync();
+                if (prior.HasValue)
+                    db.MarketStrategyAudits.Add(new(Guid.NewGuid(), "nifty", underlying.Id, Clock.Now.AddSeconds(-5), $"LiveProtectionDesired:{signal.Id:N}", 0,
+                        JsonSerializer.Serialize(new { effectiveStop = prior.Value, remainingQuantity = 650 })));
+                await db.SaveChangesAsync();
             }
-            await broker.SubmitAsync(new($"{signal.Id:N}-ENTRY", option.Id, Direction.Buy, 650, 100), default);
+            await broker.SubmitAsync(new($"{signal.Id:N}-ENTRY", option.Id, Direction.Buy, 650, entry), default);
             await broker.ProcessNextFillAsync($"{signal.Id:N}-ENTRY", default);
             Clock.Now = Clock.Now.AddSeconds(1);
             return (signal, option);

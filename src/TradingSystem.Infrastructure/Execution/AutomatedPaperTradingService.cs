@@ -1703,7 +1703,7 @@ internal sealed partial class AutomatedPaperTradingService(
 
             state.Record("PositionOpen", false,
                 NiftyForecastPolicy.Owns(signal.StrategyId)
-                    ? $"Paper position opened in {selectedOption.TradingSymbol}; monitoring premium SL and time exit."
+                    ? $"Paper position opened in {selectedOption.TradingSymbol}; monitoring protected premium stop and time exit."
                     : $"Paper position opened in {selectedOption.TradingSymbol}; monitoring option premium SL and target.",
                 tradeState.TradesToday + 1, tradeState.RealisedPnl, signalId: signal.SignalId,
                 direction: Direction.Buy.ToString(), quantity: entry.FilledQuantity,
@@ -1764,27 +1764,7 @@ internal sealed partial class AutomatedPaperTradingService(
 
         var multiplier = open.Entry.Direction == Direction.Buy ? 1m : -1m;
         var entryPrice = open.AverageEntryPrice;
-        if (NiftyForecastPolicy.Owns(open.Signal.StrategyId))
-        {
-            // The admission target is a planning value only. Never loosen committed protection.
-            var stop = await PersistLiveProtectionDesiredAsync(researchDb, open.Signal,
-                underlyingInstrumentId, open.Entry.Direction, open.StopLoss, optionInstrument.TickSize,
-                open.StopLoss, open.RemainingQuantity, cancellationToken);
-            cycleTiming.Enter("PositionExitEvaluation");
-            var reason = NiftyForecastPolicy.Exit(price, stop, open.Target, TimeOnly.FromTimeSpan(indiaTime),
-                ParseTime(options.Value.ForcedExit), fresh, manualExitRequested, killSwitchActive);
-            if (reason != PaperExitReason.None)
-                return await CompleteCloseAsync(services, tradeState, open, optionInstrument, price, reason,
-                    underlyingFresh, false, new(false, 0m, []), cancellationToken);
-            state.Record("PositionOpen", false, "Nifty forecast: premium stop or intraday cutoff.",
-                tradeState.TradesToday, tradeState.RealisedPnl, (price-entryPrice)*open.RemainingQuantity,
-                open.Signal.SignalId, open.Entry.Direction.ToString(), open.RemainingQuantity, entryPrice,
-                stop, open.Target, optionSymbol: optionInstrument.TradingSymbol,
-                optionType: optionInstrument.Type.ToString(), optionExpiry: optionInstrument.ExpiryDate,
-                optionStrike: optionInstrument.StrikePrice, optionLotSize: optionInstrument.LotSize,
-                currentOptionPrice: price);
-            return false;
-        }
+        var cutoffOnly = NiftyForecastPolicy.Owns(open.Signal.StrategyId);
         var exitPlan = ProfessionalExitPolicy.For(ProfessionalExitPolicy.From(open.Signal.Regime));
         cycleTiming.Enter("PositionExtremes");
         var persistedPrices = researchDb.PaperTradePriceSamples.AsNoTracking()
@@ -1808,7 +1788,7 @@ internal sealed partial class AutomatedPaperTradingService(
         favourable = open.Entry.Direction == Direction.Buy ? Math.Max(favourable, price) : Math.Min(favourable, price);
         favourablePriceBySignal[open.Signal.SignalId] = favourable;
         cycleTiming.Enter("PositionTrendCheck");
-        var invalidation = options.Value.UnderlyingTrendInvalidationEnabled && underlyingFresh
+        var invalidation = !cutoffOnly && options.Value.UnderlyingTrendInvalidationEnabled && underlyingFresh
             ? await EvaluateUnderlyingInvalidationAsync(services, open, underlyingInstrumentId,
                 sessionStart, sessionEnd, cancellationToken)
             : new UnderlyingTrendInvalidationResult(false, 0m,
@@ -1831,15 +1811,8 @@ internal sealed partial class AutomatedPaperTradingService(
             exitPlan, options.Value.BreakEvenEnabled,
             options.Value.TrailingStopEnabled, open.TotalQuantity,
             open.Entry.FilledQuantity, "NSE", differentiatedRunner,
-            PaperProtectiveStopPolicy.NiftyMinimumPeakGainLockFraction);
+            PaperProtectiveStopPolicy.NiftyMinimumPeakGainLockFraction, optionInstrument.TickSize);
         var unrealised = (price - entryPrice) * open.RemainingQuantity * multiplier;
-        cycleTiming.Enter("PositionProtectionSnapshot");
-        await PersistProfitProtectionSnapshotAsync(researchDb, open, underlyingInstrumentId,
-            price, effectiveStop, peakPoint?.OptionPrice ?? price,
-            peakPoint?.ObservedAtUtc ?? timeProvider.GetUtcNow(),
-            worstPoint?.OptionPrice ?? price,
-            worstPoint?.ObservedAtUtc ?? timeProvider.GetUtcNow(), differentiatedRunner, cancellationToken);
-
         var reversalProtected = invalidation.ShouldExit && unrealised > 0 &&
                                 options.Value.ProtectProfitableConfirmedReversals;
         if (reversalProtected)
@@ -1858,7 +1831,34 @@ internal sealed partial class AutomatedPaperTradingService(
         effectiveStop = await PersistLiveProtectionDesiredAsync(researchDb, open.Signal,
             underlyingInstrumentId, open.Entry.Direction, open.StopLoss, optionInstrument.TickSize, effectiveStop, open.RemainingQuantity, cancellationToken);
 
+        // Publish the rounded, non-decreasing stop to the fast worker before
+        // recording a diagnostic. A prior committed stop may be tighter.
+        cycleTiming.Enter("PositionProtectionSnapshot");
+        await PersistProfitProtectionSnapshotAsync(researchDb, open, underlyingInstrumentId,
+            price, effectiveStop, favourable,
+            peakPoint?.OptionPrice == favourable ? peakPoint.ObservedAtUtc : timeProvider.GetUtcNow(),
+            worstPoint?.OptionPrice ?? price,
+            worstPoint?.ObservedAtUtc ?? timeProvider.GetUtcNow(), differentiatedRunner, cancellationToken);
+
         cycleTiming.Enter("PositionExitEvaluation");
+        // Forecast and OI share the persisted protection above, but their
+        // target remains advisory. Never add partials, add-ons or trend exits.
+        if (cutoffOnly)
+        {
+            var reason = NiftyForecastPolicy.Exit(price, effectiveStop, open.Target, TimeOnly.FromTimeSpan(indiaTime),
+                ParseTime(options.Value.ForcedExit), fresh, manualExitRequested, killSwitchActive);
+            if (reason != PaperExitReason.None)
+                return await CompleteCloseAsync(services, tradeState, open, optionInstrument, price, reason,
+                    underlyingFresh, false, new(false, 0m, []), cancellationToken);
+            state.Record("PositionOpen", false, "Nifty forecast: protected premium stop or intraday cutoff.",
+                tradeState.TradesToday, tradeState.RealisedPnl, unrealised,
+                open.Signal.SignalId, open.Entry.Direction.ToString(), open.RemainingQuantity, entryPrice,
+                effectiveStop, open.Target, optionSymbol: optionInstrument.TradingSymbol,
+                optionType: optionInstrument.Type.ToString(), optionExpiry: optionInstrument.ExpiryDate,
+                optionStrike: optionInstrument.StrikePrice, optionLotSize: optionInstrument.LotSize,
+                currentOptionPrice: price);
+            return false;
+        }
         var extendBeyondTarget = options.Value.TargetExtensionEnabled && underlyingFresh &&
                                  runnerPlanAllows &&
                                  !invalidation.ShouldExit &&
@@ -2271,8 +2271,8 @@ internal sealed partial class AutomatedPaperTradingService(
                 protectionStage = stage,
                 netBreakEvenStop,
                 profitLockTriggerR = exitPlan.ProfitLockTriggerR,
-                profitLockArmed = (options.Value.BreakEvenEnabled || options.Value.TrailingStopEnabled) &&
-                    favourableR >= exitPlan.ProfitLockTriggerR,
+                earlyLockTriggerR = PaperProtectiveStopPolicy.EarlyLockTriggerR,
+                profitLockArmed = stage is "ProfitLocked" or "Trailing",
                 differentiatedRunner,
                 favourableR,
                 peakPrice,

@@ -36,7 +36,7 @@ public sealed class HistoricalNiftyPositionPolicy(
     private HistoricalReplayFrame? invalidationFrame;
     private (DateTimeOffset Decision, Direction? Direction, HistoricalReplayQuote? Underlying) invalidationPosition;
     private UnderlyingTrendInvalidationResult? invalidationResult;
-    public string CodeVersion => entryPolicy.CodeVersion + "/nifty-exit-v14/" + DifferentiatedRunnerPolicy.Version;
+    public string CodeVersion => entryPolicy.CodeVersion + "/nifty-exit-v15/" + DifferentiatedRunnerPolicy.Version;
     public bool ProductionPolicyParityVerified => entryPolicy.ProductionPolicyParityVerified && settings.CandleIntervalSeconds is 60 or 300;
     public string? ObservedInputClockVersion => entryPolicy.ObservedInputClockVersion;
     public string ConfigurationManifest => entryPolicy.ConfigurationManifest +
@@ -55,6 +55,7 @@ public sealed class HistoricalNiftyPositionPolicy(
     public bool ShouldExtendTarget(HistoricalReplayPortfolioFrame frame,
         HistoricalReplayOpenPosition position)
     {
+        if (NiftyForecastPolicy.Owns(position.Strategy)) return true; // planning target only
         if (!settings.TargetExtensionEnabled ||
             !NiftyPositions(frame).Any(value => value.Symbol == position.Symbol) ||
             !TryOptionMark(frame, position, out var mark)) return false;
@@ -75,6 +76,7 @@ public sealed class HistoricalNiftyPositionPolicy(
             if (!TryOptionMark(frame, position, out var mark)) continue;
             var favourable = Favourable(position, mark);
             var plan = ExitPlan(position);
+            var cutoffOnly = NiftyForecastPolicy.Owns(position.Strategy);
             var quantity = position.OriginalQuantity > 0
                 ? position.OriginalQuantity : position.Quantity;
             var proposed = PaperProtectiveStopPolicy.CalculateNetProtected(
@@ -83,10 +85,9 @@ public sealed class HistoricalNiftyPositionPolicy(
                 settings.BreakEvenEnabled, settings.TrailingStopEnabled,
                 quantity, position.BaseQuantity > 0
                     ? position.BaseQuantity : quantity, "NSE",
-                RunnerEligible(position, Invalidation(frame, position), mark),
-                PaperProtectiveStopPolicy.NiftyMinimumPeakGainLockFraction);
-            var invalidation = Invalidation(frame, position);
-            if (invalidation.ShouldExit && mark > position.EntryPrice &&
+                !cutoffOnly && RunnerEligible(position, Invalidation(frame, position), mark),
+                PaperProtectiveStopPolicy.NiftyMinimumPeakGainLockFraction, ticks?[position.Symbol] ?? .05m);
+            if (!cutoffOnly && Invalidation(frame, position).ShouldExit && mark > position.EntryPrice &&
                 settings.ProtectProfitableConfirmedReversals)
                 proposed = PaperProtectiveStopPolicy.ProtectReversalProfit(
                     Direction.Buy, position.EntryPrice, mark, proposed,
@@ -143,7 +144,7 @@ public sealed class HistoricalNiftyPositionPolicy(
         var addOns = new List<HistoricalReplayAddOn>();
         foreach (var position in NiftyPositions(frame))
         {
-            if (position.AddOnQuantity > 0 ||
+            if (NiftyForecastPolicy.Owns(position.Strategy) || position.AddOnQuantity > 0 ||
                 position.Quantity != position.OriginalQuantity ||
                 position.LotSize is not > 0 ||
                 position.SignalConfidence < .72m ||
@@ -172,6 +173,10 @@ public sealed class HistoricalNiftyPositionPolicy(
     {
         if (!TryOptionMark(frame, position, out var mark))
             return (PaperExitReason.None, 0);
+        if (NiftyForecastPolicy.Owns(position.Strategy))
+            return (NiftyForecastPolicy.Exit(mark, position.StopPrice, position.TargetPrice,
+                TimeOnly.FromDateTime(frame.Market.EvaluationAtUtc.ToOffset(IndiaOffset).DateTime),
+                settings.ForcedExitTime, true, false, false), 0);
         var plan = ExitPlan(position);
         var invalidation = Invalidation(frame, position);
         var reversalProtected = invalidation.ShouldExit &&

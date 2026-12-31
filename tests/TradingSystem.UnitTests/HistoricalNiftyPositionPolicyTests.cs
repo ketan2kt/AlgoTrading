@@ -8,6 +8,41 @@ public sealed class HistoricalNiftyPositionPolicyTests
     private static readonly DateTimeOffset Start = new(2026, 11, 4, 4, 0, 0,
         TimeSpan.Zero);
 
+    [Theory]
+    [InlineData(NiftyForecastPolicy.Interest, 325)]
+    [InlineData(NiftyForecastPolicy.Interest, 650)]
+    [InlineData(NiftyForecastPolicy.Forecast, 325)]
+    [InlineData(NiftyForecastPolicy.Forecast, 650)]
+    public void CutoffBookProtectsTheBidWithoutTakingAnAdvisoryTargetOrAddingSize(string strategy, int qty)
+    {
+        var position = new HistoricalReplayOpenPosition("NIFTY25200CE", strategy, Start,
+            189.15m, 200.55m, qty, 170.20m, 208.10m)
+        {
+            InitialStopPrice = 170.20m, OriginalQuantity = qty, SignalConfidence = .9m,
+            UnderlyingDirection = Direction.Buy, LotSize = 65, DecisionAtUtc = Start
+        };
+        var policy = new HistoricalNiftyPositionPolicy(new EntryPolicy(),
+            new(new TimeOnly(15, 25), true, true, true, true, .6m, true, .55m, 3, true, .8m, 5, 5, 60),
+            ticks: new Dictionary<string, decimal> { [position.Symbol] = .05m });
+        HistoricalReplayPortfolioFrame Mark(decimal bid, decimal stop = 170.20m, int minutes = 1)
+        {
+            var at = Start.AddMinutes(minutes);
+            var current = position with { StopPrice = stop, LatestPrice = bid };
+            return new(new(at, [], new Dictionary<string, HistoricalReplayQuote>
+            {
+                [position.Symbol] = new(position.Symbol, at, bid + 2m) { BidPrice = bid }
+            }), current, []) { OpenPositions = [current] };
+        }
+        var stop = Assert.Single(policy.EvaluateStopUpdates(Mark(200.55m))).NewStopPrice;
+        Assert.Equal(197.10m, stop);
+        Assert.Empty(policy.EvaluateStopUpdates(Mark(198m, stop)));
+        Assert.Equal("StopLoss", Assert.Single(policy.EvaluateExits(Mark(197m, stop))).Reason);
+        Assert.Empty(policy.EvaluateExits(Mark(210m)));
+        Assert.Empty(policy.EvaluateAddOns(Mark(210m)));
+        Assert.Empty(policy.EvaluatePartialExits(Mark(210m)));
+        Assert.Equal("ForcedIntradayExit", Assert.Single(policy.EvaluateExits(Mark(210m, stop, 345))).Reason);
+    }
+
     [Fact]
     public void EntryInsideCandleCountsItsLaterCompletionForReversalReadiness()
     {

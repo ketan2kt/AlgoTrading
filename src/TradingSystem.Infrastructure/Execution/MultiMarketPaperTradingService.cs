@@ -1521,6 +1521,9 @@ internal sealed partial class MultiMarketPaperTradingService(
                     MarketOptionPositionPolicy.AllowsTargetExtension(position.Strategy), invalidation.RunnerStructureIntact),
                 position.Quantity, position.RemainingQuantity, position.PartialExitQuantity > 0,
                 invalidation.RunnerStructureIntact, initialRisk > 0m ? favourable / initialRisk : 0m);
+            var tick = instrument.TickSize > 0m
+                ? InstrumentPriceIncrement.FromGrowwInstrumentMaster(instrument.TickSize)
+                : .05m;
             if (market == TradingMarketCatalog.NaturalGas)
             {
                 trailing = NaturalGasMiniPositionPolicy.ApplyTrailingStop(position.Direction,
@@ -1549,15 +1552,12 @@ internal sealed partial class MultiMarketPaperTradingService(
                 favourableExtreme = favourablePrice;
                 trailing = MarketOptionPositionPolicy.ProtectedStop(position.Direction,
                     position.EntryPrice, initialRisk, favourablePrice, position.StopLoss,
-                    position.RemainingQuantity, exitPlan, market.Exchange, differentiatedRunner);
+                    position.RemainingQuantity, exitPlan, market.Exchange, differentiatedRunner, tick);
             }
             var reversal = ConfirmedReversalResponse(market, invalidation, position.Direction,
                 position.EntryPrice, price, trailing,
                 options.Value.ProtectProfitableConfirmedReversals,
-                options.Value.ReversalProfitLockFraction,
-                instrument.TickSize > 0m
-                    ? InstrumentPriceIncrement.FromGrowwInstrumentMaster(instrument.TickSize)
-                    : .05m);
+                options.Value.ReversalProfitLockFraction, tick);
             var reversalExit = reversal.ShouldExit;
             var reversalProtection = reversal.ProtectProfit;
             trailing = reversal.Stop;
@@ -1610,7 +1610,8 @@ internal sealed partial class MultiMarketPaperTradingService(
                     JsonSerializer.Serialize(new { positionId = position.Id, price,
                         initialStop, netBreakEvenStop,
                         profitLockTriggerR = exitPlan.ProfitLockTriggerR,
-                        profitLockArmed = favourableR >= exitPlan.ProfitLockTriggerR,
+                        earlyLockTriggerR = PaperProtectiveStopPolicy.EarlyLockTriggerR,
+                        profitLockArmed = protectionStage is "ProfitLocked" or "Trailing",
                         stopChanged = position.StopLoss != previousStop,
                         previousStop, stop = position.StopLoss, position.Target,
                         livePnl, favourableR, protectionStage, differentiatedRunner, observedAtUtc = observedAt })));
