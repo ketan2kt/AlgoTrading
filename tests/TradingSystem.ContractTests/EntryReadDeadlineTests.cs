@@ -3,6 +3,7 @@ using TradingSystem.Infrastructure.Execution;
 
 namespace TradingSystem.ContractTests;
 
+[Collection(nameof(FeedDeadlineTestsGroup))]
 public sealed class EntryReadDeadlineTests
 {
     private sealed class Lifetime : IAsyncDisposable
@@ -23,8 +24,9 @@ public sealed class EntryReadDeadlineTests
     public async Task UncooperativeReadCannotDelayNextFreshDecisionOrReturnLate(string stage)
     {
         await using var services = new ServiceCollection().AddScoped<Lifetime>().BuildServiceProvider();
-        var gate = new EntryReadDeadline(services.GetRequiredService<IServiceScopeFactory>(),
-            TimeSpan.FromMilliseconds(300));
+        // Exercise the production deadline. A shorter synthetic budget can cancel
+        // the queued callback before it starts, never testing a stalled read.
+        var gate = new EntryReadDeadline(services.GetRequiredService<IServiceScopeFactory>());
         var blocked = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = new TaskCompletionSource<Lifetime>(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
