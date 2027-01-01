@@ -59,6 +59,25 @@ internal sealed partial class SensexContinuationFeed
         series.Tail = new(start, bar, trade);
     }
 
+    // A live full-feed update can carry a newer last-trade stamp than the
+    // quote endpoint. The publication must cross the boundary, and the trade
+    // time, LTP and cumulative volume must still match the native I1 exactly.
+    internal void ConfirmPublishedStamp(string key, DateTimeOffset published, TradeStamp stamp)
+    {
+        lock (sync)
+        {
+            if (!contracts.TryGetValue(key, out var s) || s.Tail is not { } tail ||
+                stamp != tail.Stamp || s.LatestTrade.ToUnixTimeMilliseconds() > stamp.Epoch ||
+                s.Bars.ContainsKey(tail.Start)) return;
+            var end = tail.Start.AddMinutes(1);
+            var now = clock.GetUtcNow();
+            if (published < end || published > now || now >= end.AddSeconds(1) ||
+                verifiedEnd > end) return;
+            ConfirmTail(s, tail, end);
+            TraceProof(s.Contract, "StreamStamp");
+        }
+    }
+
     private void ConfirmTail(Series series, LastMinute tail, DateTimeOffset end)
     {
         if (verifiedEnd > end || series.Bars.ContainsKey(tail.Start)) return;

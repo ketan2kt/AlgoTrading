@@ -79,13 +79,16 @@ internal sealed partial class SensexContinuationFeed
             // to a different required strike, then reuse only an unspent read.
             if (row == null && conflict == null)
             {
-                var wait = end.AddMilliseconds(520) - clock.GetUtcNow();
+                // At ~520ms the normal batch is already doing a third proof.
+                // Spread the spare history slot into the remaining publication
+                // window instead of sampling the same stale snapshot twice.
+                var wait = end.AddMilliseconds(700) - clock.GetUtcNow();
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, clock, token);
                 bool retry;
                 lock (sync)
                 {
                     var now = clock.GetUtcNow();
-                    retry = repairEnd == end && nativeReads < 2 && now >= end.AddMilliseconds(520) &&
+                    retry = repairEnd == end && nativeReads < 2 && now >= end.AddMilliseconds(700) &&
                         now < end.AddMilliseconds(790) && generation == version &&
                         contracts.TryGetValue(binding.Key, out var current) &&
                         ReferenceEquals(current.Contract, binding) && !current.Bars.ContainsKey(start);
@@ -102,7 +105,7 @@ internal sealed partial class SensexContinuationFeed
                     !ReferenceEquals(series.Contract, binding))
                 { Record("ExpiredOrChanged"); return; }
                 if (series.Bars.ContainsKey(start)) { Record("StreamFirst"); return; }
-                if (row == null || row.Volume <= 0 ||
+                if (row == null || row.VolumeOmitted || row.Volume <= 0 ||
                     GrowwHistoricalCandleImporter.ParseIndiaTimestamp(row.SourceTimestamp) != start)
                 { Record("Missing"); return; }
                 // Preserve the stream's own in-minute OI, not later OI. Mark at

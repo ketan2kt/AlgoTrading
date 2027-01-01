@@ -46,6 +46,7 @@ public static class DependencyInjection
             .AddOptions<DatabaseInitializationOptions>()
             .Bind(configuration.GetSection(DatabaseInitializationOptions.SectionName));
         services.AddHostedService<DatabaseInitializationService>();
+        services.AddHostedService<EntryReadWarmup>();
         // Start acquiring the read-only socket lease as soon as the DB is ready.
         services.AddHostedService<UpstoxIndexStreamingService>();
         // Start the shared catalog in parallel with identity and broker recovery.
@@ -100,7 +101,6 @@ public static class DependencyInjection
             return provider.GetRequiredService<PaperBrokerGateway>();
         });
         services.AddHostedService<PaperBrokerRecoveryService>();
-        services.AddHostedService<EntryReadWarmup>();
 
         services.AddOptions<GrowwOptions>()
             .Bind(configuration.GetSection(GrowwOptions.SectionName))
@@ -262,6 +262,8 @@ public static class DependencyInjection
                 .RedactLoggedHeaders(static _ => true);
             services.AddSingleton<UpstoxHistoricalCandleBackup>();
         }
+        services.AddSingleton(p => new GrowwSessionInstruments(Environment.GetEnvironmentVariable("HOME"),
+            p.GetService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>()));
         services.AddScoped<GrowwInstrumentSynchronizer>();
         services.AddScoped<IGrowwInstrumentSynchronizer>(provider =>
             provider.GetRequiredService<GrowwInstrumentSynchronizer>());

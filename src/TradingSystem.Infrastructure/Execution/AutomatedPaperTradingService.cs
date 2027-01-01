@@ -208,6 +208,9 @@ internal sealed partial class AutomatedPaperTradingService(
 
     private sealed record CycleSettings(Guid Id, string? Stop, string? LossOverride);
 
+    internal static async Task PrimeCycleReadAsync(TradingDbContext db, CancellationToken token) =>
+        _ = await ReadCycleSettingsAsync(db, new LiveNiftyOptions { TradingSymbol = "__WARMUP__" }, token);
+
     private static async Task<CycleSettings?> ReadCycleSettingsAsync(TradingDbContext db,
         LiveNiftyOptions live, CancellationToken token)
     {

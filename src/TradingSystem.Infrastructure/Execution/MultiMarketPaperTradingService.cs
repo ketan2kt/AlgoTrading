@@ -1926,7 +1926,7 @@ internal sealed partial class MultiMarketPaperTradingService(
             ["No confirmed EMA-aligned eight-candle positional breakout."]);
     }
 
-    private static async Task<Instrument?> FindUnderlyingAsync(TradingDbContext db, TradingMarketDefinition market,
+    internal static async Task<Instrument?> FindUnderlyingAsync(TradingDbContext db, TradingMarketDefinition market,
         DateOnly today, CancellationToken cancellationToken)
     {
         var query = EfTradingWorkspaceReader.ScopeInstrumentQuery(db.Instruments.AsNoTracking(), market);

@@ -9,6 +9,44 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     [Theory]
+    [InlineData(82300,"match")]
+    [InlineData(-82300,"match")]
+    [InlineData(82300,"differentPrice")]
+    [InlineData(-82300,"differentVolume")]
+    [InlineData(82300,"differentTime")]
+    [InlineData(-82300,"reconnect")]
+    [InlineData(82300,"before")]
+    [InlineData(-82300,"future")]
+    [InlineData(-82300,"newer")]
+    [InlineData(82300,"native")]
+    [InlineData(-82300,"late")]
+    public void LiveBoundaryStampRequiresExactSameNativeTrade(int strike, string scenario)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(80) };
+        var feed = new SensexContinuationFeed(clock);
+        var b = Strike(strike);
+        feed.Track([b]);
+        var trade = At.AddMilliseconds(-314);
+        var stamp = new TradeStamp(trade.ToUnixTimeMilliseconds(), 657, 1930);
+        feed.Bar(b.Key, At.AddMinutes(-1), trade, new(661,664,652,657,930,18), stamp);
+        if (scenario == "newer") feed.Print(b.Key, At.AddMilliseconds(-1), clock.Now, Book(At.AddMilliseconds(-1),658));
+        if (scenario == "native") feed.Bar(b.Key, At.AddMinutes(-1), At, new(661,664,652,658,950,20));
+        if (scenario == "reconnect") feed.Disconnect();
+        if (scenario == "late") clock.Now = At.AddSeconds(1);
+        var publication = scenario == "before" ? trade : scenario == "future" ? clock.Now.AddMilliseconds(1) : clock.Now;
+        feed.ConfirmPublishedStamp(b.Key, publication, scenario switch
+        {
+            "differentPrice" => stamp with { Price = 656 },
+            "differentVolume" => stamp with { Total = 1950 },
+            "differentTime" => stamp with { Epoch = stamp.Epoch + 1 },
+            _ => stamp
+        });
+        var result = feed.Snapshot(At.AddMinutes(-16),16)!.Prices[strike][^1];
+        Assert.Equal(scenario == "match" ? 657 : scenario == "native" ? 658 : 0, result.Close);
+        if (scenario == "match") Assert.Equal(18, result.Oi);
+    }
+
+    [Theory]
     [InlineData(82300,1017)]
     [InlineData(82200,1013)]
     [InlineData(82100,720)]

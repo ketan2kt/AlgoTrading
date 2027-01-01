@@ -299,10 +299,36 @@ public sealed class GrowwReadOnlyGateway(
     }
 
     public async Task<IReadOnlyList<GrowwInstrumentRecord>> GetInstrumentMasterAsync(
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        (await DownloadMasterAsync(null, cancellationToken)).Rows!;
+
+    internal async Task<(int Count, IReadOnlyList<GrowwInstrumentRecord> Rows)> TradingMasterAsync(
+        GrowwSessionInstruments cache, CancellationToken token)
     {
+        DateOnly Today() => DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromMinutes(330)).DateTime);
+        var day = Today();
+        var url = options.Value.InstrumentMasterUrl;
+        var saved = await cache.ReadAsync(day, url, token);
+        var (rows, tag) = await DownloadMasterAsync(saved?.Tag, token);
+        if (rows == null && saved != null && saved.Tag == tag && Today() == day)
+            return (saved.Count, saved.Rows);
+        if (rows == null) (rows, tag) = await DownloadMasterAsync(null, token);
+        var selected = GrowwInstrumentSynchronizer.SelectRequiredTradingRecords(rows!).ToArray();
+        if (tag != null && Today() == day)
+            await cache.StoreAsync(day, new(url, tag, rows!.Count, selected), token);
+        return (rows!.Count, selected);
+    }
+
+    private async Task<(IReadOnlyList<GrowwInstrumentRecord>? Rows, string? Tag)> DownloadMasterAsync(
+        string? validator, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, options.Value.InstrumentMasterUrl);
+        if (validator != null) request.Headers.IfNoneMatch.Add(EntityTagHeaderValue.Parse(validator));
         using var response = await httpClientFactory.CreateClient(InstrumentClientName)
-            .GetAsync(options.Value.InstrumentMasterUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var tag = response.Headers.ETag is { IsWeak: false, Tag: not "*" } strong ? strong.Tag : null;
+        if (validator != null && response.StatusCode == System.Net.HttpStatusCode.NotModified)
+            return (null, tag);
         await EnsureSuccessAsync(response, cancellationToken);
         if (response.Content.Headers.ContentLength > options.Value.MaximumInstrumentBytes)
         {
@@ -317,7 +343,7 @@ public sealed class GrowwReadOnlyGateway(
             throw new GrowwApiException("Groww instrument master exceeds the configured size limit.");
         }
 
-        return GrowwInstrumentCsvParser.Parse(text);
+        return (GrowwInstrumentCsvParser.Parse(text), tag);
     }
 
     public async Task<IReadOnlyList<GrowwPosition>> GetPositionsAsync(

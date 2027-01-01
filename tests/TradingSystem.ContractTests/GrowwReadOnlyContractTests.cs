@@ -10,6 +10,61 @@ namespace TradingSystem.ContractTests;
 
 public sealed class GrowwReadOnlyContractTests
 {
+    [Theory]
+    [InlineData("same")]
+    [InlineData("changed")]
+    [InlineData("weak")]
+    [InlineData("unconfirmed")]
+    [InlineData("corrupt")]
+    [InlineData("yesterday")]
+    [InlineData("offline")]
+    public async Task RestartRequiresStrongSameDayServerVerification(string mode)
+    {
+        var dir = Directory.CreateTempSubdirectory("groww-restart-");
+        try
+        {
+            var cache = new GrowwSessionInstruments(dir.FullName,
+                new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+            var day = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromMinutes(330)).DateTime);
+            var url = new GrowwOptions().InstrumentMasterUrl;
+            var nifty = Instrument("111", "NIFTY", null, "IDX");
+            var sensex = Instrument("222", "SENSEX", null, "IDX") with { Exchange = "BSE" };
+            await cache.StoreAsync(mode == "yesterday" ? day.AddDays(-1) : day,
+                new(url, "\"v1\"", 500, [nifty, sensex]), default);
+            if (mode == "corrupt") await File.WriteAllBytesAsync(
+                Path.Combine(dir.FullName,"data","groww-instruments.v1"), [0,1,2]);
+            var calls = 0;
+            using var gateway = CreateGateway(request =>
+            {
+                ++calls;
+                if (mode is "corrupt" or "yesterday" || calls == 2)
+                    Assert.Empty(request.Headers.IfNoneMatch);
+                else Assert.Equal("\"v1\"", Assert.Single(request.Headers.IfNoneMatch).Tag);
+                if (mode == "offline") throw new HttpRequestException();
+                if (mode == "changed" || calls == 2 || mode is "corrupt" or "yesterday")
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Headers = { ETag = new("\"v2\"") },
+                        Content = new StringContent("exchange,exchange_token,trading_symbol,groww_symbol,name,instrument_type,segment,series,isin,underlying_symbol,underlying_exchange_token,expiry_date,strike_price,lot_size,tick_size,freeze_quantity,is_reserved,buy_allowed,sell_allowed\r\nNSE,333,NIFTY,NSE-NIFTY,Nifty 50,IDX,CASH,,NIFTY,,,,,,,,,0,0\r\n")
+                    };
+                return new HttpResponseMessage(HttpStatusCode.NotModified)
+                {
+                    Headers = { ETag = mode == "unconfirmed" ? null : new("\"v1\"", mode == "weak") }
+                };
+            });
+            if (mode == "offline")
+            {
+                await Assert.ThrowsAsync<HttpRequestException>(() => gateway.TradingMasterAsync(cache, default));
+                return;
+            }
+            var result = await gateway.TradingMasterAsync(cache, default);
+            Assert.Equal(mode == "same" ? 500 : 1, result.Count);
+            Assert.Equal(mode == "same" ? "111" : "333", result.Rows[0].ExchangeToken);
+            Assert.Equal(mode is "weak" or "unconfirmed" ? 2 : 1, calls);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
     private sealed class SlowHistory : HttpMessageHandler
     {
         internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);

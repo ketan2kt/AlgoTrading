@@ -21,6 +21,7 @@ public sealed partial class FastPositionProtectionTests
         var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
         var day = new DateOnly(2035, 1, 3);
         var close = IndexEntrySession.Start(day).AddHours(1);
+        await EntryReadWarmup.PrimeFirstCycleAsync(db, CancellationToken.None);
         await IndexCloseReads.PrimeAsync(db, CancellationToken.None);
         Assert.Empty(db.ChangeTracker.Entries());
         var markets = new[] { TradingMarketCatalog.Nifty, TradingMarketCatalog.Sensex };

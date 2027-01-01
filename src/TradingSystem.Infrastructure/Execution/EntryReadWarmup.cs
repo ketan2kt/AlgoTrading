@@ -19,6 +19,16 @@ internal sealed partial class EntryReadWarmup(IServiceScopeFactory scopes, ILogg
             catch (Exception e) { LogSkipped(logger, e.GetType().Name); }
         }, stoppingToken));
 
+    // Compile the exact first-cycle reads before the bulk history lookups.
+    // Discard all values; each entry still rereads controls and lot settings.
+    internal static async Task PrimeFirstCycleAsync(TradingDbContext db, CancellationToken token)
+    {
+        await AutomatedPaperTradingService.PrimeCycleReadAsync(db, token);
+        _ = await MultiMarketPaperTradingService.FindUnderlyingAsync(db, TradingMarketCatalog.Sensex,
+            DateOnly.MinValue, token);
+        _ = await new EfTradingLotConfigurationService(db, TimeProvider.System).GetAsync(token);
+    }
+
     private async Task WarmReadsAsync(CancellationToken stoppingToken)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -29,6 +39,7 @@ internal sealed partial class EntryReadWarmup(IServiceScopeFactory scopes, ILogg
         {
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+            await PrimeFirstCycleAsync(db, budget.Token);
             await IndexCloseReads.PrimeAsync(db, budget.Token);
             await EfPaperLifecycleAuditStore.PrimeReadsAsync(db, budget.Token);
             await GrowwHistoricalCandleImporter.PrimeCloseReadAsync(db, budget.Token);

@@ -11,13 +11,22 @@ namespace TradingSystem.Infrastructure.Broker.Groww;
 internal sealed class GrowwInstrumentSynchronizer(
     IGrowwReadOnlyGateway gateway,
     TradingDbContext dbContext,
-    TimeProvider timeProvider) : IGrowwInstrumentSynchronizer
+    TimeProvider timeProvider,
+    GrowwSessionInstruments? session = null) : IGrowwInstrumentSynchronizer
 {
+    private async Task<(int Count, IReadOnlyList<GrowwInstrumentRecord> Rows)> DownloadAsync(CancellationToken token)
+    {
+        if (session != null && gateway is GrowwReadOnlyGateway client)
+            return await client.TradingMasterAsync(session, token);
+        var all = await gateway.GetInstrumentMasterAsync(token);
+        return (all.Count, SelectRequiredTradingRecords(all));
+    }
+
     public async Task<GrowwInstrumentSyncResult> SynchronizeAsync(
         CancellationToken cancellationToken)
     {
-        var downloaded = await gateway.GetInstrumentMasterAsync(cancellationToken);
-        var supported = SelectRequiredTradingRecords(downloaded)
+        var downloaded = await DownloadAsync(cancellationToken);
+        var supported = downloaded.Rows
             .Select(record => (Record: record, Mapping: TryMap(record)))
             .ToArray();
         if (supported.Count(value => value.Mapping!.Value.Type == InstrumentType.Index &&

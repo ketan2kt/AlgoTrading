@@ -173,6 +173,8 @@ internal static partial class UpstoxIndexStreamCodec
                 feed.Bar(key, DateTimeOffset.FromUnixTimeMilliseconds(Number(bar, 7)), published,
                     new(open, high, low, close, Number(bar, 6), oi ?? 0), stamp);
         }
+        // Process any explicit native final before checking a quiet close.
+        if (stamp is { } observed) feed.ConfirmPublishedStamp(key, published, observed);
         if (!live || price is not { } last) return;
         if (epoch <= 0 || epoch > published.ToUnixTimeMilliseconds()) return;
         var book = Message(Message(market, 2), 1);

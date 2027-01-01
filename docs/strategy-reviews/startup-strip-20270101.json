@@ -1,0 +1,11 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "Prepare the same first-cycle reads without caching decision values. Revalidate public instrument metadata by exact strong server tag on same-day restarts. Confirm the same native Sensex I1 only on an exact timestamp, volume and price match in a live full frame published after close. Stagger an existing spare read inside the original deadline. No change to strategy gates, prices, broker routing, sizing, stops, exits or risk controls.",
+  "tests": [
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs",
+    "tests/TradingSystem.ContractTests/GrowwReadOnlyContractTests.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StrikeRetries.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.CloseLatency.cs"
+  ]
+}
