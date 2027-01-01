@@ -1,0 +1,10 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "Avoid materializing unused columns for the identical 2,500 prior Nifty candles. Read the same active Nifty reference and matching 16-minute close window for Sensex in one database round trip. No cached result, new trade, fallback, source change, price substitution, exit, stop or risk-control change. Retain the original minute and provider boundaries and fail closed on missing inputs.",
+  "tests": [
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyDecision.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyPreload.cs",
+    "tests/TradingSystem.ContractTests/EntryReadDeadlineTests.cs"
+  ]
+}

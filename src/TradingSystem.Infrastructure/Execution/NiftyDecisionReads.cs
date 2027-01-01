@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using TradingSystem.Domain.Trading;
+using TradingSystem.Application.Strategies;
 using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.Execution;
@@ -10,14 +10,16 @@ internal static class NiftyDecisionReads
 {
     internal sealed record Completed(string Fingerprint, DateTimeOffset MarketDataTimestampUtc);
 
-    internal static Task<List<Candle>> PreviousAsync(TradingDbContext db, Guid instrumentId, string source,
+    internal static Task<List<StrategyPriceBar>> PreviousAsync(TradingDbContext db, Guid instrumentId, string source,
         int interval, DateTimeOffset sessionStart, CancellationToken cancellationToken) =>
         db.Candles.AsNoTracking().Where(value =>
                 value.InstrumentId == instrumentId && value.Source == source &&
                 value.IntervalSeconds == interval &&
                 value.OpenTimeUtc < sessionStart)
             .OrderByDescending(value => value.OpenTimeUtc).Take(2500)
-            .OrderBy(value => value.OpenTimeUtc).ToListAsync(cancellationToken);
+            .OrderBy(value => value.OpenTimeUtc)
+            .Select(c => new StrategyPriceBar(c.OpenTimeUtc, c.Open, c.High, c.Low, c.Close, 0m))
+            .ToListAsync(cancellationToken);
 
     internal static Task<Dictionary<string, int>> CountsAsync(TradingDbContext db, DateTimeOffset sessionStart,
         DateTimeOffset sessionEnd, CancellationToken cancellationToken) =>

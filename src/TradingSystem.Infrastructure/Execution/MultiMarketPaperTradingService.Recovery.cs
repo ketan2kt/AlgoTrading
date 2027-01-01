@@ -13,6 +13,27 @@ namespace TradingSystem.Infrastructure.Execution;
 
 internal sealed partial class MultiMarketPaperTradingService
 {
+    internal sealed record PeerClose(Guid Instrument, DateTimeOffset? Open, decimal? Price);
+
+    // Pick the same single active index before joining. An empty response means
+    // the instrument is missing. A null close means it exists but has no rows
+    // on this provider yet, so the normal bounded confirmation may still retry.
+    internal static Task<PeerClose[]> PeerClosesAsync(TradingDbContext db, string source,
+        DateTimeOffset end, CancellationToken token)
+    {
+        var market = TradingMarketCatalog.Nifty;
+        var peer = EfTradingWorkspaceReader.ScopeInstrumentQuery(db.Instruments.AsNoTracking(), market)
+            .Where(x => x.TradingSymbol == market.UnderlyingSymbol).Select(x => x.Id).Take(1);
+        var start = end.AddMinutes(-16);
+        var candles = db.Candles.AsNoTracking().Where(c => c.IntervalSeconds == 60 &&
+            c.Source == source && c.OpenTimeUtc >= start && c.OpenTimeUtc < end);
+        return (from id in peer
+                join c in candles on id equals c.InstrumentId into matching
+                from c in matching.DefaultIfEmpty()
+                select new PeerClose(id, (DateTimeOffset?)c.OpenTimeUtc, (decimal?)c.Close))
+            .ToArrayAsync(token);
+    }
+
     // Owned only by the serial Sensex entry lane. Neither management loop waits for an entry.
     private (DateOnly Day, DateOnly Expiry, string Source, string Peer, long Generation)? recoverySession;
     private SensexContinuationEngine? recoveryEngine;
@@ -193,10 +214,7 @@ internal sealed partial class MultiMarketPaperTradingService
         }
         var leaders = services.GetRequiredService<PeerTurnVolumeCache>();
         var peer = PaperDataSource.Of(gateway, "nifty");
-        var nifty = await sensexReads.ReadAsync("Sensex reference instrument",
-            (input, ct) => FindUnderlyingAsync(input, TradingMarketCatalog.Nifty, day, ct), token);
-        if (nifty is null) return Skip("Nifty reference index unavailable.");
-        var earliest = end.AddMinutes(-16);
+        Guid? referenceId = null;
         var closes = new double[r];
         // Publication of the two indices and the option strip is not atomic.
         // Allow a short hand-off, while preserving the true opening prints in the feed.
@@ -215,10 +233,13 @@ internal sealed partial class MultiMarketPaperTradingService
             if (closes[^1] <= 0 && timeProvider.GetUtcNow() >= nextQuery)
             {
                 var rows = await sensexReads.ReadAsync("Sensex reference closes",
-                    (input, ct) => input.Candles.AsNoTracking().Where(c => c.InstrumentId == nifty.Id &&
-                        c.IntervalSeconds == 60 && c.Source == peer && c.OpenTimeUtc >= earliest && c.OpenTimeUtc < end)
-                        .Select(c => new { c.OpenTimeUtc, c.Close }).ToArrayAsync(ct), token);
-                foreach (var row in rows) closes[(int)(row.OpenTimeUtc - open).TotalMinutes] = (double)row.Close;
+                    (input, ct) => PeerClosesAsync(input, peer, end, ct), token);
+                if (rows.Length == 0) return Skip("Nifty reference index unavailable.");
+                referenceId ??= rows[0].Instrument;
+                if (rows[0].Instrument != referenceId) return Skip("Nifty reference instrument changed.");
+                foreach (var row in rows)
+                    if (row.Open is { } at && row.Price is { } value)
+                        closes[(int)(at - open).TotalMinutes] = (double)value;
                 nextQuery = timeProvider.GetUtcNow().AddMilliseconds(300);
             }
             if (closes[^1] <= 0 && closes[^2] > 0 &&

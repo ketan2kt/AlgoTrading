@@ -796,7 +796,7 @@ internal sealed partial class AutomatedPaperTradingService(
             MarketStructure = MarketStructureAnalyzer.Analyze(strategyContext.RecentCandles)
         };
         var shadowStructure = NiftySignalFeaturePolicy.EntryStructure(strategyContext);
-        var previousBars=previousSessionCandles.Select(c=>new StrategyPriceBar(c.OpenTimeUtc,c.Open,c.High,c.Low,c.Close)).ToArray();
+        var previousBars = previousSessionCandles;
         var priceOptions = scope.ServiceProvider.GetRequiredService<IOptions<PriceActionStrategyOptions>>().Value;
         var charts = IndexChartStrategies.Discover(strategy, strategyContext, sessionBars, priceOptions,
             out var discovered, out var scannedCharts, out var sessionRead);
@@ -1098,8 +1098,7 @@ internal sealed partial class AutomatedPaperTradingService(
                     value.Open, value.High, value.Low, value.Close)).ToArray();
             var preQuoteGate = NiftyPreQuoteEntryGatePolicy.Evaluate(
                 TimeOnly.FromDateTime(indiaNow.DateTime), fullSessionBars,
-                previousSessionCandles.Select(value => new StrategyPriceBar(value.OpenTimeUtc,
-                    value.Open, value.High, value.Low, value.Close)).ToArray(),
+                previousBars,
                 signal.Direction, shadowStructure, multiTimeframeV2,
                 marketOptions.Value.CandleIntervalSeconds,
                 strategyContext.CurrentPrice * strategyContext.AtrPercent / 100m,

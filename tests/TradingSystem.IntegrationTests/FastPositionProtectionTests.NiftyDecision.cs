@@ -156,6 +156,44 @@ public sealed partial class FastPositionProtectionTests
     }
 
     [DockerFact]
+    public async Task BoundaryReadsRetainTheOriginalPricesAndProviderIsolation()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await using var scope = f.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TradingDbContext>();
+        var end = f.Clock.Now;
+        Task<MultiMarketPaperTradingService.PeerClose[]> Read(string source) =>
+            MultiMarketPaperTradingService.PeerClosesAsync(db, source, end, default);
+        Assert.Empty(await Read("Groww"));
+        var index = new Instrument(Guid.NewGuid(), "NSE", "NIFTY", InstrumentSegment.Cash, InstrumentType.Index, end);
+        db.Instruments.Add(index);
+        await db.SaveChangesAsync();
+        var absent = Assert.Single(await Read("Groww"));
+        Assert.Equal(index.Id, absent.Instrument);
+        Assert.Null(absent.Open);
+        Assert.Null(absent.Price);
+        foreach (var source in new[] { "Groww", "Upstox" })
+        {
+            for (var i = 0; i <= 17; i++)
+            {
+                var price = (source == "Groww" ? 25000m : 25100m) + i;
+                db.Candles.Add(new(Guid.NewGuid(), index.Id, end.AddMinutes(-i),
+                    60, price, price + 2, price - 1, price + 1, 0, source));
+            }
+            await db.SaveChangesAsync();
+            var old = await db.Candles.AsNoTracking().Where(c => c.InstrumentId == index.Id &&
+                c.Source == source && c.IntervalSeconds == 60 && c.OpenTimeUtc < end)
+                .OrderByDescending(c => c.OpenTimeUtc).Take(2500).OrderBy(c => c.OpenTimeUtc).ToListAsync();
+            var projected = await NiftyDecisionReads.PreviousAsync(db, index.Id, source, 60, end, default);
+            Assert.Equal(old.Select(c => new StrategyPriceBar(c.OpenTimeUtc, c.Open, c.High, c.Low, c.Close)), projected);
+            var rows = await Read(source);
+            Assert.Equal(16, rows.Length);
+            Assert.Equal(old.TakeLast(16).Select(c => new MultiMarketPaperTradingService.PeerClose(index.Id,
+                c.OpenTimeUtc, c.Close)), rows.OrderBy(c => c.Open));
+        }
+    }
+
+    [DockerFact]
     public async Task NiftyDecisionUsesConfirmedMinutesBeforeBackfillAndOnlyOnce()
     {
         await using var f = await Fixture.CreateAsync();
