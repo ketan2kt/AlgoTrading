@@ -13,6 +13,35 @@ internal sealed partial class SensexContinuationFeed
     private string? batchResult;
     private readonly HashSet<int> lateNeeded = [];
     private readonly HashSet<int> comparisons = [];
+    private readonly HashSet<int> deferred = [];
+
+    // Reuse only the remaining early strip slots for a no-plan comparison.
+    // No extra polling loop; hold no entry thread waiting for HTTP.
+    internal bool DeferComparison(DateTimeOffset end, Panel panel, IReadOnlySet<int> missing, CancellationToken token)
+    {
+        if (missing.Count == 0 || snapshots == null || token.IsCancellationRequested) return false;
+        var now = clock.GetUtcNow();
+        if (now < end || now >= end.AddSeconds(4)) return false;
+        lock (sync) if (batchEnd > end || !SameComparison(panel, missing)) return false;
+        RequestBatch(end, panel, [], token, primeOnly: true, deferredKeys: missing);
+        return true;
+    }
+
+    internal bool ComparisonReady(DateTimeOffset end, Panel panel, IReadOnlySet<int> keys)
+    {
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            return now >= end && now < end.AddSeconds(4) && keys.Count > 0 &&
+                SameComparison(panel, keys) && keys.All(k =>
+                    contracts[panel.Contracts[k].Key].Bars.TryGetValue(end.AddMinutes(-1), out var bar)
+                    && bar.Valid && bar.Volume > 0);
+        }
+    }
+
+    private bool SameComparison(Panel panel, IReadOnlySet<int> keys) =>
+        generation == panel.Generation && keys.All(k => panel.Contracts.TryGetValue(k, out var b) &&
+            ReferenceEquals(contracts.GetValueOrDefault(b.Key)?.Contract, b));
 
     // Optional comparisons share the first-second batch and proof budgets.
     // They must not keep the selected-contract retries running all minute.
@@ -82,7 +111,7 @@ internal sealed partial class SensexContinuationFeed
     }
 
     internal void RequestBatch(DateTimeOffset end, Panel? panel, IReadOnlyCollection<int> required,
-        CancellationToken token, bool primeOnly = false)
+        CancellationToken token, bool primeOnly = false, IReadOnlySet<int>? deferredKeys = null)
     {
         if (snapshots == null || token.IsCancellationRequested) return;
         lock (sync)
@@ -98,7 +127,11 @@ internal sealed partial class SensexContinuationFeed
                 batchResult = null;
                 lateNeeded.Clear();
                 comparisons.Clear();
+                deferred.Clear();
             }
+            if (deferredKeys != null && panel != null && SameComparison(panel, deferredKeys))
+                deferred.UnionWith(deferredKeys.Where(k =>
+                    !contracts[panel.Contracts[k].Key].Bars.ContainsKey(end.AddMinutes(-1))));
             if (!primeOnly && required.Count == 0) needsLiquid = true;
             foreach (var k in required)
                 if (contracts.Values.Any(s => s.Contract.SignedStrike == k &&
@@ -127,7 +160,8 @@ internal sealed partial class SensexContinuationFeed
                     if (needsLiquid && Ready(start, null)) needsLiquid = false;
                     var now = clock.GetUtcNow();
                     if (batchSlot >= CloseSlotsMs.Length ||
-                        (!needsLiquid && lateNeeded.Count == 0 && (primed != end ||
+                        (!needsLiquid && lateNeeded.Count == 0 &&
+                            (deferred.Count == 0 || batchSlot >= 6 || now >= end.AddSeconds(4)) && (primed != end ||
                             batchSlot >= 3 || now >= end.AddSeconds(1))) ||
                         now < end || now >= end.AddMinutes(1))
                     {
@@ -137,6 +171,8 @@ internal sealed partial class SensexContinuationFeed
                     // Never replay missed slots in a burst if selection started late.
                     while (batchSlot + 1 < CloseSlotsMs.Length && end.AddMilliseconds(CloseSlotsMs[batchSlot + 1]) <= now)
                         batchSlot++;
+                    if (!needsLiquid && lateNeeded.Count == 0 && batchSlot >= 6)
+                    { batchRunning = false; return; }
                     wait = end.AddMilliseconds(CloseSlotsMs[batchSlot]) - now;
                     missing = wait > TimeSpan.Zero ? [] : contracts.Values
                         .Where(s => !s.Bars.ContainsKey(start)).Select(s => s.Contract).ToArray();

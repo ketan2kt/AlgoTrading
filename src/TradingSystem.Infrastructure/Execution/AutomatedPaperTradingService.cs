@@ -66,6 +66,7 @@ internal sealed partial class AutomatedPaperTradingService(
         finally
         {
             if (forecastWarm is { } warm) await warm.Work;
+            if (alternateForecast is { } other) await other.Work;
         }
     }
 

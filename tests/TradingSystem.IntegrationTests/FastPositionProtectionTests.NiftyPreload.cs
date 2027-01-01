@@ -125,8 +125,10 @@ public sealed partial class FastPositionProtectionTests
     {
         using var json = JsonDocument.Parse(typeof(FastPositionProtectionTests).Assembly
             .GetManifestResourceStream("NiftyForecast.Fixture")!);
-        foreach (int index in new[] { 1, 3, 2 })
+        foreach (int scenario in new[] { 1, 3, 2, 4 })
         {
+            var switchFeed = scenario == 4;
+            var index = switchFeed ? 3 : scenario;
             var row = json.RootElement[index];
             var start = DateTimeOffset.FromUnixTimeSeconds(row.GetProperty("d").GetInt64());
             decimal[][] Rows(string key) => row.GetProperty(key).Deserialize<decimal[][]>()!;
@@ -179,6 +181,15 @@ public sealed partial class FastPositionProtectionTests
                 60, prior, prior, prior, prior, 0, "Groww"));
             Candle Bar(Guid asset, StrategyPriceBar b) => new(Guid.NewGuid(), asset, b.OpenTimeUtc, 60,
                 b.Open, b.High, b.Low, b.Close, (long)b.Volume, "Groww");
+            if (switchFeed)
+            {
+                var front = new Instrument(Guid.NewGuid(), "NSE", "NIFTY26OCTFUT",
+                    InstrumentSegment.FuturesAndOptions, InstrumentType.Future, start);
+                front.UpdateBrokerMetadata("9679", "NSE-NIFTY26OCTFUT", expiry, null, 65, .05m);
+                db.Instruments.Add(front);
+                db.Instruments.Add(new(id, "NSE", "NIFTY", InstrumentSegment.Cash, InstrumentType.Index, start));
+                db.Candles.AddRange(nifty.SelectMany(b => new[] { Bar(id, b), Bar(front.Id, b) }));
+            }
             db.Candles.AddRange(peer.SelectMany(b => new[] { Bar(peerId, b), Bar(futureId, b) }));
             var contracts = new Dictionary<(int, bool), Guid>();
             for (int wing = -2; wing <= 2; wing++)
@@ -200,9 +211,21 @@ public sealed partial class FastPositionProtectionTests
             var ranges = new PeerTurnSessionRanges.Reference(start, id, peerId, 100, 100);
             var futures = nifty.Select(b => Bar(id, b)).ToArray();
             var seed = new AutomatedPaperTradingService.ForecastSeed("Groww", end, nifty, futures, ranges, history, 0);
+            if (switchFeed)
+            {
+                // The previous decision's price and even its timestamp must
+                // not be used to select the new provider's contracts.
+                seed = seed with { Source = "Upstox", Bars = [], Futures = [] };
+                Assert.Null(f.Nifty.WarmNextForecast(seed, "Groww", default));
+                f.Services.GetRequiredService<NiftyDecisionFeed>().For("Groww")
+                    .ObserveSpot(f.Clock.Now, f.Clock.Now, nifty[^1].Close);
+            }
             var work = f.Nifty.WarmNextForecast(seed, "Groww", default);
             Assert.NotNull(work);
             await work.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.NotNull(f.Nifty.PreparedForecast("Groww", end));
+            Assert.Null(f.Nifty.PreparedForecast("Upstox", end));
+            Assert.Null(f.Nifty.PreparedForecast("Groww", end.AddMinutes(1)));
             Assert.True(reads >= 3);
             if (index == 1)
             {

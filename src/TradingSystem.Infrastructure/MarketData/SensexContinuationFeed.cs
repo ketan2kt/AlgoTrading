@@ -155,6 +155,9 @@ internal sealed partial class SensexContinuationFeed(TimeProvider clock, ISensex
             var oi = series.Interest.GetValueOrDefault(start, series.Bars.GetValueOrDefault(start).Oi);
             var firstClose = !series.Bars.ContainsKey(start);
             series.Bars[start] = bar with { Oi = oi };
+            if (firstClose && batchEnd == start.AddMinutes(1) && deferred.Remove(series.Contract.SignedStrike)
+                && clock.GetUtcNow() < batchEnd.AddSeconds(4))
+                wake?.WakeSensex();
             if (firstClose && batchEnd == start.AddMinutes(1) && lateNeeded.Remove(series.Contract.SignedStrike)
                 && clock.GetUtcNow() >= batchEnd.AddSeconds(4) && clock.GetUtcNow() < batchEnd.AddMinutes(1))
                 wake?.WakeSensex();

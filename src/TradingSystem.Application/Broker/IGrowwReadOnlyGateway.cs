@@ -72,7 +72,13 @@ public sealed record GrowwHistoricalCandle(
     decimal Low,
     decimal Close,
     long Volume,
-    decimal? OpenInterest);
+    decimal? OpenInterest)
+{
+    // Trading still treats null as non-executable zero. Audits must not
+    // count an omitted field as a provider reporting zero contracts.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool VolumeOmitted { get; init; }
+}
 
 public sealed record GrowwHistoricalCandles(
     IReadOnlyList<GrowwHistoricalCandle> Candles,

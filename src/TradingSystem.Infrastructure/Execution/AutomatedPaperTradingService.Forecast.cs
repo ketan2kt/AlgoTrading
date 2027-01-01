@@ -33,8 +33,10 @@ internal sealed partial class AutomatedPaperTradingService
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(stopping, timer.Token);
         var token = budget.Token;
         var seed = new ForecastSeed(source, end, bars[..^1], futures, reference, history, forecasts);
-        var window = forecastWarm?.Window is { } cached && cached.Matches(source, end, 13)
-            ? cached : new NiftyOptionWindow(source, end, 13, timeProvider);
+        var prepared = PreparedForecast(source, end);
+        var window = prepared ?? new NiftyOptionWindow(source, end, 13, timeProvider);
+        cycleInputs["forecastPreload"] = prepared == null ? "Cold" :
+            ReferenceEquals(prepared, alternateForecast?.Window) ? "Standby" : "Primary";
         try
         {
             var data = await ReadForecastInputsAsync(db, gateway, seed, window, false, token);
@@ -73,7 +75,7 @@ internal sealed partial class AutomatedPaperTradingService
     private sealed record ForecastInputs(NiftyForecastInput Input, Guid Call, Guid Put, DateOnly Expiry, string Peer);
 
     private async Task<ForecastInputs?> ReadForecastInputsAsync(TradingDbContext db, IGrowwReadOnlyGateway gateway,
-        ForecastSeed seed, NiftyOptionWindow window, bool preparing, CancellationToken token)
+        ForecastSeed seed, NiftyOptionWindow window, bool preparing, CancellationToken token, bool standby = false)
     {
         var (source, end, bars, futures, reference, history, forecasts) = seed;
         var start = reference.Open;
@@ -127,7 +129,8 @@ internal sealed partial class AutomatedPaperTradingService
                 .OrderByDescending(x => x.Type == InstrumentType.CallOption).ToArray();
             if (pair.Length != 2 || pair[0].Type == pair[1].Type || pair.Any(x => string.IsNullOrWhiteSpace(x.GrowwSymbol)))
                 return MissingInput("No unique matched contract pair");
-            if (source != DataSource || (paperDataSource?.GetSource("SENSEX") ?? "Groww") != peerSource)
+            if ((source != DataSource && !(preparing && standby)) ||
+                (paperDataSource?.GetSource("SENSEX") ?? "Groww") != peerSource)
                 return MissingInput("Forecast feed changed");
 
             // Pace speculative work during the waiting minute. A decision

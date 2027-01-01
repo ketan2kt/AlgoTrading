@@ -20,6 +20,15 @@ internal sealed class SensexVolumeReview
 
     private readonly Lock gate = new();
     private Receipt? pending;
+    internal sealed record Sample(Guid Contract, string Symbol, DateTimeOffset Through, GrowwHistoricalCandles Rows);
+    private readonly Dictionary<string, Sample> samples = [];
+
+    // A one-bar repair must not overwrite a full-session response. Diagnostics
+    // only: no broker I/O here and no sampled value is fed back into decisions.
+    internal Sample[] Samples()
+    {
+        lock (gate) return samples.Values.ToArray();
+    }
 
     internal Receipt? Roll(DateTimeOffset close, Receipt? next)
     {
@@ -31,11 +40,15 @@ internal sealed class SensexVolumeReview
         }
     }
 
-    internal void Observe(Guid contract, string provider, DateTimeOffset close, GrowwHistoricalCandles rows)
+    internal void Observe(Guid contract, string provider, DateTimeOffset close, GrowwHistoricalCandles rows,
+        string? symbol = null)
     {
         if (rows.IntervalInMinutes != 1 || rows.Source != provider || provider is not ("Groww" or "Upstox")) return;
         lock (gate)
         {
+            if (!string.IsNullOrWhiteSpace(symbol) && rows.Candles.Count is > 1 and <= 375 &&
+                (!samples.TryGetValue(provider, out var prior) || close >= prior.Through))
+                samples[provider] = new(contract, symbol, close, rows with { Candles = rows.Candles.ToArray() });
             if (pending is not { } target || target.ContractId != contract ||
                 target.Close != close.AddMinutes(-1)) return;
             var expected = target.Close.AddMinutes(-1).ToOffset(TimeSpan.FromMinutes(330))
@@ -44,7 +57,7 @@ internal sealed class SensexVolumeReview
             foreach (var bar in rows.Candles)
             {
                 if (bar.SourceTimestamp != expected) continue;
-                if (bar.Volume < 0 || volume.HasValue && bar.Volume != volume) return;
+                if (bar.VolumeOmitted || bar.Volume < 0 || volume.HasValue && bar.Volume != volume) return;
                 volume = bar.Volume;
             }
             if (volume == null) return;

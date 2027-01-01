@@ -447,7 +447,8 @@ public sealed class GrowwReadOnlyGateway(
             ParseVolume(fields[5]),
             fields.Length == 6 || fields[6].ValueKind == JsonValueKind.Null
                 ? null
-                : ParseRequiredDecimal(fields[6], "open interest"));
+                : ParseRequiredDecimal(fields[6], "open interest"))
+        { VolumeOmitted = fields[5].ValueKind == JsonValueKind.Null };
     }
 
     private static bool IsIncompleteCandle(JsonElement value)

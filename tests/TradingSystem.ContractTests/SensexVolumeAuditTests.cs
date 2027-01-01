@@ -26,6 +26,8 @@ public sealed class SensexVolumeAuditTests
         Assert.Null(minutes[151].Groww);
         Assert.Null(minutes[152].Groww);
         Assert.Null(minutes[152].Upstox);
+        var omitted = SensexVolumeAudit.Compare(Open, new([Bar with { Volume = 0, VolumeOmitted = true }], null, 1), null);
+        Assert.Null(omitted[150].Groww);
     }
 
     [Fact]
@@ -39,6 +41,28 @@ public sealed class SensexVolumeAuditTests
     private sealed class BeforeClose : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => Open.AddMinutes(375).AddTicks(-1);
+    }
+
+    [Fact]
+    public async Task IntradayReviewUsesOnlyObservedClosedRowsOfOneContractWithoutBrokerCalls()
+    {
+        using var provider = new ServiceCollection().BuildServiceProvider();
+        var cache = new SensexVolumeReview();
+        var audit = new SensexVolumeAudit(provider.GetRequiredService<IServiceScopeFactory>(), new BeforeClose(), cache);
+        var id = Guid.NewGuid();
+        var last = Open.AddMinutes(152);
+        var next = Bar with { SourceTimestamp = "2026-12-30T11:46:00" };
+        cache.Observe(id, "Groww", last, new([Bar, next], null, 1), "JAN");
+        cache.Observe(id, "Upstox", last.AddMinutes(-1),
+            new([Bar with { Volume = 0 }, next], null, 1) { Source = "Upstox" }, "JAN");
+        cache.Observe(id, "Groww", last, new([next], null, 1), "JAN");
+        var report = (await audit.ReadAsync(default))!;
+        Assert.Equal(152, report.Minutes.Count);
+        Assert.Equal(40, report.Minutes[150].Groww);
+        Assert.Equal(0, report.Minutes[150].Upstox);
+        Assert.Null(report.Minutes[151].Upstox);
+        cache.Observe(Guid.NewGuid(), "Groww", last.AddMinutes(1), new([Bar,next], null, 1), "FEB");
+        Assert.Null((await audit.ReadAsync(default))!.Minutes[150].Upstox);
     }
 
     [Theory]

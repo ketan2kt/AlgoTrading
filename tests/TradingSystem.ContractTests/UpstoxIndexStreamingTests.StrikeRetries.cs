@@ -9,6 +9,49 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     [Theory]
+    [InlineData(82300,1017)]
+    [InlineData(82200,1013)]
+    [InlineData(82100,720)]
+    [InlineData(82300,720)]
+    [InlineData(-82000,721)]
+    [InlineData(82300,721)]
+    [InlineData(82300,753)]
+    [InlineData(82500,715)]
+    [InlineData(82400,722)]
+    public void LateComparisonRequiresExactFinalAndSameSubscription(int strike, int elapsed)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(elapsed) };
+        using var stop = new CancellationTokenSource();
+        var source = new RetryStrip { CanStamp = (_,_) => false, Read = (_,_) => null };
+        var feed = new SensexContinuationFeed(clock, source);
+        var b = Strike(strike);
+        var opposite = Strike(-strike);
+        feed.Track([b, opposite]);
+        var panel = feed.Snapshot(At.AddMinutes(-16),16)!;
+        HashSet<int> missing = [strike];
+        Assert.True(feed.DeferComparison(At, panel, missing, stop.Token));
+        Assert.Empty(feed.BatchReport(At)!.Pending);
+        var final = new Premium(661,664,652,657,930,0);
+        feed.Bar(opposite.Key, At.AddMinutes(-1), At, final);
+        feed.Bar(b.Key, At.AddMinutes(-1), At.AddMilliseconds(-1), final);
+        Assert.False(feed.ComparisonReady(At, panel, missing));
+        clock.Now = At.AddMilliseconds(1320);
+        feed.Bar(b.Key, At.AddMinutes(-1), clock.Now, final);
+        Assert.True(feed.ComparisonReady(At, panel, missing));
+        Assert.Equal(657, feed.Snapshot(At.AddMinutes(-16),16)!.Prices[strike][^1].Close);
+        clock.Now = At.AddSeconds(4);
+        Assert.False(feed.ComparisonReady(At, panel, missing));
+        Assert.False(feed.DeferComparison(At, panel, missing, stop.Token));
+        clock.Now = At.AddSeconds(2);
+        feed.Track([opposite]);
+        feed.Track([opposite,b]);
+        feed.Bar(b.Key,At.AddMinutes(-1),clock.Now,final);
+        Assert.False(feed.ComparisonReady(At, panel, missing));
+        Assert.False(feed.DeferComparison(At, panel, missing, stop.Token));
+        stop.Cancel();
+    }
+
+    [Theory]
     [InlineData(82800,82400)]
     [InlineData(-82200,-82400)]
     [InlineData(82200,82000)]

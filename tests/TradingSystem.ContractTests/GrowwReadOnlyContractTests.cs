@@ -340,6 +340,7 @@ public sealed class GrowwReadOnlyContractTests
 
         var candle = Assert.Single(result.Candles);
         Assert.Equal(0, candle.Volume);
+        Assert.True(candle.VolumeOmitted);
         Assert.Equal(1200m, candle.OpenInterest);
     }
 

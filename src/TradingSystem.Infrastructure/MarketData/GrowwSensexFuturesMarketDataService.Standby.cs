@@ -48,7 +48,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService
                     last = Result("TransientReadFailure");
                     continue;
                 }
-                volumeReview.Observe(future.Id, other, end, rows);
+                volumeReview.Observe(future.Id, other, end, rows, future.TradingSymbol);
                 var state = CheckSensexStandby(rows, other, end);
                 if (state == "BarAbsent" && other == "Upstox" && Needed())
                 {

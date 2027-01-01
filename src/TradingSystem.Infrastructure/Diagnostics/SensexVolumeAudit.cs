@@ -8,9 +8,11 @@ using TradingSystem.Infrastructure.Persistence;
 
 namespace TradingSystem.Infrastructure.Diagnostics;
 
-// On-demand and after close only. No historical imports, account renewal,
+// Broker requests after close only. During the session reuse the two latest
+// routine histories. No historical imports, account renewal,
 // changes to active routes, chart reconstruction or re-evaluation of trades.
-internal sealed class SensexVolumeAudit(IServiceScopeFactory scopes, TimeProvider clock) : ISensexVolumeAudit
+internal sealed class SensexVolumeAudit(IServiceScopeFactory scopes, TimeProvider clock,
+    SensexVolumeReview? review = null) : ISensexVolumeAudit
 {
     private readonly Lock gate = new();
     private Task<SensexVolumeReport?>? pending;
@@ -22,7 +24,7 @@ internal sealed class SensexVolumeAudit(IServiceScopeFactory scopes, TimeProvide
         cancellationToken.ThrowIfCancellationRequested();
         var now = clock.GetUtcNow().ToOffset(India);
         if (now.TimeOfDay < new TimeSpan(15, 30, 0))
-            return Task.FromResult<SensexVolumeReport?>(null);
+            return Task.FromResult(Buffered(now));
         lock (gate)
         {
             if (pending == null || pending.IsCompleted && now >= refreshAt)
@@ -32,6 +34,25 @@ internal sealed class SensexVolumeAudit(IServiceScopeFactory scopes, TimeProvide
             }
             return pending.WaitAsync(cancellationToken);
         }
+    }
+
+    private SensexVolumeReport? Buffered(DateTimeOffset now)
+    {
+        if (review == null) return null;
+        var day = DateOnly.FromDateTime(now.DateTime);
+        var start = new DateTimeOffset(day.ToDateTime(new(9, 15)), India);
+        var samples = review.Samples().Where(s => s.Through >= start && s.Through <= now)
+            .OrderByDescending(s => s.Through).ToArray();
+        if (samples.FirstOrDefault() is not { } front) return null;
+        var matching = samples.Where(s => s.Contract == front.Contract && s.Symbol == front.Symbol);
+        var groww = matching.SingleOrDefault(s => s.Rows.Source == "Groww");
+        var upstox = matching.SingleOrDefault(s => s.Rows.Source == "Upstox");
+        static string Status(SensexVolumeReview.Sample? s) => s == null ? "NotObserved" :
+            $"Buffered through {s.Through.ToOffset(India):HH:mm}";
+        return new(day, front.Contract, front.Symbol, Status(groww), Status(upstox),
+            Compare(start, groww?.Rows, upstox?.Rows).Where(m => m.Close <= front.Through)
+                .Select(m => m with { Groww = m.Close <= groww?.Through ? m.Groww : null,
+                    Upstox = m.Close <= upstox?.Through ? m.Upstox : null }).ToArray());
     }
 
     private async Task<SensexVolumeReport?> FetchAsync(DateOnly day)
@@ -96,7 +117,7 @@ internal sealed class SensexVolumeAudit(IServiceScopeFactory scopes, TimeProvide
             foreach (var row in rows.Candles)
             {
                 var key = row.SourceTimestamp;
-                index[key] = row.Volume < 0 || index.TryGetValue(key, out var old) && old != row.Volume
+                index[key] = row.VolumeOmitted || row.Volume < 0 || index.TryGetValue(key, out var old) && old != row.Volume
                     ? null : row.Volume;
             }
             return index;

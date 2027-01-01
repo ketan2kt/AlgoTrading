@@ -1,0 +1,12 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "Preload Nifty closed option history on an independently observed standby provider, recheck incomplete Sensex option comparisons once on the original binding, and distinguish missing from zero futures volume in diagnostics. No new strategy, synthetic price, altered eligibility threshold, stop, exit, lot, order control or risk setting. Retain the same choices for identical complete inputs. Never retry a committed option decision or duplicate a chart admission.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StrikeRetries.cs",
+    "tests/TradingSystem.ContractTests/SensexVolumeAuditTests.cs",
+    "tests/TradingSystem.ContractTests/GrowwReadOnlyContractTests.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.NiftyPreload.cs",
+    "tests/TradingSystem.IntegrationTests/FastPositionProtectionTests.Recovery.cs"
+  ]
+}

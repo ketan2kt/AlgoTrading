@@ -38,6 +38,14 @@ internal sealed partial class MultiMarketPaperTradingService
         public bool WaitingForInputs { get; set; }
     }
     private InputTiming? inputTiming;
+    private sealed record ComparisonRetry(DateTimeOffset Close, SensexContinuationFeed Feed,
+        SensexContinuationFeed.Panel Original, HashSet<int> Keys, SensexContinuationEngine Evaluator,
+        SensexContinuationEngine Snapshot, string Cash, string Peer)
+    {
+        public bool Ready(DateTimeOffset close, SensexContinuationEngine? engine) =>
+            Close == close && ReferenceEquals(engine, Evaluator) && Feed.ComparisonReady(Close, Original, Keys);
+    }
+    private ComparisonRetry? comparisonRetry;
 
     // Only after the normal first import, and only for one missing completed
     // minute. The shared gate bounds retries even if the preferred route flips.
@@ -158,7 +166,7 @@ internal sealed partial class MultiMarketPaperTradingService
         IServiceProvider services, StrategyPriceBar[] bars, DateOnly day, string source,
         decimal confidence, CancellationToken token, long? streamGeneration = null,
         SensexContinuationEngine? beforeSignal = null, bool canYield = true,
-        Func<Task, Task>? joinPendingCharts = null)
+        Func<Task, Task>? joinPendingCharts = null, ComparisonRetry? retry = null)
     {
         streamReference = null;
         inputTiming = null;
@@ -278,6 +286,17 @@ internal sealed partial class MultiMarketPaperTradingService
             return Skip("No verified Sensex option strip with a liquid closed minute.");
 
         var key = (day, panel.Expiry, source, peer, panel.Generation);
+        if (retry != null)
+        {
+            if (retry.Cash != source || retry.Peer != peer || !retry.Ready(end, recoveryEngine) ||
+                recoverySession != key || retry.Keys.Any(k => !panel.Prices.TryGetValue(k, out var p) ||
+                    !p[^1].Valid || p[^1].Volume <= 0))
+            {
+                inputTiming.WaitingForInputs = false;
+                return Skip("Discarded stale comparison retry.");
+            }
+            recoveryEngine = retry.Snapshot.CopyBeforeSignal();
+        }
         // A change of cash or peer provider is not an option reconnect. Carry
         // only an already observed confirmation into the next closed minute.
         // BeginMinute enforces adjacency, expiry, strike, tick and option volume.
@@ -329,7 +348,16 @@ internal sealed partial class MultiMarketPaperTradingService
             var read = feed.NextClosedPanelAsync(panel, open, r, chain.Missing, token, comparisonOnly);
             // The feed task only observes prices. As during a rebound watch,
             // serialize admissions, and keep the original panel deadline.
-            if (joinPendingCharts != null && !read.IsCompleted) await joinPendingCharts(read);
+            // A nested chart retry performs its own full read and admission.
+            // Do not let that serial work overrun a fast option response.
+            // Long required waits still service the independent chart lane.
+            if (joinPendingCharts != null && !comparisonOnly && !read.IsCompleted)
+            {
+                var grace = end.AddMilliseconds(720) - timeProvider.GetUtcNow();
+                if (grace > TimeSpan.Zero)
+                    await Task.WhenAny(read, Task.Delay(grace, timeProvider, token));
+                if (!read.IsCompleted) await joinPendingCharts(read);
+            }
             var next = await read;
             inputTiming.OptionRepairs = feed.Repairs(end);
             inputTiming.OptionBatch = feed.BatchReport(end);
@@ -367,6 +395,13 @@ internal sealed partial class MultiMarketPaperTradingService
             recoveryEngine = snapshot;
             inputTiming.WaitingForInputs = true;
             return Skip("Waiting for prior Sensex option candles on the monitored strikes.");
+        }
+        if (plan is null && retry == null && canYield && confirmation == null && beforeSignal == null &&
+            chain.Missing.Count != 0 && !evaluator.WaitingForStrike &&
+            feed.DeferComparison(end, panel, chain.Missing, token))
+        {
+            comparisonRetry = new(end, feed, panel, [..chain.Missing], evaluator, snapshot, source, peer);
+            return Skip("Incomplete option comparison; awaiting a verified close without repeating chart entries.");
         }
         if (plan is null) return Skip("No qualifying CE or PE option recovery setup on the closed data.");
         if (!panel.Contracts.TryGetValue(plan.Strike * plan.Setup.Side, out var binding) ||

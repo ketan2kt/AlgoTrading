@@ -27,10 +27,10 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
     ILogger<GrowwSensexFuturesMarketDataService> logger, NativeMinuteTimings timings,
     SensexMinuteCache? minutes = null, NiftyDecisionFeed? nifty = null,
     TradingEngineEvidenceRecorder? recorder = null, SensexContinuationFeed? optionFeed = null,
-    UpstoxPaperDataClient? minuteReader = null) : BackgroundService
+    UpstoxPaperDataClient? minuteReader = null, SensexVolumeReview? sharedVolumeReview = null) : BackgroundService
 {
     private static readonly TimeZoneInfo IndiaTimeZone = FindIndiaTimeZone();
-    private readonly SensexVolumeReview volumeReview = new();
+    private readonly SensexVolumeReview volumeReview = sharedVolumeReview ?? new();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -480,7 +480,7 @@ internal sealed partial class GrowwSensexFuturesMarketDataService(
                 }
                 var supplement = await Fetch("FNO", future.GrowwSymbol, repair: futureOnly);
                 if (supplement.Source != provider || supplement.IntervalInMinutes != 1) return false;
-                volumeReview.Observe(future.Id, provider, expected.AddMinutes(1), supplement);
+                volumeReview.Observe(future.Id, provider, expected.AddMinutes(1), supplement, future.TradingSymbol);
                 var published = Current(supplement);
                 supplement = NiftyClosedMinuteRefresh.PublishedFutures(supplement);
                 var positive = Current(supplement);
