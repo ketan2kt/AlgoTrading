@@ -33,7 +33,8 @@ internal sealed partial class SensexContinuationFeed
     // The ordinary stream and its existing four-second deadline never wait on HTTP.
     internal async Task RepairAsync(DateTimeOffset end, int strike, Panel? panel,
         Func<Binding, DateTimeOffset, CancellationToken, Task<GrowwHistoricalCandle?>> read,
-        CancellationToken token, Binding? conflict = null, long? expectedGeneration = null)
+        CancellationToken token, Binding? conflict = null, long? expectedGeneration = null,
+        bool spareComparison = false)
     {
         Binding binding;
         long version;
@@ -42,6 +43,11 @@ internal sealed partial class SensexContinuationFeed
         if (remaining <= TimeSpan.Zero || remaining > TimeSpan.FromSeconds(1) || token.IsCancellationRequested) return;
         lock (sync)
         {
+            if (spareComparison && (end != repairEnd || end != batchEnd || panel == null ||
+                nativeReads != 0 || lateNeeded.Count != 0 || conflictStrike != strike ||
+                conflictStatus != "Missing" || !deferred.Contains(strike) ||
+                !disputed.TryGetValue(strike, out var dispute) || dispute.Version != generation ||
+                !ReferenceEquals(dispute.Contract, panel.Contracts.GetValueOrDefault(strike)))) return;
             if (end < repairEnd || expectedGeneration.HasValue && expectedGeneration != generation) return;
             if (end != repairEnd) { repairEnd = end; repairs.Clear(); conflictStrike = null; nativeReads = 0; }
             if (repairs.ContainsKey(strike)) return;
@@ -77,7 +83,7 @@ internal sealed partial class SensexContinuationFeed
             var row = await FetchAsync();
             // A verified contract can have no final published yet. Leave priority
             // to a different required strike, then reuse only an unspent read.
-            if (row == null && conflict == null)
+            if (row == null && conflict == null && !spareComparison)
             {
                 // At ~520ms the normal batch is already doing a third proof.
                 // Spread the spare history slot into the remaining publication

@@ -24,6 +24,13 @@ internal sealed partial class SensexContinuationFeed
         if (now < end || now >= end.AddSeconds(4)) return false;
         lock (sync) if (batchEnd > end || !SameComparison(panel, missing)) return false;
         RequestBatch(end, panel, [], token, primeOnly: true, deferredKeys: missing);
+        // The scorer has finished without a plan. A conflict read made at the
+        // boundary can still have been too early; use one otherwise idle native
+        // slot for this exact missing comparison, never extend its deadline.
+        if (snapshots is ISensexConflictClose history && now >= end.AddMilliseconds(700) &&
+            now < end.AddMilliseconds(900))
+            foreach (var strike in missing)
+                _ = RepairAsync(end, strike, panel, history.ReadOptionCloseAsync, token, spareComparison: true);
         return true;
     }
 

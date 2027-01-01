@@ -1,0 +1,9 @@
+{
+  "kind": "engineering",
+  "tradeDecisionsUnchanged": true,
+  "reason": "On an incomplete no-plan Sensex comparison, reuse a spare native Upstox read only for the exact disputed contract after an empty first read. Preserve original verification, overall request budget, generation, source, publication and decision deadlines. No signal, price substitution, sizing, stop, exit or risk changes.",
+  "tests": [
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.StrikeRetries.cs",
+    "tests/TradingSystem.ContractTests/UpstoxIndexStreamingTests.CloseLatency.cs"
+  ]
+}

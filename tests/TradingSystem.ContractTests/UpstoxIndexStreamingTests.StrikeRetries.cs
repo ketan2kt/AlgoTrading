@@ -9,6 +9,47 @@ namespace TradingSystem.ContractTests;
 public sealed partial class UpstoxIndexStreamingTests
 {
     [Theory]
+    [InlineData(82400, "late")]
+    [InlineData(-82400, "late")]
+    [InlineData(82400, "different")]
+    [InlineData(-82400, "reconnect")]
+    [InlineData(82400, "reserved")]
+    [InlineData(-82400, "missing")]
+    [InlineData(82400, "expired")]
+    public void DisputedComparisonCanUseOneUnspentHistoryReadAfterScoring(int strike, string mode)
+    {
+        var clock = new Clock { Now = At.AddMilliseconds(55) };
+        var source = new RetryStrip
+        {
+            StampEpoch = At.AddSeconds(-1).ToUnixTimeMilliseconds(),
+            CanStamp = (b,_) => b.SignedStrike == strike,
+            Read = (_,_) => new Premium(662,664,652,655.85m,920,0)
+        };
+        var feed = new SensexContinuationFeed(clock,source);
+        var b = Strike(strike);
+        var other = Strike(-strike);
+        feed.Track([b,other]);
+        using var stop = new CancellationTokenSource();
+        var traded = At.AddMilliseconds(-944);
+        feed.Print(b.Key,traded,clock.Now,Book(traded,657));
+        feed.CheckQuietStrikes(At,stop.Token);
+        var open = At.AddMinutes(-16);
+        var panel = feed.Snapshot(open,16)!;
+        Assert.Equal("Conflict:Missing", feed.Repairs(At)![strike]);
+        if (mode == "reserved") feed.RequestBatch(At,panel,[-strike],stop.Token);
+        if (mode == "reconnect") feed.Disconnect();
+        clock.Now = mode == "expired" ? At.AddSeconds(1) : At.AddMilliseconds(752);
+        if (mode != "missing") source.Final = new("2026-12-07T11:29:00",661,664,652,657,930,null);
+        HashSet<int> keys = [mode == "different" ? -strike : strike];
+        feed.DeferComparison(At,panel,keys,stop.Token);
+        feed.DeferComparison(At,panel,keys,stop.Token);
+        Assert.Equal(mode is "late" or "missing" ? 2 : 1, source.Finals.Count);
+        Assert.Equal(mode == "late" ? 657 : 0, feed.Snapshot(open,16)!.Prices[strike][^1].Close);
+        Assert.False(feed.Snapshot(open,16)!.Prices[-strike][^1].Valid);
+        stop.Cancel();
+    }
+
+    [Theory]
     [InlineData(82300,"match")]
     [InlineData(-82300,"match")]
     [InlineData(82300,"differentPrice")]
